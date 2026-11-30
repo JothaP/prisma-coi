@@ -74,7 +74,7 @@ def _elementos_mapa(mapa):
             return
         if nome in {"FeatureGroup", "FeatureGroupSubGroup"}:
             grupo = str(getattr(elemento, "layer_name", grupo))
-        elif nome in {"CircleMarker", "Marker", "Circle"}:
+        elif nome in {"CircleMarker", "Marker", "Circle", "circle"}:
             local = getattr(elemento, "location", [])
             if len(local) >= 2:
                 lat, lon = float(local[0]), float(local[1])
@@ -85,7 +85,7 @@ def _elementos_mapa(mapa):
                         conf.get("fillColor") or conf.get("color") or
                         ("purple" if "Concentra" in grupo else "#1677d2")
                     )
-                    if nome == "Circle":
+                    if nome in {"Circle", "circle"}:
                         circulos.append({
                             "latitude": lat, "longitude": lon,
                             "radius": float(conf.get("radius", 750)),
