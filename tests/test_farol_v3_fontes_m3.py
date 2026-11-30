@@ -47,10 +47,16 @@ class TestarFontesM3(unittest.TestCase):
         base, _ = filtrar_registros_do_m3(valores, DIA)
         self.assertEqual(len(base), 2)
 
-    def test_ambiente_usa_somente_v3_e_autorizacao_teste(self):
+    def test_ambiente_vazio_preserva_autorizacao_e_isolamento(self):
         page = (ROOT / "pages" / "Ambiente_de_Teste.py").read_text("utf-8")
         self.assertIn('exigir_acesso_modulo("teste")', page)
-        self.assertIn("from farol_v3_teste import renderizar", page)
+        self.assertIn('if chave.startswith("farol_v3_teste_"):', page)
+        self.assertIn("st.title(\"🧪 Ambiente de Teste\")", page)
+        self.assertNotIn("from farol_v3_teste import renderizar", page)
+        self.assertNotIn("renderizar()", page)
+        self.assertNotIn("ler_pontos_m3_dia(", page)
+        self.assertNotIn("limpar_dados_operacionais", page)
+        self.assertNotIn("supabase", page.split('import streamlit as st', 1)[1].lower())
         self.assertNotIn("Investigação de áreas de influência", page)
         self.assertNotIn("Mesclagem de concentrações por evento", page)
         self.assertNotIn("Relatórios integrados (original)", page)
