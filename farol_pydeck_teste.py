@@ -36,7 +36,7 @@ from farol_v3_fontes_m3 import (
 from farol_v3_nucleo_teste import normalizar as normalizar_texto
 from farol_pydeck_nucleo_teste import (
     COLUNAS_PONTOS, validar_pontos, filtrar_periodo,
-    criar_concentracoes, ordenar_os_proximas, RAIO_M3, MIN_OS_M3,
+    criar_concentracoes, ordenar_os_proximas, coordenada_valida, RAIO_M3, MIN_OS_M3,
 )
 from integracao_acompanhamento_producao import (
     listar_vinculos, dados_acompanhamento, chave_concentracao,
@@ -111,10 +111,9 @@ def _pontos_geograficos(df, prefixo=""):
     col_lon = "Longitude" if not prefixo else "LONGITUDE"
     if col_lat not in df or col_lon not in df:
         return pd.DataFrame(columns=["latitude", "longitude", "titulo", "subtitulo", "cor"])
-    from farol_v3_nucleo_teste import numero_coord
     valores = df.copy()
-    valores["latitude"] = valores[col_lat].map(lambda x: numero_coord(x, latitude=True))
-    valores["longitude"] = valores[col_lon].map(lambda x: numero_coord(x, latitude=False))
+    valores["latitude"] = valores[col_lat].map(lambda x: coordenada_valida(x, latitude=True))
+    valores["longitude"] = valores[col_lon].map(lambda x: coordenada_valida(x, latitude=False))
     return valores.dropna(subset=["latitude", "longitude"]).reset_index(drop=True)
 
 

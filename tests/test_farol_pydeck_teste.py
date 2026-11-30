@@ -11,7 +11,7 @@ import pydeck as pdk
 
 from farol_pydeck_nucleo_teste import (
     COLUNAS_PONTOS, validar_pontos, filtrar_periodo,
-    criar_concentracoes, ordenar_os_proximas,
+    criar_concentracoes, ordenar_os_proximas, coordenada_valida,
 )
 from farol_regionais_api import unidade_operacional_os
 
@@ -39,6 +39,7 @@ def renderizadores_puros():
     ns = {
         "pd": pd, "pdk": pdk, "folium": folium, "math": math,
         "RAIO_M3": 750, "escapar": escape,
+        "coordenada_valida": coordenada_valida,
     }
     exec(
         compile(ast.Module(body=funcs, type_ignores=[]), str(FAROL_TESTE), "exec"),
@@ -140,7 +141,7 @@ class TesteFarolPyDeck(unittest.TestCase):
         )
         html = mapa_folium.get_root().render()
         self.assertIn("leaflet", html.lower())
-        self.assertIn("Concentrações", html)
+        self.assertIn("L.circle(", html)
         self.assertEqual(len(os_mapa), 12)
 
     def test_navegacao_e_inspecao_risco_zero(self):
@@ -157,16 +158,30 @@ class TesteFarolPyDeck(unittest.TestCase):
             ("concentracoes_pydeck", {"ID_CONCENTRACAO": "API C001"}),
         )
 
+    def test_coordenadas_nulas_nao_aparecem_nos_mapas(self):
+        dados = os_ficticias()
+        dados["Latitude"] = dados["Latitude"].astype(object)
+        dados["Longitude"] = dados["Longitude"].astype(object)
+        dados.loc[0, ["Latitude", "Longitude"]] = [0, 0]
+        validos = validar_pontos(dados)
+        self.assertTrue(pd.isna(validos.loc[0, "Latitude"]))
+        self.assertTrue(pd.isna(validos.loc[0, "Longitude"]))
+        mapa = self.f["_os_para_mapa"](validos)
+        self.assertEqual(len(mapa), 11)
+
     def test_diferentes_periodos_e_sem_coordenadas(self):
         from datetime import date
         base = os_ficticias()
+        base["Latitude"] = base["Latitude"].astype(object)
         base.loc[0, "Latitude"] = ""
         base.loc[1, "Dt. Emissão"] = "15/11/2026 10:30"
         validada = validar_pontos(base)
         filtrada = filtrar_periodo(validada, date(2026, 11, 29), date(2026, 11, 29))
         self.assertEqual(len(filtrada), 11)
         concs, coordenadas = criar_concentracoes(filtrada)
-        self.assertEqual(len(coordenadas), 10)
+        # A concentração THE perdeu 2 de 3 pontos: abaixo do mínimo,
+        # sua O.S. restante continua válida mas NÃO entra no cluster.
+        self.assertEqual(len(coordenadas), 9)
         self.assertIn("THE", set(filtrada["_unidade"]))
         self.assertNotIn("API C003", set(concs.get("ID_CONCENTRACAO", [])))
 

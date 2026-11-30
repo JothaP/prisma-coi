@@ -27,6 +27,12 @@ RAIO_M3 = 750
 MIN_OS_M3 = 3
 
 
+def coordenada_valida(valor, *, latitude):
+    """Iguala a rejeição de coordenadas nulas usada no Farol de produção."""
+    numero = numero_coord(valor, latitude=latitude)
+    return numero if numero is not None and numero != 0 else None
+
+
 def validar_pontos(df):
     """Não altera a base, somente converte e valida coordenadas em memória."""
     if df is None:
@@ -35,8 +41,8 @@ def validar_pontos(df):
     if ausentes:
         raise ValueError("Colunas ausentes na fonte PONTOS: " + ", ".join(ausentes))
     out = df.reindex(columns=COLUNAS_PONTOS).copy().fillna("")
-    out["Latitude"] = out["Latitude"].map(lambda v: numero_coord(v, latitude=True))
-    out["Longitude"] = out["Longitude"].map(lambda v: numero_coord(v, latitude=False))
+    out["Latitude"] = out["Latitude"].map(lambda v: coordenada_valida(v, latitude=True))
+    out["Longitude"] = out["Longitude"].map(lambda v: coordenada_valida(v, latitude=False))
     out["_data"] = out["Dt. Emissão"].map(data_valida)
     out["_unidade"] = [
         unidade_operacional_os(cid, bairro)
@@ -57,8 +63,8 @@ def filtrar_periodo(df, inicio: date | None, fim: date | None):
 def criar_concentracoes(df_pontos, raio_m=RAIO_M3, minimo_os=MIN_OS_M3):
     """Mesma lógica de agrupamento de M3; IDs nunca utilizados como chave persistente."""
     df = df_pontos.copy()
-    df["_lat"] = df["Latitude"].map(lambda v: numero_coord(v, latitude=True))
-    df["_lon"] = df["Longitude"].map(lambda v: numero_coord(v, latitude=False))
+    df["_lat"] = df["Latitude"].map(lambda v: coordenada_valida(v, latitude=True))
+    df["_lon"] = df["Longitude"].map(lambda v: coordenada_valida(v, latitude=False))
     df = df.dropna(subset=["_lat", "_lon"]).reset_index(drop=True)
     if df.empty:
         df["_grupo"] = pd.Series(dtype="int64")
