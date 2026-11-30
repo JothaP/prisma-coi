@@ -226,11 +226,18 @@ def _objetos(selecao):
 def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, **kwargs):
     """Adapta as cinco chamadas originais para uma renderização exclusivamente PyDeck."""
     del width, kwargs
-    grafico = (
-        mapa.montar()
-        if getattr(mapa, "_farol_pydeck_nativo", False)
-        else converter_mapa(mapa)
-    )
+    if getattr(mapa, "_farol_pydeck_nativo", False):
+        opcoes = mapa.camadas_disponiveis()
+        ativas = st.multiselect(
+            "Camadas do mapa — PyDeck",
+            opcoes,
+            default=[c for c in opcoes if c != "Rótulos de ativos e loggers"],
+            key=str(key or "farol_pydeck") + "_camadas",
+            help="Exibe ou oculta as camadas deste mapa no laboratório.",
+        )
+        grafico = mapa.montar(ativas=ativas)
+    else:
+        grafico = converter_mapa(mapa)
     stado = st.pydeck_chart(
         grafico, height=height, key=key or "farol_pdeck_default",
         on_select="rerun", selection_mode="single-object",

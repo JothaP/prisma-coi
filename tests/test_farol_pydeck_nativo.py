@@ -91,6 +91,23 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertIn("LOGGER-1", js)
         self.assertIn("Raio operacional", js)
 
+    def test_controle_de_camadas_nativo(self):
+        os_df, concent, pocos, loggers, bairros, eventos = dados()
+        mapa = criar_mapa(
+            bairros, os_df, pocos, loggers, concent, pd.DataFrame(),
+            eventos_mapeados=eventos, rotulos_equipamentos=True,
+        )
+        camadas = mapa.camadas_disponiveis()
+        for nome in ("O.S.", "Concentrações", "Poço / Ativo", "Logger",
+                     "Limites dos bairros", "Eventos de desabastecimento",
+                     "Rótulos de ativos e loggers"):
+            self.assertIn(nome, camadas)
+        somente_os = mapa.montar(ativas={"O.S."}).to_json()
+        self.assertIn("farol_nativo_pontos", somente_os)
+        self.assertNotIn("farol_nativo_poligonos", somente_os)
+        self.assertNotIn("farol_nativo_raios", somente_os)
+        self.assertNotIn("TextLayer", somente_os)
+
     def test_fit_bounds_preserva_compatibilidade_do_m3(self):
         mapa = MapaDeckFarol()
         mapa.fit_bounds([[-5.10, -42.81], [-5.08, -42.79]], max_zoom=15)

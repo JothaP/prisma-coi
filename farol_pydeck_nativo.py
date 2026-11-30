@@ -102,7 +102,8 @@ def _feicoes_evento(eventos):
                     "type": "Feature",
                     "properties": {
                         "titulo": f"Evento: {b.get('nome', '')} — {e.get('Serviço','')}",
-                        "grupo": f"Eventos · {item.get('categoria', 'Em acompanhamento')}",
+                        "grupo": "Eventos de desabastecimento",
+                        "categoria": str(item.get("categoria", "Em acompanhamento")),
                         "cor": cor,
                         "preenchimento": cor[:3] + [55],
                         "protocolo": str(e.get("Protocolo", "")),
@@ -212,33 +213,57 @@ class MapaDeckFarol:
                 self.options["zoom"] = max(2, min(float(max_zoom), math.log2(320 / max(extensao, .0005))))
         return self
 
-    def montar(self):
+    def camadas_disponiveis(self):
+        """Camadas próprias do Farol, controladas sem reconstruir Folium."""
+        nomes = (
+            {p.get("camada", "") for p in self.pontos}
+            | {r.get("grupo", "") for r in self.raios}
+            | {f.get("properties", {}).get("grupo", "") for f in self.feicoes}
+        ) - {""}
+        if self.rotulos:
+            nomes.add("Rótulos de ativos e loggers")
+        ordem = [
+            "O.S.", "Concentrações", "Poço / Ativo", "Logger",
+            "Limites dos bairros", "Eventos de desabastecimento",
+            "Raio da O.S.", "O.S. em análise", "Outras concentrações",
+            "Rótulos de ativos e loggers",
+        ]
+        return sorted(nomes, key=lambda x: (ordem.index(x) if x in ordem else 99, x))
+
+    def montar(self, ativas=None):
+        if ativas is None:
+            ativas = set(self.camadas_disponiveis())
+        else:
+            ativas = set(ativas)
+        feicoes = [f for f in self.feicoes if f.get("properties", {}).get("grupo") in ativas]
+        raios = [r for r in self.raios if r.get("grupo") in ativas]
+        pontos = [p for p in self.pontos if p.get("camada") in ativas]
         camadas = []
-        if self.feicoes:
+        if feicoes:
             camadas.append(pdk.Layer(
                 "GeoJsonLayer",
-                {"type": "FeatureCollection", "features": self.feicoes},
+                {"type": "FeatureCollection", "features": feicoes},
                 id="farol_nativo_poligonos", pickable=True,
                 stroked=True, filled=True, get_line_color="properties.cor",
                 get_fill_color="properties.preenchimento", line_width_min_pixels=1,
             ))
-        if self.raios:
+        if raios:
             camadas.append(pdk.Layer(
-                "ScatterplotLayer", self.raios, id="farol_nativo_raios",
+                "ScatterplotLayer", raios, id="farol_nativo_raios",
                 get_position="[longitude, latitude]", get_radius="radius",
                 get_fill_color=[127, 54, 194, 17], get_line_color="cor",
                 stroked=True, filled=True, line_width_min_pixels=2,
                 pickable=False,
             ))
-        if self.pontos:
+        if pontos:
             # Dados diferentes, mesmo lote GPU: 1 camada, milhares de objetos.
             camadas.append(pdk.Layer(
-                "ScatterplotLayer", self.pontos, id="farol_nativo_pontos",
+                "ScatterplotLayer", pontos, id="farol_nativo_pontos",
                 get_position="[longitude, latitude]", get_fill_color="cor",
                 get_radius=40, radius_min_pixels=4, radius_max_pixels=13,
                 pickable=True, auto_highlight=True,
             ))
-        if self.rotulos:
+        if self.rotulos and "Rótulos de ativos e loggers" in ativas:
             camadas.append(pdk.Layer(
                 "TextLayer", self.rotulos, id="farol_nativo_rotulos",
                 get_position="[longitude, latitude]", get_text="titulo",
