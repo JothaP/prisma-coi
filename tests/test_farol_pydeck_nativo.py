@@ -1,0 +1,120 @@
+"""Testes puros dos mapas nativos WebGL do Farol no laboratório."""
+import unittest
+from pathlib import Path
+
+import pandas as pd
+
+from farol_pydeck_nativo import (
+    MapaDeckFarol, criar_mapa, criar_mapa_panorama_v2,
+    _feicoes_bairro, _feicoes_evento,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def dados():
+    os_df = pd.DataFrame([
+        {
+            "Nº da O.S": "A-1", "Matrícula": "123", "Cidade": "Teresina",
+            "Bairro": "Centro", "Latitude": -5.09, "Longitude": -42.8,
+            "Status OS": "Aberta", "Serviço Executado": "146005",
+        },
+        {
+            "Nº da O.S": "A-2", "Matrícula": "456", "Cidade": "Teresina",
+            "Bairro": "Centro", "Latitude": -5.0903, "Longitude": -42.8003,
+            "Status OS": "Aberta", "Serviço Executado": "Falta de água",
+        },
+    ])
+    concent = pd.DataFrame([{
+        "ID_CONCENTRACAO": "THE C001", "LATITUDE": -5.09,
+        "LONGITUDE": -42.8, "QTD_OS": 2,
+        "QTD_MATRICULAS": 2, "BAIRROS": "CENTRO",
+    }])
+    pocos = pd.DataFrame([{
+        "IDENTIFICACAO_ATIVO": "THE-001", "LATITUDE": -5.0899,
+        "LONGITUDE": -42.8, "MUNICIPIO": "Teresina",
+    }])
+    loggers = pd.DataFrame([{
+        "IDENTIFICACAO_ATIVO": "LOGGER-1", "LATITUDE": -5.0901,
+        "LONGITUDE": -42.8001, "MUNICIPIO": "Teresina",
+    }])
+    bairro = [{
+        "nome": "Centro", "municipio": "TERESINA",
+        "poligonos": [
+            [[-5.08, -42.81], [-5.08, -42.79],
+             [-5.10, -42.79], [-5.10, -42.81]]
+        ],
+    }]
+    evento = [{
+        "evento": {"Status": "Em andamento", "Serviço": "Reparo de rede", "Protocolo": "X1"},
+        "bairro": bairro[0], "categoria": "Em andamento", "cor": "#dc2626",
+    }]
+    return os_df, concent, pocos, loggers, bairro, evento
+
+
+class TesteFarolNativo(unittest.TestCase):
+    def test_panorama_pydeck_direto_nao_constroi_mapa_folium(self):
+        os_df, concent, pocos, loggers, bairros, eventos = dados()
+        mapa = criar_mapa_panorama_v2(
+            concent, raio_m=750, bairros=bairros,
+            eventos_mapeados=eventos, pontos_os=os_df,
+        )
+        self.assertTrue(mapa._farol_pydeck_nativo)
+        self.assertIsInstance(mapa, MapaDeckFarol)
+        self.assertEqual(len(mapa.pontos), 3)
+        self.assertEqual(len(mapa.raios), 1)
+        self.assertEqual(len(mapa.feicoes), 2)
+        self.assertTrue(any("O.S. A-1" in p["titulo"] for p in mapa.pontos))
+        self.assertTrue(any("THE C001" in p["titulo"] for p in mapa.pontos))
+        deck_json = mapa.montar().to_json()
+        self.assertIn("farol_nativo_pontos", deck_json)
+        self.assertIn("farol_nativo_raios", deck_json)
+        self.assertIn("farol_nativo_poligonos", deck_json)
+        self.assertIn("THE C001", deck_json)
+
+    def test_detalhe_com_pocos_loggers_e_raio_os(self):
+        os_df, concent, pocos, loggers, bairros, eventos = dados()
+        mapa = criar_mapa(
+            bairros, os_df, pocos, loggers, concent, pd.DataFrame(),
+            eventos_mapeados=eventos, rotulos_equipamentos=True,
+            ponto_foco_operacional=os_df.iloc[0].to_dict(),
+            raio_foco_operacional=800,
+        )
+        self.assertEqual(len(mapa.pontos), 6)
+        self.assertEqual(len(mapa.raios), 2)
+        self.assertEqual(len(mapa.rotulos), 2)
+        self.assertEqual(mapa.location, [-5.09, -42.8])
+        self.assertEqual(mapa.options["zoom"], 15)
+        js = mapa.montar().to_json()
+        self.assertIn("TextLayer", js)
+        self.assertIn("THE-001", js)
+        self.assertIn("LOGGER-1", js)
+        self.assertIn("Raio operacional", js)
+
+    def test_fit_bounds_preserva_compatibilidade_do_m3(self):
+        mapa = MapaDeckFarol()
+        mapa.fit_bounds([[-5.10, -42.81], [-5.08, -42.79]], max_zoom=15)
+        self.assertAlmostEqual(mapa.location[0], -5.09)
+        self.assertAlmostEqual(mapa.location[1], -42.8)
+        self.assertLessEqual(mapa.options["zoom"], 15)
+
+    def test_eventos_finalizados_nao_entram_em_camada(self):
+        *_, bairros, eventos = dados()
+        self.assertEqual(len(_feicoes_bairro(bairros)), 1)
+        self.assertEqual(len(_feicoes_evento(eventos)), 1)
+        eventos[0]["evento"]["Status"] = "Finalizado"
+        self.assertEqual(len(_feicoes_evento(eventos)), 0)
+
+    def test_google_e_supabase_permanecem_exclusivos_do_modulo_3(self):
+        src = (ROOT / "farol_pydeck_nativo.py").read_text("utf-8")
+        clone = (ROOT / "laboratorio" / "farol_pydeck_m3_completo.py").read_text("utf-8")
+        adaptador = (ROOT / "farol_pydeck_compat.py").read_text("utf-8")
+        self.assertNotIn("import folium", src)
+        self.assertNotIn("supabase", src.lower())
+        self.assertIn("criar_mapa = criar_mapa_nativo_pydeck", clone)
+        self.assertIn("criar_mapa_panorama_v2 = criar_panorama_nativo_pydeck", clone)
+        self.assertIn('if getattr(mapa, "_farol_pydeck_nativo", False)', adaptador)
+
+
+if __name__ == "__main__":
+    unittest.main()

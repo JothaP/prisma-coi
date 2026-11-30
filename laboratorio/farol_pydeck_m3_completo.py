@@ -5406,6 +5406,16 @@ def renderizar_painel_acionamentos_farol(municipios, bairros, total_os):
 # INTERFACE
 # ============================================================
 
+# Mapas operacionais NATIVOS PyDeck (não instanciam Folium).
+# Os mapas de PDF e o seletor de coordenadas permanecem na camada de
+# compatibilidade, preservando os demais fluxos de consulta.
+from farol_pydeck_nativo import (
+    criar_mapa as criar_mapa_nativo_pydeck,
+    criar_mapa_panorama_v2 as criar_panorama_nativo_pydeck,
+)
+criar_mapa = criar_mapa_nativo_pydeck
+criar_mapa_panorama_v2 = criar_panorama_nativo_pydeck
+
 st.title("🧪 Farol Operacional — PyDeck")
 st.caption("Ambiente de Teste: interface integral de consulta do Módulo 3 com mapa WebGL.")
 st.warning(

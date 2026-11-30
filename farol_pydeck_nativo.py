@@ -1,0 +1,328 @@
+"""Mapas nativos PyDeck do Farol de teste: não instanciam Leaflet/Folium.
+
+O Farol de produção continua com Folium. Somente o laboratório substitui
+criar_mapa e criar_mapa_panorama_v2 por estas funções mantendo suas assinaturas.
+A geração de PDF continua usando o pipeline de imagens original.
+"""
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+
+import pandas as pd
+import pydeck as pdk
+
+from farol_pydeck_compat import ESTILO_MAPA
+from farol_pydeck_nucleo_teste import coordenada_valida
+
+
+RAIO_PADRAO = 750
+
+
+def _coord(row, campo_lat="Latitude", campo_lon="Longitude"):
+    lat = coordenada_valida(row.get(campo_lat, ""), latitude=True)
+    lon = coordenada_valida(row.get(campo_lon, ""), latitude=False)
+    if lat is None or lon is None:
+        return None
+    return float(lat), float(lon)
+
+
+def _cor_rgba(valor, alpha=190):
+    if isinstance(valor, str):
+        valor = valor.lower().strip()
+        nomes = {
+            "red": "#dc2626", "yellow": "#eab308", "green": "#16a34a",
+            "purple": "#7c3aed", "gray": "#64748b", "grey": "#64748b",
+        }
+        valor = nomes.get(valor, valor)
+        if re.fullmatch(r"#[0-9a-f]{6}", valor):
+            return [int(valor[i:i + 2], 16) for i in (1, 3, 5)] + [alpha]
+    return [104, 116, 139, alpha]
+
+
+def _geometria_aneis(aneis):
+    try:
+        if not aneis:
+            return []
+        # Uma geometria = lista de aneis, cada anel = lista de [lat,lon].
+        if isinstance(aneis[0][0], (int, float)):
+            aneis = [aneis]
+        saida = []
+        for anel in aneis:
+            linha = [[float(lon), float(lat)] for lat, lon in anel]
+            if len(linha) >= 3:
+                if linha[0] != linha[-1]:
+                    linha.append(linha[0])
+                saida.append(linha)
+        return saida
+    except (ValueError, TypeError, IndexError):
+        return []
+
+
+def _feicoes_bairro(bairros):
+    saida = []
+    for b in bairros or []:
+        geometrias = b.get("aneis_mapa") or [
+            [pol] for pol in b.get("poligonos_mapa", b.get("poligonos", []))
+        ]
+        for aneis in geometrias:
+            coords = _geometria_aneis(aneis)
+            if coords:
+                saida.append({
+                    "type": "Feature",
+                    "properties": {
+                        "titulo": str(b.get("nome", "Bairro")),
+                        "grupo": "Limites dos bairros",
+                        "cor": [100, 116, 139, 175],
+                        "preenchimento": [100, 116, 139, 0],
+                    },
+                    "geometry": {"type": "Polygon", "coordinates": coords},
+                })
+    return saida
+
+
+def _feicoes_evento(eventos):
+    saida = []
+    for item in eventos or []:
+        b = item.get("bairro") or {}
+        e = item.get("evento") or {}
+        # Eventos finalizados não são desenhados no mapa atual.
+        status = str(e.get("Status", "")).lower()
+        if any(v in status for v in ("finalizado", "concluído", "concluido")):
+            continue
+        cor = _cor_rgba(item.get("cor", "red"))
+        geometrias = b.get("aneis_mapa") or [
+            [pol] for pol in b.get("poligonos_mapa", b.get("poligonos", []))
+        ]
+        for aneis in geometrias:
+            coords = _geometria_aneis(aneis)
+            if coords:
+                saida.append({
+                    "type": "Feature",
+                    "properties": {
+                        "titulo": f"Evento: {b.get('nome', '')} — {e.get('Serviço','')}",
+                        "grupo": f"Eventos · {item.get('categoria', 'Em acompanhamento')}",
+                        "cor": cor,
+                        "preenchimento": cor[:3] + [55],
+                        "protocolo": str(e.get("Protocolo", "")),
+                        "codigo_ativo": str(e.get("Código do Ativo", "")),
+                    },
+                    "geometry": {"type": "Polygon", "coordinates": coords},
+                })
+    return saida
+
+
+def _lista_os(df):
+    registros = []
+    if df is None or df.empty:
+        return registros
+    for row in df.to_dict("records"):
+        p = _coord(row)
+        if p is None:
+            continue
+        servico = str(row.get("Serviço Executado", "") or "")
+        informacao = bool(re.search(r"(?<!\d)146005(?!\d)", servico))
+        registros.append({
+            "latitude": p[0], "longitude": p[1],
+            "titulo": "O.S. " + str(row.get("Nº da O.S", "") or "—") + " — selecionar",
+            "grupo": str(row.get("Cidade", "")) + " · " + str(row.get("Bairro", "")),
+            "detalhe": f"{row.get('Matrícula','')} · {row.get('Status OS','')} · {servico}",
+            "cor": [242, 140, 40, 215] if informacao else [22, 119, 210, 215],
+            "camada": "O.S.",
+        })
+    return registros
+
+
+def _lista_ativos(df, tipo):
+    registros = []
+    if df is None or df.empty:
+        return registros
+    for r in df.to_dict("records"):
+        p = _coord(r, "LATITUDE", "LONGITUDE")
+        if p is None:
+            continue
+        nome = str(r.get("IDENTIFICACAO_ATIVO", "") or r.get("NOME_POCO", ""))
+        registros.append({
+            "latitude": p[0], "longitude": p[1],
+            "titulo": f"{tipo}: {nome}",
+            "grupo": str(r.get("MUNICIPIO", "")),
+            "detalhe": str(r.get("ENDERECO", r.get("NOME_POCO", ""))),
+            "cor": [35, 144, 194, 230] if tipo == "Poço / Ativo"
+                   else [234, 148, 30, 230],
+            "camada": tipo,
+        })
+    return registros
+
+
+def _lista_concentracoes(df, raio, *, principal=True):
+    pontos, circulos = [], []
+    if df is None or df.empty:
+        return pontos, circulos
+    for r in df.to_dict("records"):
+        try:
+            lat, lon = float(r["LATITUDE"]), float(r["LONGITUDE"])
+            n = int(r.get("QTD_OS", 0))
+        except (ValueError, TypeError, KeyError):
+            continue
+        if not math.isfinite(lat) or not math.isfinite(lon):
+            continue
+        titulo = str(r.get("ID_CONCENTRACAO", "Concentração"))
+        if principal:
+            circulos.append({
+                "latitude": lat, "longitude": lon, "radius": float(raio),
+                "cor": [124, 58, 237, 215], "grupo": "Concentrações",
+                "titulo": titulo,
+            })
+        pontos.append({
+            "latitude": lat, "longitude": lon,
+            "titulo": f"{titulo} — Abrir concentração",
+            "grupo": f"{n} O.S. · {r.get('BAIRROS','')}",
+            "detalhe": f"{r.get('QTD_MATRICULAS', '')} matrículas",
+            "cor": [117, 39, 183, 244],
+            "camada": "Concentrações" if principal else "Outras concentrações",
+        })
+    return pontos, circulos
+
+
+@dataclass
+class MapaDeckFarol:
+    """Objeto compatível com mapa.location, mapa.options e mapa.fit_bounds."""
+    pontos: list = field(default_factory=list)
+    raios: list = field(default_factory=list)
+    feicoes: list = field(default_factory=list)
+    rotulos: list = field(default_factory=list)
+    location: list = field(default_factory=lambda: [-5.09, -42.80])
+    options: dict = field(default_factory=lambda: {"zoom": 12})
+    bounds: list | None = None
+    _farol_pydeck_nativo: bool = True
+
+    def fit_bounds(self, limites, padding=(25, 25), max_zoom=15):
+        del padding
+        if limites:
+            lat = [float(p[0]) for p in limites]
+            lon = [float(p[1]) for p in limites]
+            if all(math.isfinite(v) for v in lat + lon):
+                self.bounds = [[min(lat), min(lon)], [max(lat), max(lon)]]
+                self.location = [(min(lat) + max(lat)) / 2, (min(lon) + max(lon)) / 2]
+                extensao = max(
+                    max(lat) - min(lat),
+                    (max(lon) - min(lon)) * max(.2, math.cos(math.radians(self.location[0])))
+                )
+                self.options["zoom"] = max(2, min(float(max_zoom), math.log2(320 / max(extensao, .0005))))
+        return self
+
+    def montar(self):
+        camadas = []
+        if self.feicoes:
+            camadas.append(pdk.Layer(
+                "GeoJsonLayer",
+                {"type": "FeatureCollection", "features": self.feicoes},
+                id="farol_nativo_poligonos", pickable=True,
+                stroked=True, filled=True, get_line_color="properties.cor",
+                get_fill_color="properties.preenchimento", line_width_min_pixels=1,
+            ))
+        if self.raios:
+            camadas.append(pdk.Layer(
+                "ScatterplotLayer", self.raios, id="farol_nativo_raios",
+                get_position="[longitude, latitude]", get_radius="radius",
+                get_fill_color=[127, 54, 194, 17], get_line_color="cor",
+                stroked=True, filled=True, line_width_min_pixels=2,
+                pickable=False,
+            ))
+        if self.pontos:
+            # Dados diferentes, mesmo lote GPU: 1 camada, milhares de objetos.
+            camadas.append(pdk.Layer(
+                "ScatterplotLayer", self.pontos, id="farol_nativo_pontos",
+                get_position="[longitude, latitude]", get_fill_color="cor",
+                get_radius=40, radius_min_pixels=4, radius_max_pixels=13,
+                pickable=True, auto_highlight=True,
+            ))
+        if self.rotulos:
+            camadas.append(pdk.Layer(
+                "TextLayer", self.rotulos, id="farol_nativo_rotulos",
+                get_position="[longitude, latitude]", get_text="titulo",
+                get_size=12, get_color=[20, 32, 52],
+                get_background_color=[255, 255, 255, 235],
+                background=True, pickable=False,
+            ))
+        return pdk.Deck(
+            layers=camadas,
+            initial_view_state=pdk.ViewState(
+                latitude=float(self.location[0]), longitude=float(self.location[1]),
+                zoom=float(self.options.get("zoom", 12)), pitch=0,
+            ),
+            map_style=ESTILO_MAPA,
+            tooltip={
+                "html": "<b>{titulo}</b><br/>{grupo}<br/>{detalhe}",
+                "style": {"backgroundColor": "#0f172a", "color": "#ffffff"},
+            },
+        )
+
+
+def _ajustar_vista(mapa):
+    pts = mapa.pontos
+    if len(pts) == 1:
+        mapa.location = [pts[0]["latitude"], pts[0]["longitude"]]
+        mapa.options["zoom"] = 15
+    elif len(pts) > 1:
+        mapa.fit_bounds([
+            [p["latitude"], p["longitude"]] for p in pts
+        ], max_zoom=15)
+    return mapa
+
+
+def criar_mapa_panorama_v2(concentracoes, raio_m=RAIO_PADRAO,
+                            bairros=None, eventos_mapeados=None, pontos_os=None):
+    m = MapaDeckFarol()
+    m.pontos.extend(_lista_os(pontos_os))
+    c, raios = _lista_concentracoes(concentracoes, raio_m)
+    m.pontos.extend(c)
+    m.raios.extend(raios)
+    m.feicoes.extend(_feicoes_bairro(bairros))
+    m.feicoes.extend(_feicoes_evento(eventos_mapeados))
+    return _ajustar_vista(m)
+
+
+def criar_mapa(bairros, df_pontos, df_pocos, df_loggers,
+               concentracoes, proximidades, mostrar_bairros=True,
+               eventos_mapeados=None, raio_circulo=None,
+               outras_concentracoes=None, rotulos_equipamentos=False,
+               ponto_foco_operacional=None, raio_foco_operacional=None):
+    del proximidades
+    m = MapaDeckFarol()
+    m.pontos.extend(_lista_os(df_pontos))
+    pocos = _lista_ativos(df_pocos, "Poço / Ativo")
+    loggers = _lista_ativos(df_loggers, "Logger")
+    m.pontos.extend(pocos + loggers)
+    c, raios = _lista_concentracoes(concentracoes, raio_circulo or RAIO_PADRAO)
+    m.pontos.extend(c)
+    m.raios.extend(raios)
+    outras, _ = _lista_concentracoes(outras_concentracoes, RAIO_PADRAO, principal=False)
+    m.pontos.extend(outras)
+    if mostrar_bairros:
+        m.feicoes.extend(_feicoes_bairro(bairros))
+    m.feicoes.extend(_feicoes_evento(eventos_mapeados))
+    if rotulos_equipamentos:
+        m.rotulos.extend(pocos + loggers)
+
+    if ponto_foco_operacional:
+        p = _coord(ponto_foco_operacional)
+        if p is not None:
+            raio = float(raio_foco_operacional or RAIO_PADRAO)
+            m.raios.append({
+                "latitude": p[0], "longitude": p[1], "radius": raio,
+                "cor": [20, 184, 166, 235], "titulo": "Raio operacional",
+                "grupo": "Raio da O.S.",
+            })
+            m.pontos.append({
+                "latitude": p[0], "longitude": p[1],
+                "titulo": "O.S. " + str(ponto_foco_operacional.get("Nº da O.S", "")),
+                "grupo": "Ponto em análise",
+                "detalhe": f"Raio: {raio:.0f} m", "camada": "O.S. em análise",
+                "cor": [20, 184, 166, 235],
+            })
+            m.location = [p[0], p[1]]
+            m.options["zoom"] = 15
+            return m
+    return _ajustar_vista(m)
