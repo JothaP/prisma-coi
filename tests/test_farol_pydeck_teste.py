@@ -81,7 +81,7 @@ class TesteFarolPyDeck(unittest.TestCase):
         pagina = PAGINA.read_text("utf-8")
         fonte = FAROL_TESTE.read_text("utf-8")
         self.assertIn('exigir_acesso_modulo("teste")', pagina)
-        self.assertIn("from farol_pydeck_teste import renderizar", pagina)
+        self.assertIn('runpy.run_path(str(copia), run_name="__main__")', pagina)
         self.assertNotIn("3_Farol_Operacional.py", pagina)
         self.assertIn("_exigir_permissao_m3()", fonte)
         self.assertIn("_valores_aba(ABA_PONTOS)", fonte)
