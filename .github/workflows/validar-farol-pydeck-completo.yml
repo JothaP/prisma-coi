@@ -24,7 +24,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Instalar dependencias do mapa
-        run: python -m pip install 'folium>=0.16,<1' 'pydeck>=0.9,<1'
+        run: python -m pip install 'folium>=0.16,<1' 'pydeck>=0.9,<1' 'streamlit==1.66.1'
       - name: Verificar sintaxe de todos os modulos
         run: python -m py_compile pages/Ambiente_de_Teste.py laboratorio/farol_pydeck_m3_completo.py farol_pydeck_compat.py farol_pydeck_aux.py
       - name: Testar paridade M3 e conversao PyDeck
