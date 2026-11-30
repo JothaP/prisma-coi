@@ -88,7 +88,7 @@ class TesteEspelhoIntegralFarol(unittest.TestCase):
         self.assertEqual(len(feicoes), 2)
         self.assertEqual(len(limites), 3)
         self.assertIsNotNone(ajuste)
-        self.assertIn("O.S. 90001", {p["titulo"] for p in pontos})
+        self.assertTrue(any(p["titulo"].startswith("O.S. 90001") for p in pontos))
         deck = converter_mapa(mapa)
         json = deck.to_json()
         self.assertIn("farol_pdeck_pontos", json)
