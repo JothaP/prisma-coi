@@ -1,0 +1,31 @@
+name: Validar espelho do Farol em PyDeck
+
+on:
+  push:
+    paths:
+      - 'pages/Ambiente_de_Teste.py'
+      - 'farol_pydeck_teste.py'
+      - 'farol_pydeck_nucleo_teste.py'
+      - 'tests/test_farol_pydeck_teste.py'
+      - 'requirements.txt'
+      - '.github/workflows/validar-farol-pydeck.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Instalar bibliotecas do teste
+        run: python -m pip install 'pandas>=2.2,<3' 'pydeck>=0.9,<1' 'folium>=0.16,<1'
+      - name: Verificar sintaxe e isolamento
+        run: python -m py_compile pages/Ambiente_de_Teste.py farol_pydeck_teste.py farol_pydeck_nucleo_teste.py
+      - name: Verificar paridade THE API TIM e comparar os mapas
+        run: python -m unittest discover -s tests -p 'test_farol_pydeck_teste.py' -v

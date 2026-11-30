@@ -2,6 +2,7 @@
 # Interface e componente de mapas com versoes fixas para evitar atualizacoes inesperadas.
 streamlit==1.66.1
 streamlit-folium==0.27.4
+pydeck>=0.9,<1
 streamlit-autorefresh
 streamlit-cookies-controller
 
