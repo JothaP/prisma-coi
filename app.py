@@ -703,13 +703,6 @@ MODULOS = [
         "visivel": True,
     },
     {
-        "numero": "historico", "titulo": "Farol Histórico", "icone": "🕰️",
-        "descricao": "Análise retrospectiva de O.S., concentrações e eventos em períodos livres.",
-        "botao": "Acessar Farol Histórico", "chave": "acessar_farol_historico",
-        "pagina": "pages/12_Farol_Historico.py", "autorizado": acesso_historico,
-        "visivel": True,
-    },
-    {
         "numero": "4", "titulo": "Ferramentas Operacionais", "icone": "🛠️",
         "descricao": "Gerador de lotes, painéis e cards operacionais.",
         "botao": "Acessar Ferramentas", "chave": "acessar_ferramentas_operacionais",
