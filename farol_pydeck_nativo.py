@@ -15,6 +15,7 @@ import pydeck as pdk
 
 from farol_pydeck_compat import estilo_mapa_territorial
 from farol_pydeck_nucleo_teste import coordenada_valida
+from farol_v3_nucleo_teste import distancia_m
 from farol_pydeck_estilos import icone_svg
 
 
@@ -210,6 +211,21 @@ def _lista_concentracoes(df, raio, *, principal=True):
     return pontos, circulos
 
 
+def _poco_em_concentracao(ponto, circulos):
+    """Testa a inclusão no raio geográfico real, sem usar o zoom do mapa."""
+    lat, lon = ponto["latitude"], ponto["longitude"]
+    for circulo in circulos:
+        centro_lat = circulo["latitude"]
+        centro_lon = circulo["longitude"]
+        raio = circulo["radius"]
+        # Pré-filtro barato por latitude; Haversine apenas nos candidatos.
+        if abs(lat - centro_lat) > raio / 110000:
+            continue
+        if distancia_m(lat, lon, centro_lat, centro_lon) <= raio:
+            return True
+    return False
+
+
 @dataclass
 class MapaDeckFarol:
     """Objeto compatível com mapa.location, mapa.options e mapa.fit_bounds."""
@@ -256,12 +272,35 @@ class MapaDeckFarol:
 
     def montar(self, ativas=None):
         if ativas is None:
-            ativas = set(self.camadas_disponiveis())
+            ativas = set(self.camadas_disponiveis()) - {
+                "Poço / Ativo", "Rótulos de ativos e loggers",
+            }
         else:
             ativas = set(ativas)
         feicoes = [f for f in self.feicoes if f.get("properties", {}).get("grupo") in ativas]
         raios = [r for r in self.raios if r.get("grupo") in ativas]
-        pontos = [p for p in self.pontos if p.get("camada") in ativas]
+        # A caixa Poço / Ativo é um seletor de abrangência: desmarcada
+        # mantém somente os ativos dentro dos círculos das concentrações;
+        # marcada inclui todos os ativos cadastrados, uma única vez.
+        circulos_concentracao = [
+            r for r in self.raios if r.get("grupo") == "Concentrações"
+        ]
+        pontos = [
+            p for p in self.pontos
+            if p.get("camada") in ativas or (
+                p.get("camada") == "Poço / Ativo"
+                and _poco_em_concentracao(p, circulos_concentracao)
+            )
+        ]
+        pocos_visiveis = {
+            (p["latitude"], p["longitude"], p.get("identificacao"))
+            for p in pontos if p.get("camada") == "Poço / Ativo"
+        }
+        rotulos_visiveis = [
+            p for p in self.rotulos
+            if p.get("camada") != "Poço / Ativo" or
+            (p["latitude"], p["longitude"], p.get("identificacao")) in pocos_visiveis
+        ]
         pontos_os = [p for p in pontos if p.get("camada") == "O.S."]
         pontos_icone = [
             p for p in pontos
@@ -320,9 +359,9 @@ class MapaDeckFarol:
                 billboard=True,
                 pickable=True, auto_highlight=True,
             ))
-        if self.rotulos and "Rótulos de ativos e loggers" in ativas:
+        if rotulos_visiveis and "Rótulos de ativos e loggers" in ativas:
             camadas.append(pdk.Layer(
-                "TextLayer", self.rotulos, id="farol_nativo_rotulos",
+                "TextLayer", rotulos_visiveis, id="farol_nativo_rotulos",
                 get_position="[longitude, latitude]", get_text="rotulo",
                 get_size=12, get_color=[20, 32, 52],
                 get_background_color=[255, 255, 255, 235],

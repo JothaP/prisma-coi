@@ -243,21 +243,26 @@ def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, 
         chave_camadas = chave_mapa + "_camadas"
         chave_anteriores = chave_camadas + "_opcoes_anteriores"
 
-        # Preserva as escolhas antigas (multiselect) e habilita automaticamente
-        # apenas camadas novas, como o raio operacional selecionado.
+        # Migra a seleção antiga uma única vez: Poço / Ativo agora é
+        # opcional e significa mostrar TODOS, não ocultar os prioritários.
+        chave_versao = chave_camadas + "_modo_pocos_v2"
+        opcionais = {"Poço / Ativo", "Rótulos de ativos e loggers"}
         anteriores = set(st.session_state.get(chave_anteriores, []))
         if chave_camadas not in st.session_state:
             st.session_state[chave_camadas] = [
-                c for c in opcoes if c != "Rótulos de ativos e loggers"
+                nome for nome in opcoes if nome not in opcionais
             ]
         else:
+            selecionadas = set(st.session_state[chave_camadas])
+            if not st.session_state.get(chave_versao):
+                selecionadas.discard("Poço / Ativo")
             st.session_state[chave_camadas] = [
-                c for c in st.session_state[chave_camadas] if c in opcoes
-            ] + [
-                c for c in opcoes if c not in anteriores
-                and c != "Rótulos de ativos e loggers"
-                and c not in st.session_state[chave_camadas]
+                nome for nome in opcoes
+                if nome in selecionadas or (
+                    nome not in anteriores and nome not in opcionais
+                )
             ]
+        st.session_state[chave_versao] = True
         st.session_state[chave_anteriores] = list(opcoes)
 
         # CSS exclusivamente no laboratório: o popover fica sobre a borda
@@ -291,11 +296,17 @@ def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, 
                 st.caption("Camadas visíveis")
                 ativas = []
                 selecionadas = set(st.session_state[chave_camadas])
-                for indice, nome in enumerate(opcoes):
+                for nome in opcoes:
+                    todos_pocos = nome == "Poço / Ativo"
                     marcada = st.checkbox(
-                        nome,
+                        "Poços / Ativos — todos" if todos_pocos else nome,
                         value=nome in selecionadas,
-                        key=f"{chave_mapa}_camada_check_{indice}",
+                        key=f"{chave_mapa}_camada_v2_{nome}",
+                        help=(
+                            "Desmarcado: somente os poços/ativos dentro das "
+                            "concentrações. Marcado: todos os cadastrados."
+                            if todos_pocos else None
+                        ),
                     )
                     if marcada:
                         ativas.append(nome)
