@@ -49,7 +49,7 @@ def select_row(row, aviso=""):
     S["fo_projeto_atual"]=row["id"]
     S["fo_notice"]=aviso or "Alterações salvas no Supabase."
     S.pop("fo_pdf",None)
-    S.pop("fo_projeto_selector",None)
+    S["fo_selector_serial"]=S.get("fo_selector_serial",0)+1
     st.rerun()
 
 def save(payload,action,current=None):
@@ -59,13 +59,10 @@ def save(payload,action,current=None):
     except (ValidationError,ErroPRISMA) as error:
         notice(error)
 
-def blank(value):
-    return "" if value is None else str(value)
-
 def choose(label,options,value,key):
-    opts=[""]+list(options)
-    return st.selectbox(label,opts,index=opts.index(value) if value in opts else 0,
-                        format_func=lambda x:x or "Não informado",key=key)
+    opts=list(options)
+    return st.selectbox(label,opts,index=opts.index(value) if value in opts else None,
+                        placeholder="Não informado",key=key)
 
 def records_frame(p):
     return pd.DataFrame([{"Bairro":r["bairro"],"Status":r["resumo"]["status"],
@@ -148,7 +145,7 @@ def projeto_label(pid):
 current=S.get("fo_projeto_atual")
 if current not in ids: current=ids[0]
 with st.sidebar:
-    pid=st.selectbox("Projetos salvos",ids,index=ids.index(current),format_func=projeto_label,key="fo_projeto_selector")
+    pid=st.selectbox("Projetos salvos",ids,index=ids.index(current),format_func=projeto_label,key="fo_projeto_selector_"+str(S.get("fo_selector_serial",0)))
     reload=st.button("Recarregar do Supabase",use_container_width=True)
 try:
     if reload or S.get("fo_row",{}).get("id")!=pid:
@@ -208,6 +205,7 @@ with tab_summary:
                 for a in acts: st.text("• "+a)
             if st.button("Salvar acompanhamento",disabled=not allowed("editar"),key=sk+"_save",type="primary"):
                 try:
+                    if status not in STATUS_OPTIONS: raise ValidationError("Selecione um status válido.")
                     modified={**r,"resumo":{"status":status,"atividades":acts,"data_atualizacao":dt}}
                     updated,_=upsert_record(p,modified,sid)
                     save(updated,"editar",row)
@@ -225,17 +223,17 @@ with tab_detail:
         localidades=st.text_area("Localidades abrangidas",d.get("localidades",""),key=dk+"_loc")
         c1,c2,c3,c4=st.columns(4)
         with c1: area=choose("Área de abrangência",AREA_OPTIONS,d.get("area_abrangencia"),dk+"_area")
-        with c2: econ=st.text_input("Economias Ativas (aproximado)",blank(d.get("economias_ativas")),key=dk+"_eco")
+        with c2: econ=st.number_input("Economias Ativas (aproximado)",min_value=0,value=d.get("economias_ativas"),step=1,key=dk+"_eco")
         with c3: tipo=choose("Tipo de abastecimento",SUPPLY_OPTIONS,d.get("tipo_abastecimento"),dk+"_tipo")
         with c4: dt=st.text_input("Atualização da ficha (DD/MM/AAAA)",d.get("data_atualizacao",""),key=dk+"_dt")
         a,b=st.columns(2)
-        with a: dia=st.text_input("Reclamações do Dia",blank(d.get("reclamacoes_dia")),key=dk+"_dia")
-        with b: mes=st.text_input("Reclamações Mensais",blank(d.get("reclamacoes_mensais")),key=dk+"_mes")
+        with a: dia=st.number_input("Reclamações do Dia",min_value=0,value=d.get("reclamacoes_dia"),step=1,key=dk+"_dia")
+        with b: mes=st.number_input("Reclamações Mensais",min_value=0,value=d.get("reclamacoes_mensais"),step=1,key=dk+"_mes")
         st.markdown("**Pressões (mca)**")
         a,b,c,e=st.columns(4)
-        with a: media=st.text_input("Média",blank(d.get("pressao_media")),key=dk+"_med")
-        with b: minima=st.text_input("Menor",blank(d.get("pressao_minima")),key=dk+"_min")
-        with c: maxima=st.text_input("Maior",blank(d.get("pressao_maxima")),key=dk+"_max")
+        with a: media=st.number_input("Média",value=d.get("pressao_media"),step=0.1,format="%.2f",key=dk+"_med")
+        with b: minima=st.number_input("Menor",value=d.get("pressao_minima"),step=0.1,format="%.2f",key=dk+"_min")
+        with c: maxima=st.number_input("Maior",value=d.get("pressao_maxima"),step=0.1,format="%.2f",key=dk+"_max")
         with e: periodo=st.text_input("Período das aferições",d.get("periodo_afericoes",""),key=dk+"_per")
         st.markdown("**Ativos na região**")
         st.caption("Use + para adicionar e selecione linhas para removê-las. Informe a data apenas quando a verificação for realizada.")
