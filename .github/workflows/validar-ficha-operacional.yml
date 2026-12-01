@@ -1,0 +1,21 @@
+name: Validar Ficha operacional independente
+on:
+  push:
+    paths:
+      - 'ficha_operacional_core.py'
+      - 'ficha_operacional_backend.py'
+      - 'pages/4_5_Ficha_Operacional.py'
+      - 'tests/test_ficha_operacional_independente.py'
+      - '.github/workflows/validar-ficha-operacional.yml'
+  workflow_dispatch:
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install reportlab pymupdf pytest
+      - run: python -m py_compile ficha_operacional_core.py ficha_operacional_backend.py ficha_operacional_bairros.py pages/4_5_Ficha_Operacional.py
+      - run: python -m pytest -q tests/test_ficha_operacional_independente.py

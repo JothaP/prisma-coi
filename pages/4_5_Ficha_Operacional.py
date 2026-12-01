@@ -68,7 +68,7 @@ def choose(label,options,value,key):
 def records_frame(p):
     return pd.DataFrame([{"Bairros":r["bairro"],"Status":r["resumo"]["status"],
         "Atividades":"\n".join("• "+a for a in r["resumo"]["atividades"]),
-        "Atualização":r["resumo"]["data_atualizacao"]} for r in sorted_records(p["fichas"])],
+        "Atualização":r["resumo"]["data_atualizacao"]} for r in sorted_records(p["resumos"])],
         columns=["Bairros","Status","Atividades","Atualização"])
 
 def pdf_bytes(p):
@@ -104,6 +104,22 @@ def pdf_area(p,k):
                                  value=1,step=1,key=k+"_page")
             st.image(doc[int(page)-1].get_pixmap(matrix=fitz.Matrix(1.45,1.45),alpha=False).tobytes("png"),
                      caption=f"Página {page} de {len(doc)}",use_container_width=True)
+
+def selecionar_bairros(registro, chave, pode, descricao, catalogo, disponivel):
+    anteriores=registro.get("bairros", [registro["bairro"]] if registro["bairro"] else [])
+    por_chave={bairro_key(n):n for n in catalogo}
+    # Manter grafia e nomes de registros existentes, inclusive os não cadastrados hoje.
+    for n in anteriores:
+        por_chave[bairro_key(n)]=n
+    padrao=[por_chave[bairro_key(n)] for n in anteriores]
+    selecionados=st.multiselect(
+        "Bairros (Obrigatório)",options=sorted(por_chave.values(),key=bairro_key),
+        default=padrao,placeholder="Selecione um ou mais bairros",
+        key=chave+"_bairros",disabled=not pode or not disponivel,help=descricao)
+    if disponivel:
+        legados=[n for n in anteriores if bairro_key(n) not in {bairro_key(x) for x in catalogo}]
+        if legados: st.caption("Nomes existentes fora do cadastro atual foram preservados.")
+    return selecionados if disponivel else anteriores
 
 with st.sidebar:
     st.markdown("### Ficha operacional")
@@ -177,78 +193,77 @@ with st.sidebar:
             save({**p,"competencia":comp,"data_relatorio":dt},"editar",row)
 
 tab_summary,tab_detail,tab_history,tab_pdf=st.tabs(["Resumo Geral","Ficha Detalhada","Histórico","Relatório PDF"])
+resumos=p["resumos"]
 records=p["fichas"]
+summary_names={r["id"]:r["bairro"] for r in resumos}
 names={r["id"]:r["bairro"] for r in records}
+# Uma única consulta ao mesmo catálogo do Módulo 5, compartilhada pelas duas abas.
+try:
+    catalogo=listar_bairros_teresina()
+    catalogo_ok=bool(catalogo)
+    if not catalogo_ok:
+        st.warning("Cadastro de bairros de Teresina vazio. Consulte o Módulo 5.")
+except Exception:
+    catalogo=[]
+    catalogo_ok=False
+    st.warning("Cadastro de bairros temporariamente indisponível. Registros existentes podem ser editados sem alterar bairros.")
+st.caption("Resumo Geral e Ficha Detalhada são independentes. Salve as alterações de cada aba antes de editar a outra.")
 with tab_summary:
     st.subheader("Panorama das áreas em acompanhamento")
+    st.caption("Cadastre acompanhamentos diretamente, sem precisar criar fichas detalhadas.")
     cols=st.columns(4)
-    cols[0].metric("Total",len(records))
+    cols[0].metric("Total de acompanhamentos",len(resumos))
     for col,status in zip(cols[1:],STATUS_OPTIONS):
-        col.metric(status,sum(r["resumo"]["status"]==status for r in records))
+        col.metric(status,sum(r["resumo"]["status"]==status for r in resumos))
     st.dataframe(records_frame(p),hide_index=True,use_container_width=True)
-    if records:
-        sid=st.selectbox("Ficha para atualizar acompanhamento",list(names),format_func=names.get,key=prefix+"_summary_sel")
-        r=find_record(p,sid)
-        sr=r["resumo"]
-        sk=prefix+"_s_"+sid
-        with st.container(border=True):
-            status=choose("Status",STATUS_OPTIONS,sr["status"],sk+"_status")
-            dt=st.text_input("Data de atualização do resumo (DD/MM/AAAA)",sr["data_atualizacao"],key=sk+"_dt")
-            acts=sr["atividades"]
-            # Editáveis em andamento. Histórico já registrado é mantido nos demais status.
-            if status=="Em andamento":
-                activities=st.data_editor(pd.DataFrame({"Atividade":acts},dtype=str),
-                    num_rows="dynamic",hide_index=True,use_container_width=True,key=sk+"_acts",
-                    column_config={"Atividade":st.column_config.TextColumn("Atividade")})
-                acts=[str(v).strip() for v in activities["Atividade"].tolist() if pd.notna(v) and str(v).strip()]
-            elif acts:
-                st.caption("Atividades registradas anteriormente")
-                for a in acts: st.text("• "+a)
-            if st.button("Salvar acompanhamento",disabled=not allowed("editar"),key=sk+"_save",type="primary"):
-                try:
-                    if status not in STATUS_OPTIONS: raise ValidationError("Selecione um status válido.")
-                    modified={**r,"resumo":{"status":status,"atividades":acts,"data_atualizacao":dt}}
-                    updated,_=upsert_record(p,modified,sid)
-                    save(updated,"editar",row)
-                except ValidationError as e:
-                    notice(e)
+    sid=st.selectbox("Acompanhamento",[""]+list(summary_names),
+        format_func=lambda x:summary_names[x] if x else "Novo acompanhamento",key=prefix+"_summary_sel")
+    r=find_record(p,sid,"resumos") if sid else {"bairro":"","bairros":[],"resumo":{"status":"Pendente","atividades":[],"data_atualizacao":""}}
+    sr=r["resumo"]
+    sk=prefix+"_s_"+(sid or "novo")
+    can_summary=allowed("editar" if sid else "criar")
+    with st.container(border=True):
+        summary_bairros=selecionar_bairros(r,sk,can_summary,"Bairros deste acompanhamento, independentes das fichas detalhadas.",catalogo,catalogo_ok)
+        status=choose("Status",STATUS_OPTIONS,sr["status"],sk+"_status")
+        dt=st.text_input("Data de atualização do resumo (DD/MM/AAAA)",sr["data_atualizacao"],key=sk+"_dt")
+        acts=sr["atividades"]
+        if status=="Em andamento":
+            activities=st.data_editor(pd.DataFrame({"Atividade":acts},dtype=str),
+                num_rows="dynamic",hide_index=True,use_container_width=True,key=sk+"_acts",
+                column_config={"Atividade":st.column_config.TextColumn("Atividade")})
+            acts=[str(v).strip() for v in activities["Atividade"].tolist() if pd.notna(v) and str(v).strip()]
+        elif acts:
+            st.caption("Atividades registradas anteriormente")
+            for a in acts: st.text("• "+a)
+        if st.button("Salvar acompanhamento",disabled=not can_summary or not summary_bairros or (not sid and not catalogo_ok),key=sk+"_save",type="primary"):
+            try:
+                if status not in STATUS_OPTIONS: raise ValidationError("Selecione um status válido.")
+                modified={**r,"bairro":", ".join(summary_bairros),"bairros":summary_bairros,
+                    "resumo":{"status":status,"atividades":acts,"data_atualizacao":dt}}
+                updated,_=upsert_record(p,modified,sid or None,collection="resumos")
+                save(updated,"editar" if sid else "criar",row)
+            except ValidationError as e:
+                notice(e)
+    if sid and allowed("excluir"):
+        with st.expander("Excluir acompanhamento"):
+            st.caption("Remove somente este acompanhamento do Resumo Geral. As fichas detalhadas e o histórico são preservados.")
+            confirmar=st.checkbox("Confirmar exclusão do acompanhamento",key=sk+"_confirm")
+            if st.button("Excluir acompanhamento",disabled=not confirmar,key=sk+"_delete"):
+                try: save(delete_record(p,sid,collection="resumos"),"excluir",row)
+                except ValidationError as e: notice(e)
+
 with tab_detail:
     st.subheader("Informações técnicas dos bairros")
+    st.caption(f"{len(records)} ficha(s) detalhada(s) no projeto. Não é necessário cadastrar um acompanhamento para criar uma ficha.")
     rid=st.selectbox("Ficha",[""]+list(names),format_func=lambda x:names[x] if x else "Nova ficha",key=prefix+"_detail_sel")
-    r=find_record(p,rid) if rid else {"bairro":"","bairros":[],"resumo":{"status":"Pendente","atividades":[],"data_atualizacao":""},"detalhes":{}}
+    r=find_record(p,rid) if rid else {"bairro":"","bairros":[],"detalhes":{}}
     d=r["detalhes"]
     dk=prefix+"_d_"+(rid or "novo")
     can=allowed("editar" if rid else "criar")
     with st.container(border=True):
-        # O cadastro central é somente leitura; as fichas permanecem no Supabase.
-        anteriores=r.get("bairros", [r["bairro"]] if r["bairro"] else [])
-        catalogo_ok=False
-        try:
-            catalogo=listar_bairros_teresina()
-            catalogo_ok=bool(catalogo)
-            if not catalogo_ok:
-                st.warning("O cadastro de bairros de Teresina está vazio. Consulte o Módulo 5.")
-        except Exception:
-            catalogo=[]
-            st.warning("Cadastro de bairros temporariamente indisponível. Fichas existentes podem ser editadas sem alterar os bairros.")
-        por_chave={bairro_key(n):n for n in catalogo}
-        for n in anteriores:
-            por_chave.setdefault(bairro_key(n),n)
-        padrao=[por_chave[bairro_key(n)] for n in anteriores]
-        selecionados=st.multiselect(
-            "Bairros (Obrigatório)", options=sorted(por_chave.values(),key=bairro_key),
-            default=padrao, placeholder="Selecione um ou mais bairros",
-            key=dk+"_bairros", disabled=not can or not catalogo_ok,
-            help="Selecione todos os bairros que compõem esta mesma ficha operacional.",
-        )
+        selecionados=selecionar_bairros(r,dk,can,"Bairros desta ficha técnica, independentes dos acompanhamentos do Resumo Geral.",catalogo,catalogo_ok)
         if len(selecionados)>1:
-            st.caption("As informações, indicadores e atividades abaixo serão compartilhados pelos bairros selecionados.")
-        if catalogo_ok:
-            legados=[n for n in anteriores if bairro_key(n) not in {bairro_key(x) for x in catalogo}]
-            if legados:
-                st.caption("Nomes existentes não encontrados no cadastro atual foram preservados.")
-        if not catalogo_ok and rid:
-            selecionados=anteriores
+            st.caption("As informações técnicas abaixo serão compartilhadas pelos bairros selecionados.")
         localidades=st.text_area("Localidades abrangidas",d.get("localidades",""),key=dk+"_loc")
         c1,c2,c3,c4=st.columns(4)
         with c1: area=choose("Área de abrangência",AREA_OPTIONS,d.get("area_abrangencia"),dk+"_area")
@@ -291,7 +306,7 @@ with tab_detail:
                 notice(e)
     if rid and allowed("excluir"):
         with st.expander("Excluir ficha"):
-            st.caption("Remove a ficha de todos os bairros selecionados da versão atual. As versões anteriores permanecem no histórico.")
+            st.caption("Remove somente esta ficha detalhada. O Resumo Geral e as versões anteriores são preservados.")
             confirmed=st.checkbox("Confirmar exclusão de "+names[rid],key=dk+"_confirm")
             if st.button("Excluir ficha",disabled=not confirmed,key=dk+"_delete"):
                 try: save(delete_record(p,rid),"excluir",row)
@@ -312,7 +327,9 @@ with tab_history:
             if snapshot and snapshot[:2]==(pid,rev):
                 past=normalize_project(snapshot[2])
                 st.markdown("**Revisão "+str(rev)+" — somente leitura**")
+                st.markdown("**Resumo Geral**")
                 st.dataframe(records_frame(past),hide_index=True,use_container_width=True)
+                st.markdown("**Fichas Detalhadas**")
                 for old in past["fichas"]:
                     with st.expander(old["bairro"]):
                         st.json(old["detalhes"],expanded=False)
@@ -325,4 +342,5 @@ with tab_history:
 with tab_pdf:
     st.subheader("Relatório consolidado")
     st.caption("A4 paisagem · Capa · Resumo Geral · Fichas detalhadas · Paginação dinâmica.")
+    st.write(f"{len(resumos)} acompanhamento(s) e {len(records)} ficha(s) detalhada(s) salvos serão consolidados no PDF.")
     pdf_area(p,prefix+"_current")

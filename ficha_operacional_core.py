@@ -85,22 +85,32 @@ def normalize_asset(a):
     # A data histórica é preservada na importação, mesmo se não houver verificação informada.
     return {'ativo':name,'verificado':v,'data_verificacao':dt}
 
-def normalize_record(data):
-    if not isinstance(data,dict): raise ValidationError('Ficha inválida.')
-    r=data.get('resumo',data); d=data.get('detalhes',data)
-    if not isinstance(r,dict) or not isinstance(d,dict): raise ValidationError('Resumo ou detalhes inválidos.')
-    # Campo plural novo; nomes legados continuam íntegros, sem divisão inferida.
+def normalize_identity(data):
+    if not isinstance(data,dict): raise ValidationError('Registro inválido.')
+    # Nomes legados são preservados sem inferir separadores.
     raw=pick(data,'bairros','bairro','nome_bairro','nome','localidade')
     if not isinstance(raw,list): raw=[raw]
     bairros=[]; seen=set()
     for v in raw:
-        nome=' '.join(text(v).split())
-        k=key(nome)
+        nome=' '.join(text(v).split()); k=key(nome)
         if nome and k not in seen:
             bairros.append(nome); seen.add(k)
     if not bairros: raise ValidationError('Selecione pelo menos um bairro.')
-    name=', '.join(bairros)
-    raw_id=text(data.get('id')) or str(uuid.uuid4())
+    return {'id':text(data.get('id')) or str(uuid.uuid4()),'bairro':', '.join(bairros),'bairros':bairros}
+
+def normalize_summary(data):
+    identity=normalize_identity(data)
+    r=data.get('resumo',data)
+    if not isinstance(r,dict): raise ValidationError('Resumo inválido.')
+    return {**identity,'resumo':{
+        'status':choice(pick(r,'status','situacao','situação'),STATUS_OPTIONS,'Status',{'finalizado':'Concluído','finalizada':'Concluído'}),
+        'atividades':activities(pick(r,'atividades','atividade','acoes','ações',default=[])),
+        'data_atualizacao':date_value(pick(r,'data_atualizacao','atualizacao','data_atualização'),'Atualização do resumo')}}
+
+def normalize_detail(data):
+    identity=normalize_identity(data)
+    d=data.get('detalhes',data)
+    if not isinstance(d,dict): raise ValidationError('Detalhes inválidos.')
     area=pick(d,'area_abrangencia','área_abrangência')
     if area is None: # somente equivalência explícita; zona geográfica não implica ETA
         old=pick(d,'area','área','zona')
@@ -122,46 +132,70 @@ def normalize_record(data):
              'ativos':[normalize_asset(a) for a in assets], 'observacoes':text(pick(d,'observacoes','observações','obs'))}
     ps=[details[k] for k in ('pressao_minima','pressao_media','pressao_maxima') if details[k] is not None]
     if ps!=sorted(ps): raise ValidationError('Pressões incoerentes: menor ≤ média ≤ maior.')
-    return {'id':raw_id,'bairro':name,'bairros':bairros,'resumo':{
-        'status':choice(pick(r,'status','situacao','situação'),STATUS_OPTIONS,'Status',{'finalizado':'Concluído','finalizada':'Concluído'}),
-        'atividades':activities(pick(r,'atividades','atividade','acoes','ações',default=[])),
-        'data_atualizacao':date_value(pick(r,'data_atualizacao','atualizacao','data_atualização'),'Atualização do resumo')},'detalhes':details}
+    return {**identity,'detalhes':details}
+
+def normalize_record(data):
+    """Compatibilidade com os registros combinados das versões 1 e 2."""
+    detail=normalize_detail(data)
+    return {**detail,'resumo':normalize_summary(data)['resumo']}
+
+def _normalize_collection(records,normalizer,label):
+    if not isinstance(records,list): raise ValidationError(label+': lista inválida ou ausente.')
+    out=[]; ids=set(); names=set()
+    for i,item in enumerate(records,1):
+        try: r=normalizer(item)
+        except ValidationError as e: raise ValidationError(f'{label} {i}: {e}') from e
+        if r['id'] in ids: raise ValidationError(f'{label}: identificadores duplicados.')
+        grupo=tuple(sorted(key(n) for n in r['bairros']))
+        if grupo in names: raise ValidationError(f"{label}: grupo de bairros duplicado: {r['bairro']}.")
+        ids.add(r['id']); names.add(grupo); out.append(r)
+    return out
 
 def normalize_project(payload):
     if isinstance(payload,list): payload={'fichas':payload}
     if not isinstance(payload,dict): raise ValidationError('O rascunho deve conter um objeto JSON ou lista de fichas.')
-    if payload.get('schema_version') not in (None,1,2): raise ValidationError('Versão do rascunho não suportada.')
+    version=payload.get('schema_version')
+    if version not in (None,1,2,3): raise ValidationError('Versão do rascunho não suportada.')
     records=pick(payload,'fichas','registros','areas','bairros')
-    if not isinstance(records,list): raise ValidationError('Rascunho inválido: lista de fichas ausente.')
-    out=[]; ids=set(); names=set()
-    for i,item in enumerate(records,1):
-        try: r=normalize_record(item)
-        except ValidationError as e: raise ValidationError(f'Ficha {i}: {e}') from e
-        if r['id'] in ids: raise ValidationError('Identificadores de fichas duplicados.')
-        grupo=tuple(sorted(key(n) for n in r['bairros']))
-        if grupo in names: raise ValidationError(f"Ficha duplicada para os bairros: {r['bairro']}.")
-        ids.add(r['id']); names.add(grupo); out.append(r)
-    return {'schema_version':2,'competencia':competence(pick(payload,'competencia','competência')),
+    if version==3 or 'resumos' in payload:
+        # Na estrutura independente, ausência de resumo não gera registros fictícios.
+        resumos=_normalize_collection(payload.get('resumos'),normalize_summary,'Resumo')
+        fichas=_normalize_collection(records,normalize_detail,'Ficha')
+    else:
+        # Migração em memória dos registros legados; IDs e conteúdo preservados.
+        antigos=_normalize_collection(records,normalize_record,'Ficha')
+        resumos=[normalize_summary(r) for r in antigos]
+        fichas=[normalize_detail(r) for r in antigos]
+    return {'schema_version':3,'competencia':competence(pick(payload,'competencia','competência')),
             'data_relatorio':date_value(pick(payload,'data_relatorio','data_geral','data'),'Data geral do relatório'),
-            'demonstracao':payload.get('demonstracao') is True,'fichas':out}
+            'demonstracao':payload.get('demonstracao') is True,'resumos':resumos,'fichas':fichas}
 
-def new_project(): return normalize_project({'fichas':[]})
+def new_project(): return normalize_project({'schema_version':3,'resumos':[],'fichas':[]})
 
-def find_record(project, rid):
-    return next((r for r in project['fichas'] if r['id']==rid),None)
+def _collection(project,collection):
+    if collection not in ('resumos','fichas'): raise ValidationError('Coleção inválida.')
+    return project[collection]
 
-def upsert_record(project, record, rid=None):
-    p=copy.deepcopy(project); r=normalize_record(record)
+def find_record(project, rid, collection='fichas'):
+    return next((r for r in _collection(project,collection) if r['id']==rid),None)
+
+def upsert_record(project, record, rid=None, collection='fichas'):
+    p=normalize_project(project)
+    records=_collection(p,collection)
+    r=(normalize_summary if collection=='resumos' else normalize_detail)(record)
     if rid is not None:
-        old=find_record(p,rid)
-        if old is None: raise ValidationError('Ficha não encontrada. Reabra o registro.')
-        r['id']=rid; p['fichas'][p['fichas'].index(old)]=r
-    else: p['fichas'].append(r)
+        old=find_record(p,rid,collection)
+        if old is None: raise ValidationError('Registro não encontrado. Reabra o registro.')
+        r['id']=rid; records[records.index(old)]=r
+    else:
+        records.append(r)
     return normalize_project(p),r['id']
 
-def delete_record(project,rid):
-    if not find_record(project,rid): raise ValidationError('Selecione uma ficha existente.')
-    p=copy.deepcopy(project); p['fichas']=[r for r in p['fichas'] if r['id']!=rid]; return p
+def delete_record(project,rid,collection='fichas'):
+    p=normalize_project(project)
+    if not find_record(p,rid,collection): raise ValidationError('Selecione um registro existente.')
+    p[collection]=[r for r in _collection(p,collection) if r['id']!=rid]
+    return p
 
 def save_project(project,path):
     p=normalize_project(project); path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
@@ -285,25 +319,25 @@ def table_row(c,x,top,widths,columns,height,shade=False,center=(),status=None):
     return top-height
 
 def draw_summary(c,p,page):
-    records=sorted_records(p['fichas']); widths=[PW*.25,PW*.10,PW*.50,PW*.15]; first=True; y=0
+    records=sorted_records(p['resumos']); widths=[PW*.25,PW*.10,PW*.50,PW*.15]; first=True; y=0
     def start():
         nonlocal y
         header(c,'RESUMO GERAL'+('' if first else ' | Continuação'),'Panorama das áreas em acompanhamento',page,p['demonstracao']); y=TOP
         if first:
-            t(c,M,y-7,f"Data geral do relatório: {shown(p['data_relatorio'])}  |  Fichas consolidadas: {len(records)}",8,REG,MUTED); y-=17
+            t(c,M,y-7,f"Data geral do relatório: {shown(p['data_relatorio'])}  |  Registros de acompanhamento: {len(records)}",8,REG,MUTED); y-=17
             vals=[len(records)]+[sum(r['resumo']['status']==s for r in records) for s in STATUS_OPTIONS]
             cw=(PW-21)/4
             for i,(label,val,col) in enumerate(zip(['TOTAL','PENDENTES','EM ANDAMENTO','CONCLUÍDOS'],vals,[BLUE]+STATUS_COLORS)):
                 x=M+i*(cw+7); box(c,x,y-30,cw,30,SOFT); c.setFillColor(col); c.rect(x,y-30,4,30,stroke=0,fill=1); t(c,x+12,y-12,label,7,BOLD,col); t(c,x+cw-10,y-23,val,14,BOLD,col,'right')
             y-=43
-        y=table_header(c,M,y,widths,['BAIRRO','STATUS','ATIVIDADES','ATUALIZAÇÃO'])
+        y=table_header(c,M,y,widths,['BAIRROS','STATUS','ATIVIDADES','ATUALIZAÇÃO'])
     def finish():
         nonlocal page,first
         t(c,M,BOTTOM+5,'Legenda:',7,REG,MUTED)
         for i,s in enumerate(STATUS_OPTIONS): marker(c,M+57+125*i,BOTTOM+8,s,True)
         c.showPage(); page+=1; first=False
     start()
-    if not records: t(c,M+7,y-15,'Nenhum bairro cadastrado.',9,REG,MUTED)
+    if not records: t(c,M+7,y-15,'Nenhum acompanhamento registrado.',9,REG,MUTED)
     for i,r in enumerate(records):
         s=r['resumo']; a=[]
         for act in s['atividades']: a.extend(wrap('• '+act,widths[2]-14))
@@ -422,6 +456,9 @@ def generate_pdf(project_payload,output_path):
     p=normalize_project(project_payload); path=Path(output_path); path.parent.mkdir(parents=True,exist_ok=True)
     c=canvas.Canvas(str(path),pagesize=(W,H),pageCompression=1); c.setTitle('Acompanhamento de Pontos Críticos | Abastecimento de Água'); c.setAuthor('Controle Operacional')
     draw_cover(c,p); c.showPage(); page=draw_summary(c,p,2)
+    if not p['fichas']:
+        header(c,'ACOMPANHAMENTO DE PONTOS CRÍTICOS | FICHAS DETALHADAS','Abastecimento de Água',page,p['demonstracao'])
+        t(c,M,TOP-15,'Nenhuma ficha detalhada registrada.',9,REG,MUTED); c.showPage(); page+=1
     for panels in paginate_panels(p['fichas']):
         header(c,'ACOMPANHAMENTO DE PONTOS CRÍTICOS | FICHAS DETALHADAS','Abastecimento de Água',page,p['demonstracao']); top=TOP
         for r,blocks,cont,h in panels: draw_detail_panel(c,r,blocks,cont,h,top); top-=h+GAP
