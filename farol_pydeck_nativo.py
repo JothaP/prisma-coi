@@ -229,6 +229,63 @@ def _equipamento_em_raio(ponto, circulos):
     return False
 
 
+def _posicionar_rotulos(rotulos, zoom_referencia=15):
+    """Distribui etiquetas próximas em posições alternativas, sem extensão GPU.
+
+    Usa projeção Mercator em um zoom de referência urbano. A navegação
+    continua no navegador; não exige reruns a cada alteração de zoom.
+    Só omite etiquetas quando não há posição livre. Os ícones e seus
+    tooltips permanecem intactos. Em outros zooms a separação é aproximada.
+    """
+    escala = 512 * (2 ** zoom_referencia)
+    celula = 64
+    grade = {}
+
+    def projetar(p):
+        lat = max(-85.05112878, min(85.05112878, p["latitude"]))
+        x = (p["longitude"] + 180) / 360 * escala
+        y = (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * escala
+        return x, y
+
+    def celulas(ret):
+        x1, y1, x2, y2 = ret
+        return [(i, j)
+                for i in range(math.floor(x1 / celula), math.floor(x2 / celula) + 1)
+                for j in range(math.floor(y1 / celula), math.floor(y2 / celula) + 1)]
+
+    def reservar(ret):
+        for chave in celulas(ret):
+            grade.setdefault(chave, []).append(ret)
+
+    def livre(ret):
+        x1, y1, x2, y2 = ret
+        return not any(
+            x1 < b[2] and x2 > b[0] and y1 < b[3] and y2 > b[1]
+            for chave in celulas(ret) for b in grade.get(chave, ())
+        )
+
+    # Reserva a área dos pins (ancorados na ponta inferior).
+    pontos = [(p, *projetar(p)) for p in rotulos if str(p.get("rotulo", "")).strip()]
+    for _, x, y in pontos:
+        reservar((x - 15, y - 30, x + 15, y + 2))
+
+    saida = []
+    for p, x, y in pontos:
+        metade = max(20, len(str(p["rotulo"])) * 4.5 + 7)
+        altura = 12
+        lateral = int(math.ceil(metade + 19))
+        for dx, dy in ((0, 16), (0, -46), (lateral, -13), (-lateral, -13),
+                       (0, 42), (0, -72), (lateral, 16), (-lateral, 16),
+                       (0, 68)):
+            ret = (x + dx - metade, y + dy - altura,
+                   x + dx + metade, y + dy + altura)
+            if livre(ret):
+                reservar(ret)
+                saida.append({**p, "offset_rotulo": [dx, dy]})
+                break
+    return saida
+
+
 @dataclass
 class MapaDeckFarol:
     """Objeto compatível com mapa.location, mapa.options e mapa.fit_bounds."""
@@ -369,25 +426,20 @@ class MapaDeckFarol:
                 pickable=True, auto_highlight=True,
             ))
         if rotulos_visiveis and "Rótulos de ativos e loggers" in ativas:
-            camadas.append(pdk.Layer(
-                "TextLayer", rotulos_visiveis, id="farol_nativo_rotulos",
-                get_position="[longitude, latitude]", get_text="rotulo",
-                get_size=12, size_units="pixels",
-                font_weight=700, get_color=[255, 255, 255, 255],
-                background=True, get_background_color="cor_rotulo",
-                background_padding=[5, 3],
-                get_border_color=[255, 255, 255, 220],
-                get_border_width=1,
-                get_pixel_offset=[0, 13],
-                # Colisões em espaço de tela, recalculadas no navegador
-                # durante zoom/arrasto. Apenas rótulos participam do grupo:
-                # os marcadores continuam visíveis e selecionáveis.
-                extensions=[{"@@type": "CollisionFilterExtension"}],
-                collision_enabled=True,
-                collision_group="farol_rotulos_equipamentos",
-                collision_test_props={"sizeScale": 1.15},
-                pickable=False,
-            ))
+            rotulos_posicionados = _posicionar_rotulos(rotulos_visiveis)
+            if rotulos_posicionados:
+                camadas.append(pdk.Layer(
+                    "TextLayer", rotulos_posicionados, id="farol_nativo_rotulos",
+                    get_position="[longitude, latitude]", get_text="rotulo",
+                    get_size=12, size_units="pixels",
+                    font_weight=700, get_color=[255, 255, 255, 255],
+                    background=True, get_background_color="cor_rotulo",
+                    background_padding=[5, 3],
+                    get_border_color=[255, 255, 255, 220],
+                    get_border_width=1,
+                    get_pixel_offset="offset_rotulo",
+                    opacity=1, pickable=False,
+                ))
         return pdk.Deck(
             layers=camadas,
             initial_view_state=pdk.ViewState(
