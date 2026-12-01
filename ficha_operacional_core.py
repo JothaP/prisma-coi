@@ -4,7 +4,8 @@ Importar este módulo não inicia servidor nem requer Google Colab.
 """
 from __future__ import annotations
 import argparse, copy, json, math, re, tempfile, unicodedata, uuid
-from datetime import datetime
+from datetime import datetime, date
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Callable
@@ -42,7 +43,21 @@ def choice(v, options, label, aliases=None):
     if key(v) not in lookup: raise ValidationError(f'{label}: valor não reconhecido ({text(v)}).')
     return lookup[key(v)]
 
+def hoje_operacional():
+    """Data civil de Teresina, inclusive em servidores configurados em UTC."""
+    return datetime.now(ZoneInfo("America/Fortaleza")).date()
+
+def formatar_instante(valor):
+    if not valor: return ''
+    try:
+        dt=datetime.fromisoformat(str(valor).replace('Z','+00:00'))
+        if dt.tzinfo is None: dt=dt.replace(tzinfo=ZoneInfo("UTC"))
+        return dt.astimezone(ZoneInfo("America/Fortaleza")).strftime('%d/%m/%Y %H:%M:%S')
+    except (ValueError,TypeError):
+        return str(valor)
+
 def date_value(v, label):
+    if isinstance(v,date): return v.strftime('%d/%m/%Y')
     s = text(v)
     if not s: return ''
     for fmt in ('%d/%m/%Y', '%Y-%m-%d'):
@@ -170,7 +185,7 @@ def normalize_project(payload):
             'data_relatorio':date_value(pick(payload,'data_relatorio','data_geral','data'),'Data geral do relatório'),
             'demonstracao':payload.get('demonstracao') is True,'resumos':resumos,'fichas':fichas}
 
-def new_project(): return normalize_project({'schema_version':3,'resumos':[],'fichas':[]})
+def new_project(): return normalize_project({'schema_version':3,'resumos':[],'fichas':[],'competencia':hoje_operacional().strftime('%m/%Y'),'data_relatorio':hoje_operacional().strftime('%d/%m/%Y')})
 
 def _collection(project,collection):
     if collection not in ('resumos','fichas'): raise ValidationError('Coleção inválida.')
@@ -196,6 +211,30 @@ def delete_record(project,rid,collection='fichas'):
     if not find_record(p,rid,collection): raise ValidationError('Selecione um registro existente.')
     p[collection]=[r for r in _collection(p,collection) if r['id']!=rid]
     return p
+
+def historico_registro(revisoes,rid,collection):
+    """Deriva a trilha de um registro das cópias imutáveis, sem inventar datas."""
+    if collection not in ('resumos','fichas'): raise ValidationError('Coleção inválida.')
+    section='resumo' if collection=='resumos' else 'detalhes'
+    previous=None; out=[]
+    for revision in sorted(revisoes,key=lambda x:int(x['revisao'])):
+        p=normalize_project(revision['dados'])
+        current=find_record(p,rid,collection)
+        if current==previous: continue
+        if previous is None:
+            action='Criação'; changed=['Cadastro']
+        elif current is None:
+            action='Exclusão'; changed=['Registro removido']
+        else:
+            action='Alteração'
+            changed=['Bairros'] if current['bairros']!=previous['bairros'] else []
+            changed.extend(k for k,v in current[section].items() if previous[section].get(k)!=v)
+        record=current if current is not None else previous
+        out.append({'revisao':revision['revisao'],'registrado_em':revision.get('registrado_em'),
+                    'acao':action,'campos':changed,'data_atualizacao':record[section]['data_atualizacao'],
+                    'registro':current})
+        previous=current
+    return list(reversed(out))
 
 def save_project(project,path):
     p=normalize_project(project); path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
@@ -277,7 +316,7 @@ def header(c,title,subtitle,page,demo):
     t(c,M,8,'Acompanhamento de Pontos Críticos | Abastecimento de Água'+(' | DADOS DE DEMONSTRAÇÃO' if demo else ''),6.5,REG,MUTED)
     t(c,W-M,8,f'Página {page}',6.5,REG,MUTED,'right')
 
-def draw_cover(c,p,page=1):
+def draw_cover(c,p,page=1,emissao=None):
     gradient(c,0,0,W,H,True)
     t(c,58,H-94,'CONTROLE OPERACIONAL',10,BOLD,white)
     t(c,58,H-145,'ACOMPANHAMENTO DE',27,BOLD,white); t(c,58,H-178,'PONTOS CRÍTICOS',27,BOLD,white)
@@ -286,7 +325,7 @@ def draw_cover(c,p,page=1):
     t(c,58,H-278,'Panorama consolidado das áreas em acompanhamento',10,REG,white)
     if p['demonstracao']: t(c,58,H-305,'DADOS DE DEMONSTRAÇÃO — NÃO OPERACIONAIS',10,BOLD,white)
     x=W-253; box(c,x,55,205,75,white,white,11); t(c,x+16,108,'COMPETÊNCIA',8,BOLD,BLUE)
-    comp=p['competencia']; value=f'{MONTHS[int(comp[:2])-1]}/{comp[3:]}' if comp else 'Não informada'
+    value=(emissao or hoje_operacional()).strftime('%d/%m/%Y')
     t(c,x+16,78,value,18,BOLD,BLUE); t(c,W-M,12,f'Página {page}',7,REG,white,'right')
 
 def marker(c,x,y,status,show_text=False):
@@ -452,10 +491,10 @@ def draw_detail_panel(c,r,blocks,continuation,h,top):
         b.draw(c,x,y); y-=b.height
     assert y>=top-h+7-0.01
 
-def generate_pdf(project_payload,output_path):
+def generate_pdf(project_payload,output_path,emissao=None):
     p=normalize_project(project_payload); path=Path(output_path); path.parent.mkdir(parents=True,exist_ok=True)
     c=canvas.Canvas(str(path),pagesize=(W,H),pageCompression=1); c.setTitle('Acompanhamento de Pontos Críticos | Abastecimento de Água'); c.setAuthor('Controle Operacional')
-    draw_cover(c,p); c.showPage(); page=draw_summary(c,p,2)
+    draw_cover(c,p,emissao=emissao or hoje_operacional()); c.showPage(); page=draw_summary(c,p,2)
     if not p['fichas']:
         header(c,'ACOMPANHAMENTO DE PONTOS CRÍTICOS | FICHAS DETALHADAS','Abastecimento de Água',page,p['demonstracao'])
         t(c,M,TOP-15,'Nenhuma ficha detalhada registrada.',9,REG,MUTED); c.showPage(); page+=1

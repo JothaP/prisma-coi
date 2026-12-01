@@ -38,6 +38,22 @@ def listar_historico(pid):
     _acesso()
     return _lista(HISTORICO, {"projeto_id":"eq."+str(pid),"select":"revisao,registrado_em,acao","order":"revisao.desc"})
 
+def listar_snapshots(pid, revisao_maxima):
+    """Consulta sob demanda, em páginas pequenas; não carrega histórico em cada clique."""
+    _acesso()
+    resultado=[]; ultima=0
+    while True:
+        rows=_tabela(HISTORICO,params={"projeto_id":"eq."+str(pid),
+            "and":f"(revisao.gt.{ultima},revisao.lte.{int(revisao_maxima)})",
+            "select":"revisao,registrado_em,dados","order":"revisao.asc","limit":"20"})
+        if not isinstance(rows,list): raise ErroPRISMA("Resposta inesperada do histórico.")
+        if not rows: return resultado
+        resultado.extend(rows)
+        nova=int(rows[-1]["revisao"])
+        if nova<=ultima: raise ErroPRISMA("Paginação inconsistente do histórico.")
+        ultima=nova
+        if len(rows)<20: return resultado
+
 def abrir_revisao(pid, revisao):
     _acesso()
     rows = _tabela(HISTORICO, params={"projeto_id":"eq."+str(pid),"revisao":"eq."+str(int(revisao)),"select":"dados,revisao,registrado_em,acao","limit":"1"})
@@ -59,7 +75,7 @@ def gravar_projeto(dados, acao, anterior=None):
         if acao=="importar": _acesso("criar")
         rows = _tabela(PROJETOS,method="POST",payload=payload,prefer="return=representation")
     else:
-        if dados == anterior["dados"]: return anterior, ""
+        if dados == normalize_project(anterior["dados"]): return anterior, "Nenhuma alteração a salvar."
         rows = _tabela(PROJETOS,method="PATCH",params={"id":"eq."+anterior["id"],"revisao":"eq."+str(anterior["revisao"])},payload=payload,prefer="return=representation")
     if not rows:
         raise ErroPRISMA("Outra sessão alterou este projeto. Recarregue antes de salvar; nenhuma alteração foi sobrescrita.")

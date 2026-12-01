@@ -1,6 +1,9 @@
 """PRISMA COI | Módulo 4.5 — Ficha operacional."""
 import json
+import hashlib
+from datetime import date, datetime
 import tempfile
+import pyarrow as pa
 from pathlib import Path
 import pandas as pd
 import streamlit as st
@@ -9,11 +12,11 @@ from prisma_backend import ErroPRISMA
 from ficha_operacional_core import (
     STATUS_OPTIONS, AREA_OPTIONS, SUPPLY_OPTIONS, ValidationError,
     normalize_project, new_project, find_record, upsert_record, delete_record,
-    sorted_records, generate_pdf, key as bairro_key,
+    sorted_records, generate_pdf, key as bairro_key, hoje_operacional, formatar_instante, historico_registro,
 )
 from ficha_operacional_bairros import listar_bairros_teresina
 from ficha_operacional_backend import (
-    listar_projetos, abrir_projeto, listar_historico, abrir_revisao, gravar_projeto,
+    listar_projetos, abrir_projeto, listar_historico, abrir_revisao, gravar_projeto, listar_snapshots,
 )
 
 st.set_page_config(page_title="Ficha operacional | PRISMA",page_icon="📋",layout="wide")
@@ -50,15 +53,106 @@ def select_row(row, aviso=""):
     S["fo_projeto_atual"]=row["id"]
     S["fo_notice"]=aviso or "Alterações salvas no Supabase."
     S.pop("fo_pdf",None)
-    S["fo_selector_serial"]=S.get("fo_selector_serial",0)+1
+    S.pop("fo_record_history",None)
+    S.pop("fo_project_history",None)
+    if S.get("fo_selected_project_before_save") != row["id"]:
+        S["fo_selector_serial"]=S.get("fo_selector_serial",0)+1
     st.rerun()
 
-def save(payload,action,current=None):
+def save(payload,action,current=None,focus=None):
     try:
         row,aviso=gravar_projeto(payload,action,current)
+        S["fo_selected_project_before_save"]=current["id"] if current else None
+        if focus:
+            collection,rid=focus
+            S["fo_pending_focus"]=(row["id"],collection,rid)
+            if action in ("criar","excluir"):
+                counter="fo_new_"+row["id"]+"_"+collection
+                S[counter]=S.get(counter,0)+1
         select_row(row,aviso)
     except (ValidationError,ErroPRISMA) as error:
         notice(error)
+
+def data_obj(value):
+    return datetime.strptime(value,"%d/%m/%Y").date() if value else None
+
+def data_str(value):
+    return value.strftime("%d/%m/%Y") if value is not None and not pd.isna(value) else ""
+
+def calendario(label,value,key,novo=False,disabled=False):
+    base=data_obj(value) or (hoje_operacional() if novo else None)
+    a,b=st.columns([3,1],vertical_alignment="bottom")
+    with a:
+        dt=st.date_input(label,value=base,min_value=min(base or date(1900,1,1),date(1900,1,1)),
+            max_value=max(base or date(2100,12,31),date(2100,12,31)),
+            format="DD/MM/YYYY",key=key,disabled=disabled)
+    with b:
+        st.button("Hoje",key=key+"_today",disabled=disabled,
+            on_click=lambda: S.__setitem__(key,hoje_operacional()),use_container_width=True)
+    return data_str(dt)
+
+def record_key(prefix,collection,record,rid):
+    # Uma gravação no outro processo não reinicializa este formulário.
+    stamp=hashlib.sha256(json.dumps(record,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:16]
+    if not rid: stamp+=str(S.get("fo_new_"+S["fo_projeto_atual"]+"_"+collection,0))
+    reset_key=prefix+"_"+collection+"_reset_"+(rid or "novo")
+    return prefix+"_"+collection+"_"+(rid or "novo")+"_"+stamp+"_"+str(S.get(reset_key,0))
+
+def cancelar_edicao(prefix,collection,rid,can):
+    reset_key=prefix+"_"+collection+"_reset_"+(rid or "novo")
+    st.button("Descartar alterações não salvas",key=reset_key+"_btn",disabled=not can,
+        on_click=lambda: S.__setitem__(reset_key,S.get(reset_key,0)+1))
+
+def selecionar_registro(prefix,collection,registros,rotulo,novo):
+    names={r["id"]:r for r in registros}
+    options=[""]+list(names)
+    selkey=prefix+"_"+collection+"_selection"
+    focus=S.get("fo_pending_focus")
+    if focus and focus[0]==S["fo_projeto_atual"] and focus[1]==collection:
+        S[selkey]=focus[2] if focus[2] in options else ""
+        S.pop("fo_pending_focus",None)
+    if S.get(selkey) not in options:
+        S[selkey]=options[1] if len(options)>1 else ""
+    section="resumo" if collection=="resumos" else "detalhes"
+    def label(rid):
+        if not rid: return novo
+        r=names[rid]
+        return r["bairro"]+" · "+(r[section]["data_atualizacao"] or "sem data")
+    return st.selectbox(rotulo,options,key=selkey,format_func=label,
+        help="Pesquise pelo nome de qualquer bairro ou selecione a opção de novo registro.")
+
+HISTORY_LABELS={"status":"Status","atividades":"Atividades","data_atualizacao":"Data de atualização",
+    "localidades":"Localidades","area_abrangencia":"Área de abrangência","economias_ativas":"Economias ativas",
+    "tipo_abastecimento":"Tipo de abastecimento","reclamacoes_dia":"Reclamações do dia",
+    "reclamacoes_mensais":"Reclamações mensais","pressao_media":"Pressão média",
+    "pressao_minima":"Menor pressão","pressao_maxima":"Maior pressão",
+    "periodo_afericoes":"Período das aferições","ativos":"Ativos","observacoes":"Observações"}
+
+def mostrar_historico_registro(row,rid,collection,k):
+    if not rid: return
+    with st.expander("Histórico de atualizações deste registro"):
+        token=(row["id"],row["revisao"],collection,rid)
+        if st.button("Consultar atualizações",key=k+"_load_history"):
+            try:
+                entries=historico_registro(listar_snapshots(row["id"],row["revisao"]),rid,collection)
+                S["fo_record_history"]=(token,entries)
+            except (ErroPRISMA,ValidationError) as e: notice(e)
+        saved=S.get("fo_record_history")
+        if not saved or saved[0]!=token: return
+        entries=saved[1]
+        if not entries:
+            st.caption("Não há atualizações registradas."); return
+        st.dataframe(pd.DataFrame([{"Revisão":e["revisao"],"Gravado em":formatar_instante(e["registrado_em"]),
+            "Ação":e["acao"],"Data operacional":e["data_atualizacao"],
+            "Campos alterados":", ".join(HISTORY_LABELS.get(c,c) for c in e["campos"])} for e in entries]),
+            hide_index=True,use_container_width=True)
+        ver=st.selectbox("Consultar dados da revisão",[e["revisao"] for e in entries],key=k+"_history_rev")
+        record=next(e["registro"] for e in entries if e["revisao"]==ver)
+        if record is None: st.caption("Registro removido nesta revisão.")
+        else:
+            st.caption(record["bairro"]+" — somente leitura")
+            st.json(record["resumo" if collection=="resumos" else "detalhes"],expanded=False)
+
 
 def choose(label,options,value,key):
     opts=list(options)
@@ -71,32 +165,31 @@ def records_frame(p):
         "Atualização":r["resumo"]["data_atualizacao"]} for r in sorted_records(p["resumos"])],
         columns=["Bairros","Status","Atividades","Atualização"])
 
-def pdf_bytes(p):
+def pdf_bytes(p,emissao):
     with tempfile.TemporaryDirectory(prefix="prisma_ficha_") as d:
-        path=generate_pdf(p,Path(d)/"ficha_operacional.pdf")
+        path=generate_pdf(p,Path(d)/"ficha_operacional.pdf",emissao=emissao)
         return Path(path).read_bytes()
 
 def pdf_area(p,k):
     if not allowed("relatorios"):
         st.caption("Seu perfil não possui permissão para gerar relatórios.")
         return
-    if st.button("Pré-visualizar PDF",key=k+"_preview"):
+    emissao=hoje_operacional()
+    st.caption("Competência automática da capa: "+data_str(emissao))
+    token=(k,emissao.isoformat())
+    if st.button("Gerar e pré-visualizar PDF",key=k+"_generate",type="primary"):
         exigir_acao("4","relatorios")
         try:
-            S["fo_pdf"]=(k,pdf_bytes(p))
-        except Exception:
-            st.error("Não foi possível gerar o PDF. Verifique os dados da ficha.")
-    if st.button("Gerar PDF consolidado",key=k+"_generate",type="primary"):
-        exigir_acao("4","relatorios")
-        try:
-            S["fo_pdf"]=(k,pdf_bytes(p))
+            S["fo_pdf"]=(token,pdf_bytes(p,emissao))
+            S.pop(k+"_page",None)
         except Exception:
             st.error("Não foi possível gerar o PDF. Verifique os dados da ficha.")
     saved=S.get("fo_pdf")
-    if saved and saved[0]==k:
+    if saved and saved[0]==token:
         data=saved[1]
         if allowed("exportar"):
-            st.download_button("Baixar PDF consolidado",data,file_name="acompanhamento_pontos_criticos.pdf",
+            st.download_button("Baixar PDF consolidado",data,
+                               file_name="acompanhamento_pontos_criticos_"+emissao.isoformat()+".pdf",
                                mime="application/pdf",key=k+"_dl")
         import fitz
         with fitz.open(stream=data,filetype="pdf") as doc:
@@ -158,7 +251,7 @@ ids=[r["id"] for r in projetos]
 meta={r["id"]:r for r in projetos}
 def projeto_label(pid):
     r=meta[pid]
-    return (r.get("competencia") or "Sem competência")+" · "+(r.get("data_relatorio") or "Sem data")+" · "+pid[:8]+(" · DEMONSTRAÇÃO" if str(r.get("demonstracao")).lower()=="true" else "")
+    return (r.get("data_relatorio") or "Sem data geral")+" · "+pid[:8]+(" · DEMONSTRAÇÃO" if str(r.get("demonstracao")).lower()=="true" else "")
 current=S.get("fo_projeto_atual")
 if current not in ids: current=ids[0]
 with st.sidebar:
@@ -169,13 +262,16 @@ try:
         S["fo_row"]=abrir_projeto(pid)
         S["fo_projeto_atual"]=pid
         S.pop("fo_pdf",None)
+        S.pop("fo_record_history",None)
+        S.pop("fo_project_history",None)
         S["fo_load_serial"]=S.get("fo_load_serial",0)+1
     row=S["fo_row"]
     p=normalize_project(row["dados"])
 except (ErroPRISMA,ValidationError) as e:
     notice(e)
     st.stop()
-prefix="fo_"+actor+"_"+pid+"_"+str(row["revisao"])+"_"+str(S.get("fo_load_serial",0))
+prefix="fo_"+actor+"_"+pid+"_"+str(S.get("fo_load_serial",0))
+revprefix=prefix+"_rev_"+str(row["revisao"])
 st.caption("Projeto "+pid[:8]+" · Revisão "+str(row["revisao"])+" · Armazenado no Supabase")
 if int(meta[pid]["revisao"]) != int(row["revisao"]):
     st.warning("Há uma versão mais recente no banco. Recarregue antes de salvar.")
@@ -187,10 +283,10 @@ with st.sidebar:
                            file_name="acompanhamento_pontos_criticos.json",mime="application/json",
                            key=prefix+"_json",use_container_width=True)
     with st.expander("Dados gerais do relatório"):
-        comp=st.text_input("Competência (MM/AAAA)",p["competencia"],key=prefix+"_comp")
-        dt=st.text_input("Data geral (DD/MM/AAAA)",p["data_relatorio"],key=prefix+"_dt")
+        st.caption("Competência da capa: "+data_str(hoje_operacional())+" (automática na geração)")
+        dt=calendario("Data geral do relatório",p["data_relatorio"],prefix+"_meta_date_"+(p["data_relatorio"] or "sem"),disabled=not allowed("editar"))
         if st.button("Salvar dados gerais",disabled=not allowed("editar"),key=prefix+"_meta"):
-            save({**p,"competencia":comp,"data_relatorio":dt},"editar",row)
+            save({**p,"data_relatorio":dt},"editar",row)
 
 tab_summary,tab_detail,tab_history,tab_pdf=st.tabs(["Resumo Geral","Ficha Detalhada","Histórico","Relatório PDF"])
 resumos=p["resumos"]
@@ -207,7 +303,7 @@ except Exception:
     catalogo=[]
     catalogo_ok=False
     st.warning("Cadastro de bairros temporariamente indisponível. Registros existentes podem ser editados sem alterar bairros.")
-st.caption("Resumo Geral e Ficha Detalhada são independentes. Salve as alterações de cada aba antes de editar a outra.")
+st.caption("Resumo Geral e Ficha Detalhada são independentes. Selecione um registro existente para editar ou escolha Novo. Salve antes de trocar de registro ou projeto.")
 with tab_summary:
     st.subheader("Panorama das áreas em acompanhamento")
     st.caption("Cadastre acompanhamentos diretamente, sem precisar criar fichas detalhadas.")
@@ -215,52 +311,60 @@ with tab_summary:
     cols[0].metric("Total de acompanhamentos",len(resumos))
     for col,status in zip(cols[1:],STATUS_OPTIONS):
         col.metric(status,sum(r["resumo"]["status"]==status for r in resumos))
-    st.dataframe(records_frame(p),hide_index=True,use_container_width=True)
-    sid=st.selectbox("Acompanhamento",[""]+list(summary_names),
-        format_func=lambda x:summary_names[x] if x else "Novo acompanhamento",key=prefix+"_summary_sel")
+    filtros=st.columns([2,1])
+    with filtros[0]: busca=st.text_input("Pesquisar acompanhamentos por bairro",key=prefix+"_summary_search")
+    with filtros[1]: status_filter=st.multiselect("Filtrar status",STATUS_OPTIONS,key=prefix+"_summary_filter")
+    visiveis=[r for r in resumos if (not busca or bairro_key(busca) in bairro_key(r["bairro"]))
+               and (not status_filter or r["resumo"]["status"] in status_filter)]
+    st.dataframe(records_frame({"resumos":visiveis}),hide_index=True,use_container_width=True)
+    sid=selecionar_registro(prefix,"resumos",sorted_records(resumos),"Editar acompanhamento","➕ Novo acompanhamento")
     r=find_record(p,sid,"resumos") if sid else {"bairro":"","bairros":[],"resumo":{"status":"Pendente","atividades":[],"data_atualizacao":""}}
     sr=r["resumo"]
-    sk=prefix+"_s_"+(sid or "novo")
+    sk=record_key(prefix,"resumos",r,sid)
     can_summary=allowed("editar" if sid else "criar")
     with st.container(border=True):
+        st.markdown("**Editando: "+r["bairro"]+"**" if sid else "**Novo acompanhamento**")
         summary_bairros=selecionar_bairros(r,sk,can_summary,"Bairros deste acompanhamento, independentes das fichas detalhadas.",catalogo,catalogo_ok)
         status=choose("Status",STATUS_OPTIONS,sr["status"],sk+"_status")
-        dt=st.text_input("Data de atualização do resumo (DD/MM/AAAA)",sr["data_atualizacao"],key=sk+"_dt")
+        dt=calendario("Data de atualização do resumo",sr["data_atualizacao"],sk+"_dt",novo=not sid,disabled=not can_summary)
         acts=sr["atividades"]
-        if status=="Em andamento":
+        if status=="Em andamento" or acts:
             activities=st.data_editor(pd.DataFrame({"Atividade":acts},dtype=str),
-                num_rows="dynamic",hide_index=True,use_container_width=True,key=sk+"_acts",
+                num_rows="dynamic",hide_index=True,use_container_width=True,key=sk+"_acts",disabled=not can_summary,
                 column_config={"Atividade":st.column_config.TextColumn("Atividade")})
             acts=[str(v).strip() for v in activities["Atividade"].tolist() if pd.notna(v) and str(v).strip()]
-        elif acts:
-            st.caption("Atividades registradas anteriormente")
-            for a in acts: st.text("• "+a)
-        if st.button("Salvar acompanhamento",disabled=not can_summary or not summary_bairros or (not sid and not catalogo_ok),key=sk+"_save",type="primary"):
+        if st.button("Salvar alterações do acompanhamento" if sid else "Salvar novo acompanhamento",disabled=not can_summary or not summary_bairros or (not sid and not catalogo_ok),key=sk+"_save",type="primary"):
             try:
                 if status not in STATUS_OPTIONS: raise ValidationError("Selecione um status válido.")
                 modified={**r,"bairro":", ".join(summary_bairros),"bairros":summary_bairros,
                     "resumo":{"status":status,"atividades":acts,"data_atualizacao":dt}}
-                updated,_=upsert_record(p,modified,sid or None,collection="resumos")
-                save(updated,"editar" if sid else "criar",row)
+                updated,saved_id=upsert_record(p,modified,sid or None,collection="resumos")
+                save(updated,"editar" if sid else "criar",row,focus=("resumos",saved_id))
             except ValidationError as e:
                 notice(e)
+        cancelar_edicao(prefix,"resumos",sid,can_summary)
+    mostrar_historico_registro(row,sid,"resumos",sk)
     if sid and allowed("excluir"):
         with st.expander("Excluir acompanhamento"):
             st.caption("Remove somente este acompanhamento do Resumo Geral. As fichas detalhadas e o histórico são preservados.")
             confirmar=st.checkbox("Confirmar exclusão do acompanhamento",key=sk+"_confirm")
             if st.button("Excluir acompanhamento",disabled=not confirmar,key=sk+"_delete"):
-                try: save(delete_record(p,sid,collection="resumos"),"excluir",row)
+                try: save(delete_record(p,sid,collection="resumos"),"excluir",row,focus=("resumos",""))
                 except ValidationError as e: notice(e)
 
 with tab_detail:
     st.subheader("Informações técnicas dos bairros")
     st.caption(f"{len(records)} ficha(s) detalhada(s) no projeto. Não é necessário cadastrar um acompanhamento para criar uma ficha.")
-    rid=st.selectbox("Ficha",[""]+list(names),format_func=lambda x:names[x] if x else "Nova ficha",key=prefix+"_detail_sel")
+    st.dataframe(pd.DataFrame([{"Bairros":r["bairro"],"Área":r["detalhes"]["area_abrangencia"],
+        "Atualização":r["detalhes"]["data_atualizacao"]} for r in records],
+        columns=["Bairros","Área","Atualização"]),hide_index=True,use_container_width=True)
+    rid=selecionar_registro(prefix,"fichas",sorted(records,key=lambda r:bairro_key(r["bairro"])),"Editar ficha detalhada","➕ Nova ficha")
     r=find_record(p,rid) if rid else {"bairro":"","bairros":[],"detalhes":{}}
     d=r["detalhes"]
-    dk=prefix+"_d_"+(rid or "novo")
+    dk=record_key(prefix,"fichas",r,rid)
     can=allowed("editar" if rid else "criar")
     with st.container(border=True):
+        st.markdown("**Editando: "+r["bairro"]+"**" if rid else "**Nova ficha detalhada**")
         selecionados=selecionar_bairros(r,dk,can,"Bairros desta ficha técnica, independentes dos acompanhamentos do Resumo Geral.",catalogo,catalogo_ok)
         if len(selecionados)>1:
             st.caption("As informações técnicas abaixo serão compartilhadas pelos bairros selecionados.")
@@ -269,7 +373,7 @@ with tab_detail:
         with c1: area=choose("Área de abrangência",AREA_OPTIONS,d.get("area_abrangencia"),dk+"_area")
         with c2: econ=st.number_input("Economias Ativas (aproximado)",min_value=0,value=d.get("economias_ativas"),step=1,key=dk+"_eco")
         with c3: tipo=choose("Tipo de abastecimento",SUPPLY_OPTIONS,d.get("tipo_abastecimento"),dk+"_tipo")
-        with c4: dt=st.text_input("Atualização da ficha (DD/MM/AAAA)",d.get("data_atualizacao",""),key=dk+"_dt")
+        with c4: dt=calendario("Atualização da ficha",d.get("data_atualizacao",""),dk+"_dt",novo=not rid,disabled=not can)
         a,b=st.columns(2)
         with a: dia=st.number_input("Reclamações do Dia",min_value=0,value=d.get("reclamacoes_dia"),step=1,key=dk+"_dia")
         with b: mes=st.number_input("Reclamações Mensais",min_value=0,value=d.get("reclamacoes_mensais"),step=1,key=dk+"_mes")
@@ -278,21 +382,32 @@ with tab_detail:
         with a: media=st.number_input("Média",value=d.get("pressao_media"),step=0.1,format="%.2f",key=dk+"_med")
         with b: minima=st.number_input("Menor",value=d.get("pressao_minima"),step=0.1,format="%.2f",key=dk+"_min")
         with c: maxima=st.number_input("Maior",value=d.get("pressao_maxima"),step=0.1,format="%.2f",key=dk+"_max")
-        with e: periodo=st.text_input("Período das aferições",d.get("periodo_afericoes",""),key=dk+"_per")
+        with e:
+            periodo=st.text_input("Período das aferições",d.get("periodo_afericoes",""),key=dk+"_per")
+        with st.expander("Selecionar período das aferições no calendário"):
+            intervalo=st.date_input("Início e fim",value=(),format="DD/MM/YYYY",key=dk+"_intervalo",disabled=not can)
+            def aplicar_periodo():
+                v=S.get(dk+"_intervalo",())
+                if len(v)==2: S[dk+"_per"]=data_str(v[0])+" a "+data_str(v[1])
+            st.button("Aplicar período",key=dk+"_apply_period",disabled=not can or len(intervalo)!=2,on_click=aplicar_periodo)
         st.markdown("**Ativos na região**")
         st.caption("Use + para adicionar e selecione linhas para removê-las. Informe a data apenas quando a verificação for realizada.")
         cols=["ativo","verificado","data_verificacao"]
-        ativos=st.data_editor(pd.DataFrame(d.get("ativos",[]),columns=cols,dtype=str),
-            num_rows="dynamic",hide_index=True,use_container_width=True,key=dk+"_assets",
+        tabela_ativos=pd.DataFrame(d.get("ativos",[]),columns=cols)
+        tabela_ativos["ativo"]=tabela_ativos["ativo"].astype("string")
+        tabela_ativos["verificado"]=tabela_ativos["verificado"].astype("string")
+        tabela_ativos["data_verificacao"]=pd.Series([data_obj(v) for v in tabela_ativos["data_verificacao"]],dtype=pd.ArrowDtype(pa.date32()))
+        ativos=st.data_editor(tabela_ativos,
+            num_rows="dynamic",hide_index=True,use_container_width=True,key=dk+"_assets",disabled=not can,
             column_config={"ativo":st.column_config.TextColumn("Ativo / identificação",width="large"),
                 "verificado":st.column_config.SelectboxColumn("Verificação realizada?",options=["Sim","Não"]),
-                "data_verificacao":st.column_config.TextColumn("Data (DD/MM/AAAA)")})
+                "data_verificacao":st.column_config.DateColumn("Data da verificação",format="DD/MM/YYYY")})
         obs=st.text_area("Observações operacionais",d.get("observacoes",""),height=200,key=dk+"_obs")
-        if st.button("Salvar ficha",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save",type="primary"):
+        if st.button("Salvar alterações da ficha" if rid else "Salvar nova ficha",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save",type="primary"):
             try:
                 asset_list=[]
                 for a in ativos.to_dict("records"):
-                    a={k:("" if pd.isna(v) else str(v)) for k,v in a.items()}
+                    a={k:("" if pd.isna(v) else (data_str(v) if k=="data_verificacao" else str(v))) for k,v in a.items()}
                     if not any(a.values()): continue
                     asset_list.append(a)
                 modified={**r,"bairro":", ".join(selecionados),"bairros":selecionados,"detalhes":{"localidades":localidades,"area_abrangencia":area,
@@ -300,28 +415,34 @@ with tab_detail:
                     "reclamacoes_mensais":mes,"pressao_media":media,"pressao_minima":minima,
                     "pressao_maxima":maxima,"periodo_afericoes":periodo,"ativos":asset_list,
                     "observacoes":obs,"data_atualizacao":dt}}
-                updated,_=upsert_record(p,modified,rid or None)
-                save(updated,"editar" if rid else "criar",row)
+                updated,saved_id=upsert_record(p,modified,rid or None)
+                save(updated,"editar" if rid else "criar",row,focus=("fichas",saved_id))
             except ValidationError as e:
                 notice(e)
+        cancelar_edicao(prefix,"fichas",rid,can)
+    mostrar_historico_registro(row,rid,"fichas",dk)
     if rid and allowed("excluir"):
         with st.expander("Excluir ficha"):
             st.caption("Remove somente esta ficha detalhada. O Resumo Geral e as versões anteriores são preservados.")
             confirmed=st.checkbox("Confirmar exclusão de "+names[rid],key=dk+"_confirm")
             if st.button("Excluir ficha",disabled=not confirmed,key=dk+"_delete"):
-                try: save(delete_record(p,rid),"excluir",row)
+                try: save(delete_record(p,rid),"excluir",row,focus=("fichas",""))
                 except ValidationError as e: notice(e)
 
 with tab_history:
     st.subheader("Histórico de revisões")
     st.caption("Cada gravação cria uma versão completa e independente do projeto. A consulta não modifica a versão atual.")
     try:
-        hist=listar_historico(pid)
+        hist_token=(pid,row["revisao"])
+        saved_hist=S.get("fo_project_history")
+        if not saved_hist or saved_hist[0]!=hist_token:
+            S["fo_project_history"]=(hist_token,listar_historico(pid))
+        hist=S["fo_project_history"][1]
         if hist:
-            st.dataframe(pd.DataFrame([{"Revisão":h["revisao"],"Registrado em":h["registrado_em"],
+            st.dataframe(pd.DataFrame([{"Revisão":h["revisao"],"Registrado em":formatar_instante(h["registrado_em"]),
                 "Ação":h["acao"]} for h in hist]),hide_index=True,use_container_width=True)
-            rev=st.selectbox("Consultar revisão", [h["revisao"] for h in hist],key=prefix+"_rev")
-            if st.button("Abrir revisão",key=prefix+"_openrev"):
+            rev=st.selectbox("Consultar revisão", [h["revisao"] for h in hist],key=revprefix+"_rev")
+            if st.button("Abrir revisão",key=revprefix+"_openrev"):
                 S["fo_hist_snapshot"]=(pid,rev,abrir_revisao(pid,rev)["dados"])
             snapshot=S.get("fo_hist_snapshot")
             if snapshot and snapshot[:2]==(pid,rev):
@@ -335,12 +456,13 @@ with tab_history:
                         st.json(old["detalhes"],expanded=False)
                 if allowed("exportar"):
                     st.download_button("Baixar JSON desta revisão",json.dumps(past,ensure_ascii=False,indent=2),
-                        file_name=f"ficha_operacional_revisao_{rev}.json",mime="application/json",key=prefix+"_hjson")
-                pdf_area(past,prefix+"_history_"+str(rev))
+                        file_name=f"ficha_operacional_revisao_{rev}.json",mime="application/json",key=revprefix+"_hjson")
+                pdf_area(past,revprefix+"_history_"+str(rev))
     except (ErroPRISMA,ValidationError) as e:
         notice(e)
 with tab_pdf:
     st.subheader("Relatório consolidado")
     st.caption("A4 paisagem · Capa · Resumo Geral · Fichas detalhadas · Paginação dinâmica.")
     st.write(f"{len(resumos)} acompanhamento(s) e {len(records)} ficha(s) detalhada(s) salvos serão consolidados no PDF.")
-    pdf_area(p,prefix+"_current")
+    st.caption("O PDF utiliza somente as informações salvas. A competência da capa é a data da emissão, inclusive na reexportação histórica.")
+    pdf_area(p,revprefix+"_current")

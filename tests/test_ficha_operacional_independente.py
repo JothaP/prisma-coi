@@ -74,3 +74,35 @@ def test_pdf_apenas_uma_secao(tmp_path):
 def test_schema_incompleto():
     with pytest.raises(ValidationError):
         normalize_project({"schema_version":3,"fichas":[]})
+
+def test_competencia_automatica(tmp_path):
+    from datetime import date
+    p=new_project()
+    p["competencia"]="01/2024"
+    p["data_relatorio"]="15/01/2024"
+    with fitz.open(generate_pdf(p,tmp_path/"emissao.pdf",emissao=date(2026,12,1))) as doc:
+        assert "01/12/2026" in doc[0].get_text()
+        assert "15/01/2024" in doc[1].get_text()
+    assert p["competencia"]=="01/2024"
+
+def test_historico_registro_apenas_mudancas():
+    from ficha_operacional_core import historico_registro, formatar_instante
+    p,sid=upsert_record(new_project(),resumo(["A"],data_atualizacao="01/12/2026"),collection="resumos")
+    q,did=upsert_record(p,detalhe(["B"]))
+    r,_=upsert_record(q,resumo(["A"],status="Concluído",data_atualizacao="02/12/2026"),sid,collection="resumos")
+    t=delete_record(r,sid,"resumos")
+    snaps=[{"revisao":i,"dados":v,"registrado_em":"2026-12-01T13:00:00+00:00"} for i,v in enumerate([p,q,r,t],1)]
+    events=historico_registro(snaps,sid,"resumos")
+    assert [e["revisao"] for e in events]==[4,3,1]
+    assert events[0]["acao"]=="Exclusão"
+    assert set(events[1]["campos"])=={"status","data_atualizacao"}
+    assert events[1]["data_atualizacao"]=="02/12/2026"
+    assert [e["revisao"] for e in historico_registro(snaps,did,"fichas")]==[2]
+    assert formatar_instante(snaps[0]["registrado_em"])=="01/12/2026 10:00:00"
+
+def test_data_calendario_sem_inventar_valores():
+    from datetime import date
+    from ficha_operacional_core import date_value, normalize_asset
+    assert date_value(date(2026,12,1),"Data")=="01/12/2026"
+    assert date_value(None,"Data")==""
+    assert normalize_asset({"ativo":"A","verificado":"Não","data_verificacao":""})["data_verificacao"]==""
