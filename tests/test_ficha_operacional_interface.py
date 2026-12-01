@@ -1,0 +1,96 @@
+"""AppTest de regressão da interface, com banco e catálogo simulados."""
+from pathlib import Path
+from datetime import date
+import copy
+import sys
+import types
+import pytest
+from streamlit.testing.v1 import AppTest
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from ficha_operacional_core import new_project, upsert_record, normalize_project, hoje_operacional
+
+def instalar(monkeypatch, projeto):
+    p=copy.deepcopy(projeto)
+    memoria={"id":"projeto-teste","revisao":1,"dados":p,"atualizado_em":"2026-12-01T12:00:00+00:00"}
+    snapshots=[{"revisao":1,"dados":copy.deepcopy(p),"registrado_em":memoria["atualizado_em"],"acao":"criar"}]
+    class ErroPRISMA(RuntimeError): pass
+    mod=types.ModuleType("prisma_backend"); mod.ErroPRISMA=ErroPRISMA
+    auth=types.ModuleType("auth"); auth.exigir_acesso_modulo=lambda *args:None
+    auth.exigir_acao=lambda *args:None; auth.pode_executar_acao=lambda *args:True
+    cat=types.ModuleType("ficha_operacional_bairros")
+    cat.listar_bairros_teresina=lambda:["A","B","C"]
+    be=types.ModuleType("ficha_operacional_backend")
+    be.listar_projetos=lambda:[{"id":memoria["id"],"revisao":memoria["revisao"],"data_relatorio":memoria["dados"]["data_relatorio"]}]
+    be.abrir_projeto=lambda pid:copy.deepcopy(memoria)
+    be.listar_historico=lambda pid:[{k:v for k,v in x.items() if k!="dados"} for x in reversed(snapshots)]
+    be.listar_snapshots=lambda pid,rev:copy.deepcopy([x for x in snapshots if x["revisao"]<=rev])
+    be.abrir_revisao=lambda pid,rev:copy.deepcopy(next(x for x in snapshots if x["revisao"]==rev))
+    def gravar(dados,acao,anterior):
+        novo=normalize_project(dados)
+        if novo!=memoria["dados"]:
+            assert anterior["revisao"]==memoria["revisao"]
+            memoria["revisao"]+=1
+            memoria["dados"]=copy.deepcopy(novo)
+            snapshots.append({"revisao":memoria["revisao"],"dados":copy.deepcopy(novo),"registrado_em":memoria["atualizado_em"],"acao":acao})
+        return copy.deepcopy(memoria),""
+    be.gravar_projeto=gravar
+    for x in [mod,auth,cat,be]: monkeypatch.setitem(sys.modules,x.__name__,x)
+    at=AppTest.from_file(str(ROOT/"pages/4_5_Ficha_Operacional.py"),default_timeout=20)
+    at.session_state["prisma_usuario_id"]="ator-teste"
+    return at,memoria
+
+def widget(seq,label):
+    return next(x for x in seq if x.label==label)
+
+def rodar(at):
+    at.run()
+    assert not at.exception, [x.message for x in at.exception]
+
+def test_edicao_e_calendarios(monkeypatch):
+    p,sid=upsert_record(new_project(),{"bairros":["A"],"resumo":{"status":"Pendente","data_atualizacao":"15/11/2026"}},collection="resumos")
+    p,did=upsert_record(p,{"bairros":["B"],"detalhes":{"observacoes":"antes","ativos":[{"ativo":"POÇO","verificado":"Sim","data_verificacao":"15/11/2026"}]}})
+    at,mem=instalar(monkeypatch,p)
+    rodar(at)
+    assert widget(at.selectbox,"Editar acompanhamento").value==sid
+    assert widget(at.selectbox,"Editar ficha detalhada").value==did
+    assert widget(at.date_input,"Data de atualização do resumo").value==date(2026,11,15)
+    widget(at.text_area,"Observações operacionais").set_value("rascunho técnico")
+    widget(at.selectbox,"Status").set_value("Concluído")
+    widget(at.date_input,"Data de atualização do resumo").set_value(date(2026,11,30))
+    rodar(at)
+    widget(at.button,"Salvar alterações do acompanhamento").click()
+    rodar(at)
+    assert mem["dados"]["resumos"][0]["id"]==sid
+    assert mem["dados"]["resumos"][0]["resumo"]["status"]=="Concluído"
+    assert mem["dados"]["resumos"][0]["resumo"]["data_atualizacao"]=="30/11/2026"
+    assert widget(at.selectbox,"Editar acompanhamento").value==sid
+    assert widget(at.text_area,"Observações operacionais").value=="rascunho técnico"
+    widget(at.date_input,"Atualização da ficha").set_value(date(2026,11,29))
+    rodar(at)
+    widget(at.button,"Salvar alterações da ficha").click()
+    rodar(at)
+    assert mem["dados"]["fichas"][0]["id"]==did
+    assert mem["dados"]["fichas"][0]["detalhes"]["observacoes"]=="rascunho técnico"
+    assert mem["dados"]["fichas"][0]["detalhes"]["ativos"][0]["data_verificacao"]=="15/11/2026"
+    assert widget(at.selectbox,"Editar ficha detalhada").value==did
+
+def test_criar_com_datas_e_foco(monkeypatch):
+    at,mem=instalar(monkeypatch,new_project())
+    rodar(at)
+    assert widget(at.date_input,"Data de atualização do resumo").value==hoje_operacional()
+    assert widget(at.date_input,"Atualização da ficha").value==hoje_operacional()
+    selectors=[x for x in at.multiselect if x.label=="Bairros (Obrigatório)"]
+    selectors[0].set_value(["A"])
+    selectors[1].set_value(["B"])
+    rodar(at)
+    widget(at.button,"Salvar novo acompanhamento").click()
+    rodar(at)
+    assert len(mem["dados"]["resumos"])==1 and not mem["dados"]["fichas"]
+    assert widget(at.selectbox,"Editar acompanhamento").value==mem["dados"]["resumos"][0]["id"]
+    selectors=[x for x in at.multiselect if x.label=="Bairros (Obrigatório)"]
+    assert selectors[1].value==["B"]
+    widget(at.button,"Salvar nova ficha").click()
+    rodar(at)
+    assert len(mem["dados"]["fichas"])==1
+    assert widget(at.selectbox,"Editar ficha detalhada").value==mem["dados"]["fichas"][0]["id"]
