@@ -9,8 +9,9 @@ from prisma_backend import ErroPRISMA
 from ficha_operacional_core import (
     STATUS_OPTIONS, AREA_OPTIONS, SUPPLY_OPTIONS, ValidationError,
     normalize_project, new_project, find_record, upsert_record, delete_record,
-    sorted_records, generate_pdf,
+    sorted_records, generate_pdf, key as bairro_key,
 )
+from ficha_operacional_bairros import listar_bairros_teresina
 from ficha_operacional_backend import (
     listar_projetos, abrir_projeto, listar_historico, abrir_revisao, gravar_projeto,
 )
@@ -65,10 +66,10 @@ def choose(label,options,value,key):
                         placeholder="Não informado",key=key)
 
 def records_frame(p):
-    return pd.DataFrame([{"Bairro":r["bairro"],"Status":r["resumo"]["status"],
+    return pd.DataFrame([{"Bairros":r["bairro"],"Status":r["resumo"]["status"],
         "Atividades":"\n".join("• "+a for a in r["resumo"]["atividades"]),
         "Atualização":r["resumo"]["data_atualizacao"]} for r in sorted_records(p["fichas"])],
-        columns=["Bairro","Status","Atividades","Atualização"])
+        columns=["Bairros","Status","Atividades","Atualização"])
 
 def pdf_bytes(p):
     with tempfile.TemporaryDirectory(prefix="prisma_ficha_") as d:
@@ -186,7 +187,7 @@ with tab_summary:
         col.metric(status,sum(r["resumo"]["status"]==status for r in records))
     st.dataframe(records_frame(p),hide_index=True,use_container_width=True)
     if records:
-        sid=st.selectbox("Bairro para atualizar acompanhamento",list(names),format_func=names.get,key=prefix+"_summary_sel")
+        sid=st.selectbox("Ficha para atualizar acompanhamento",list(names),format_func=names.get,key=prefix+"_summary_sel")
         r=find_record(p,sid)
         sr=r["resumo"]
         sk=prefix+"_s_"+sid
@@ -213,13 +214,41 @@ with tab_summary:
                     notice(e)
 with tab_detail:
     st.subheader("Informações técnicas dos bairros")
-    rid=st.selectbox("Ficha",[""]+list(names),format_func=lambda x:names[x] if x else "+ Cadastrar bairro",key=prefix+"_detail_sel")
-    r=find_record(p,rid) if rid else {"bairro":"","resumo":{"status":"Pendente","atividades":[],"data_atualizacao":""},"detalhes":{}}
+    rid=st.selectbox("Ficha",[""]+list(names),format_func=lambda x:names[x] if x else "Nova ficha",key=prefix+"_detail_sel")
+    r=find_record(p,rid) if rid else {"bairro":"","bairros":[],"resumo":{"status":"Pendente","atividades":[],"data_atualizacao":""},"detalhes":{}}
     d=r["detalhes"]
     dk=prefix+"_d_"+(rid or "novo")
     can=allowed("editar" if rid else "criar")
     with st.container(border=True):
-        bairro=st.text_input("Bairro (obrigatório)",r["bairro"],key=dk+"_bairro")
+        # O cadastro central é somente leitura; as fichas permanecem no Supabase.
+        anteriores=r.get("bairros", [r["bairro"]] if r["bairro"] else [])
+        catalogo_ok=False
+        try:
+            catalogo=listar_bairros_teresina()
+            catalogo_ok=bool(catalogo)
+            if not catalogo_ok:
+                st.warning("O cadastro de bairros de Teresina está vazio. Consulte o Módulo 5.")
+        except Exception:
+            catalogo=[]
+            st.warning("Cadastro de bairros temporariamente indisponível. Fichas existentes podem ser editadas sem alterar os bairros.")
+        por_chave={bairro_key(n):n for n in catalogo}
+        for n in anteriores:
+            por_chave.setdefault(bairro_key(n),n)
+        padrao=[por_chave[bairro_key(n)] for n in anteriores]
+        selecionados=st.multiselect(
+            "Bairros (Obrigatório)", options=sorted(por_chave.values(),key=bairro_key),
+            default=padrao, placeholder="Selecione um ou mais bairros",
+            key=dk+"_bairros", disabled=not can or not catalogo_ok,
+            help="Selecione todos os bairros que compõem esta mesma ficha operacional.",
+        )
+        if len(selecionados)>1:
+            st.caption("As informações, indicadores e atividades abaixo serão compartilhados pelos bairros selecionados.")
+        if catalogo_ok:
+            legados=[n for n in anteriores if bairro_key(n) not in {bairro_key(x) for x in catalogo}]
+            if legados:
+                st.caption("Nomes existentes não encontrados no cadastro atual foram preservados.")
+        if not catalogo_ok and rid:
+            selecionados=anteriores
         localidades=st.text_area("Localidades abrangidas",d.get("localidades",""),key=dk+"_loc")
         c1,c2,c3,c4=st.columns(4)
         with c1: area=choose("Área de abrangência",AREA_OPTIONS,d.get("area_abrangencia"),dk+"_area")
@@ -244,14 +273,14 @@ with tab_detail:
                 "verificado":st.column_config.SelectboxColumn("Verificação realizada?",options=["Sim","Não"]),
                 "data_verificacao":st.column_config.TextColumn("Data (DD/MM/AAAA)")})
         obs=st.text_area("Observações operacionais",d.get("observacoes",""),height=200,key=dk+"_obs")
-        if st.button("Salvar ficha" if rid else "Cadastrar bairro",disabled=not can,key=dk+"_save",type="primary"):
+        if st.button("Salvar ficha",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save",type="primary"):
             try:
                 asset_list=[]
                 for a in ativos.to_dict("records"):
                     a={k:("" if pd.isna(v) else str(v)) for k,v in a.items()}
                     if not any(a.values()): continue
                     asset_list.append(a)
-                modified={**r,"bairro":bairro,"detalhes":{"localidades":localidades,"area_abrangencia":area,
+                modified={**r,"bairro":", ".join(selecionados),"bairros":selecionados,"detalhes":{"localidades":localidades,"area_abrangencia":area,
                     "economias_ativas":econ,"tipo_abastecimento":tipo,"reclamacoes_dia":dia,
                     "reclamacoes_mensais":mes,"pressao_media":media,"pressao_minima":minima,
                     "pressao_maxima":maxima,"periodo_afericoes":periodo,"ativos":asset_list,
@@ -261,8 +290,8 @@ with tab_detail:
             except ValidationError as e:
                 notice(e)
     if rid and allowed("excluir"):
-        with st.expander("Excluir bairro"):
-            st.caption("Remove da versão atual. As versões anteriores permanecem no histórico.")
+        with st.expander("Excluir ficha"):
+            st.caption("Remove a ficha de todos os bairros selecionados da versão atual. As versões anteriores permanecem no histórico.")
             confirmed=st.checkbox("Confirmar exclusão de "+names[rid],key=dk+"_confirm")
             if st.button("Excluir ficha",disabled=not confirmed,key=dk+"_delete"):
                 try: save(delete_record(p,rid),"excluir",row)
