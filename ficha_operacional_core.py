@@ -89,8 +89,17 @@ def normalize_record(data):
     if not isinstance(data,dict): raise ValidationError('Ficha inválida.')
     r=data.get('resumo',data); d=data.get('detalhes',data)
     if not isinstance(r,dict) or not isinstance(d,dict): raise ValidationError('Resumo ou detalhes inválidos.')
-    name=text(pick(data,'bairro','nome_bairro','nome','bairros','localidade'))
-    if not name: raise ValidationError('Bairro é obrigatório.')
+    # Campo plural novo; nomes legados continuam íntegros, sem divisão inferida.
+    raw=pick(data,'bairros','bairro','nome_bairro','nome','localidade')
+    if not isinstance(raw,list): raw=[raw]
+    bairros=[]; seen=set()
+    for v in raw:
+        nome=' '.join(text(v).split())
+        k=key(nome)
+        if nome and k not in seen:
+            bairros.append(nome); seen.add(k)
+    if not bairros: raise ValidationError('Selecione pelo menos um bairro.')
+    name=', '.join(bairros)
     raw_id=text(data.get('id')) or str(uuid.uuid4())
     area=pick(d,'area_abrangencia','área_abrangência')
     if area is None: # somente equivalência explícita; zona geográfica não implica ETA
@@ -113,7 +122,7 @@ def normalize_record(data):
              'ativos':[normalize_asset(a) for a in assets], 'observacoes':text(pick(d,'observacoes','observações','obs'))}
     ps=[details[k] for k in ('pressao_minima','pressao_media','pressao_maxima') if details[k] is not None]
     if ps!=sorted(ps): raise ValidationError('Pressões incoerentes: menor ≤ média ≤ maior.')
-    return {'id':raw_id,'bairro':name,'resumo':{
+    return {'id':raw_id,'bairro':name,'bairros':bairros,'resumo':{
         'status':choice(pick(r,'status','situacao','situação'),STATUS_OPTIONS,'Status',{'finalizado':'Concluído','finalizada':'Concluído'}),
         'atividades':activities(pick(r,'atividades','atividade','acoes','ações',default=[])),
         'data_atualizacao':date_value(pick(r,'data_atualizacao','atualizacao','data_atualização'),'Atualização do resumo')},'detalhes':details}
@@ -129,8 +138,9 @@ def normalize_project(payload):
         try: r=normalize_record(item)
         except ValidationError as e: raise ValidationError(f'Ficha {i}: {e}') from e
         if r['id'] in ids: raise ValidationError('Identificadores de fichas duplicados.')
-        if key(r['bairro']) in names: raise ValidationError(f"Bairro duplicado: {r['bairro']}.")
-        ids.add(r['id']); names.add(key(r['bairro'])); out.append(r)
+        grupo=tuple(sorted(key(n) for n in r['bairros']))
+        if grupo in names: raise ValidationError(f"Ficha duplicada para os bairros: {r['bairro']}.")
+        ids.add(r['id']); names.add(grupo); out.append(r)
     return {'schema_version':2,'competencia':competence(pick(payload,'competencia','competência')),
             'data_relatorio':date_value(pick(payload,'data_relatorio','data_geral','data'),'Data geral do relatório'),
             'demonstracao':payload.get('demonstracao') is True,'fichas':out}
@@ -170,7 +180,7 @@ def sorted_records(records):
     return sorted(records,key=rank)
 
 def display_localities(r):
-    raw=r['detalhes']['localidades']; seen={key(r['bairro'])}; out=[]
+    raw=r['detalhes']['localidades']; seen={key(n) for n in r.get('bairros',[r['bairro']])}; seen.add(key(r['bairro'])); out=[]
     for x in re.split(r'[,;\n]+',raw):
         s=x.strip()
         if s and key(s) not in seen: out.append(s); seen.add(key(s))
