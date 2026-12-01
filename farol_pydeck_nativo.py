@@ -16,7 +16,7 @@ import pydeck as pdk
 from farol_pydeck_compat import estilo_mapa_territorial
 from farol_pydeck_nucleo_teste import coordenada_valida
 from farol_v3_nucleo_teste import distancia_m
-from farol_pydeck_estilos import icone_svg
+from farol_pydeck_estilos import CORES, icone_svg
 
 
 RAIO_PADRAO = 750
@@ -168,6 +168,9 @@ def _lista_ativos(df, tipo):
             "rotulo": nome,
             "identificacao": nome,
             "icone": icone_svg("poco" if tipo == "Poço / Ativo" else "logger"),
+            "cor_rotulo": _cor_rgba(
+                CORES["poco" if tipo == "Poço / Ativo" else "logger"], 255
+            ),
             "cor": [35, 144, 194, 230] if tipo == "Poço / Ativo"
                    else [234, 148, 30, 230],
             "camada": tipo,
@@ -369,9 +372,21 @@ class MapaDeckFarol:
             camadas.append(pdk.Layer(
                 "TextLayer", rotulos_visiveis, id="farol_nativo_rotulos",
                 get_position="[longitude, latitude]", get_text="rotulo",
-                get_size=12, get_color=[20, 32, 52],
-                get_background_color=[255, 255, 255, 235],
-                background=True, pickable=False,
+                get_size=12, size_units="pixels",
+                font_weight=700, get_color=[255, 255, 255, 255],
+                background=True, get_background_color="cor_rotulo",
+                background_padding=[5, 3],
+                get_border_color=[255, 255, 255, 220],
+                get_border_width=1,
+                get_pixel_offset=[0, 13],
+                # Colisões em espaço de tela, recalculadas no navegador
+                # durante zoom/arrasto. Apenas rótulos participam do grupo:
+                # os marcadores continuam visíveis e selecionáveis.
+                extensions=[{"@@type": "CollisionFilterExtension"}],
+                collision_enabled=True,
+                collision_group="farol_rotulos_equipamentos",
+                collision_test_props={"sizeScale": 1.15},
+                pickable=False,
             ))
         return pdk.Deck(
             layers=camadas,
