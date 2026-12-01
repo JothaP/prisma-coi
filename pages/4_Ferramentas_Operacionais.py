@@ -173,7 +173,7 @@ with col3:
 
 st.divider()
 
-col_logger, _ = st.columns([1, 2])
+col_logger, col_ficha, _ = st.columns(3)
 with col_logger:
     st.markdown("### 📡 Análise de Logger")
     st.write(
@@ -189,3 +189,14 @@ with col_logger:
         key="btn_analise_logger",
     ):
         st.switch_page("pages/4_4_Analise_de_Logger.py")
+
+# ============================================================
+# 4.5 — FICHA OPERACIONAL
+# ============================================================
+with col_ficha:
+    st.markdown("### 📋 Ficha operacional")
+    st.write("Acompanhamento de Pontos Críticos")
+    st.caption("Status: **Ativo**")
+    st.write("")
+    if st.button("Acessar Ficha operacional",type="primary",use_container_width=True,key="btn_ficha_operacional"):
+        st.switch_page("pages/4_5_Ficha_Operacional.py")
