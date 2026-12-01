@@ -1,0 +1,38 @@
+name: Diagnosticar nomes cadastrais das matrículas
+on:
+  push:
+    paths:
+      - '.github/workflows/diagnosticar-bairros-matriculas.yml'
+  workflow_dispatch:
+jobs:
+  diagnostico:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install openpyxl
+      - name: Inspecionar exclusivamente nomes agregados de bairros
+        run: |
+          python - <<'PY'
+          from collections import Counter
+          from openpyxl import load_workbook
+          from pathlib import Path
+          w=load_workbook(Path('dados/matriculas.xlsx'),read_only=True,data_only=True)
+          counts=Counter()
+          for s in w.worksheets:
+              rows=s.iter_rows(values_only=True)
+              h=next(rows,())
+              cols={str(x).strip().upper():i for i,x in enumerate(h)}
+              print('CABECALHOS:',list(cols))
+              if 'BAIRRO' not in cols: continue
+              i=cols['BAIRRO']
+              for row in rows:
+                  if len(row)>i and row[i] is not None:
+                      counts[str(row[i]).strip()]+=1
+          # Somente rótulos de bairro recorrentes, sem matrículas, endereços ou valores individuais.
+          print('ROTULOS_DISTINTOS:',len(counts))
+          print('BAIRROS_RECORRENTES:', sorted(k for k,v in counts.items() if v>=30))
+          w.close()
+          PY
