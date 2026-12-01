@@ -31,7 +31,7 @@ class TesteMapaUnificado(unittest.TestCase):
         self.assertNotIn("criar_mapa_panorama_v2(", bloco)
         self.assertNotIn("key=\"farol_pydeck_lab_v2_mapa_detalhe\"", bloco)
         self.assertNotIn("Voltar ao panorama", bloco)
-        self.assertIn("sem trocar de mapa", bloco)
+        self.assertIn("a mesma cena PyDeck é preservada", bloco)
         self.assertIn("selecionada = str(st.session_state.get(", bloco)
         ast.parse(fonte)
 

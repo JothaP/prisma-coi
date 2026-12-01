@@ -271,6 +271,13 @@ def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, 
             retorno["last_object_clicked"] = local
             retorno["last_clicked"] = local
             retorno["last_object_clicked_tooltip"] = ponto.get("titulo", "")
+            # No mapa único, seleciona por código/protocolo exato em vez da
+            # antiga aproximação espacial (que podia confundir pontos coincidentes).
+            retorno["objeto_selecionado"] = ponto
+            retorno["tipo_objeto"] = ponto.get("camada") or (
+                ponto.get("properties", {}).get("grupo", "")
+                if isinstance(ponto.get("properties"), dict) else ""
+            )
             break
     # PyDeck/st.pydeck_chart não expõe viewstate após pan/zoom.
     # Não enviar coordenadas inventadas para sincronização de PDF.
