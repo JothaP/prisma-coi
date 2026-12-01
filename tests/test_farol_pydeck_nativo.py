@@ -85,7 +85,7 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertEqual(len(mapa.rotulos), 2)
         self.assertEqual(mapa.location, [-5.09, -42.8])
         self.assertEqual(mapa.options["zoom"], 15)
-        js = mapa.montar().to_json()
+        js = mapa.montar(ativas=set(mapa.camadas_disponiveis())).to_json()
         self.assertIn("TextLayer", js)
         self.assertIn("THE-001", js)
         self.assertIn("LOGGER-1", js)
@@ -107,6 +107,41 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertNotIn("farol_nativo_poligonos", somente_os)
         self.assertNotIn("farol_nativo_raios", somente_os)
         self.assertNotIn("TextLayer", somente_os)
+
+    def test_equipamentos_prioritarios_e_camadas_gerais_independentes(self):
+        os_df, concent, pocos, loggers, bairros, eventos = dados()
+        # Segunda O.S. longe da concentração, com raio operacional próprio.
+        os_df.loc[1, ["Latitude", "Longitude"]] = [-5.12, -42.8]
+        for df, prefixo in ((pocos, "POCO"), (loggers, "LOGGER")):
+            df.loc[1] = {"IDENTIFICACAO_ATIVO": prefixo + "-RAIO-OS",
+                         "LATITUDE": -5.121, "LONGITUDE": -42.8}
+            df.loc[2] = {"IDENTIFICACAO_ATIVO": prefixo + "-DISTANTE",
+                         "LATITUDE": -5.20, "LONGITUDE": -42.8}
+        mapa = criar_mapa(bairros, os_df, pocos, loggers, concent,
+                          pd.DataFrame(), rotulos_equipamentos=True)
+        padrao = mapa.montar().to_json()
+        self.assertIn("THE-001", padrao)
+        self.assertIn("LOGGER-1", padrao)
+        self.assertNotIn("RAIO-OS", padrao)
+        self.assertNotIn("DISTANTE", padrao)
+        somente_loggers = mapa.montar({"O.S.", "Concentrações", "Logger"}).to_json()
+        self.assertIn("LOGGER-DISTANTE", somente_loggers)
+        self.assertNotIn("POCO-DISTANTE", somente_loggers)
+        mapa_foco = criar_mapa(
+            bairros, os_df, pocos, loggers, concent, pd.DataFrame(),
+            rotulos_equipamentos=True,
+            ponto_foco_operacional=os_df.iloc[1].to_dict(),
+            raio_foco_operacional=750,
+        )
+        foco = mapa_foco.montar().to_json()
+        self.assertIn("POCO-RAIO-OS", foco)
+        self.assertIn("LOGGER-RAIO-OS", foco)
+        self.assertNotIn("DISTANTE", foco)
+        fechado = mapa_foco.montar({"O.S.", "Concentrações"}).to_json()
+        self.assertNotIn("RAIO-OS", fechado)
+        todos = mapa_foco.montar(set(mapa_foco.camadas_disponiveis())).to_json()
+        self.assertIn("POCO-DISTANTE", todos)
+        self.assertIn("LOGGER-DISTANTE", todos)
 
     def test_fit_bounds_preserva_compatibilidade_do_m3(self):
         mapa = MapaDeckFarol()

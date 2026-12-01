@@ -33,6 +33,8 @@ class TesteMapaUnificado(unittest.TestCase):
         self.assertNotIn("Voltar ao panorama", bloco)
         self.assertIn("a mesma cena PyDeck é preservada", bloco)
         self.assertIn("selecionada = str(st.session_state.get(", bloco)
+        self.assertIn('st.session_state["farol_pydeck_lab_v2_os_raio_aberto"] = chave_nova', bloco)
+        self.assertIn('st.session_state["farol_pydeck_lab_mapa_unificado_ativar_raio_os"] = True', bloco)
         ast.parse(fonte)
 
     def test_dados_do_modulo_3_continuam_independentes(self):
@@ -106,7 +108,7 @@ class TesteMapaUnificado(unittest.TestCase):
         self.assertEqual({x["numero_os"] for x in os_pontos}, {"123", "124"})
         icones = [x for x in mapa.pontos if x.get("icone")]
         self.assertEqual(len(icones), 3)
-        js = mapa.montar().to_json()
+        js = mapa.montar(ativas=set(mapa.camadas_disponiveis())).to_json()
         self.assertIn("IconLayer", js)
         self.assertIn("ScatterplotLayer", js)
         self.assertIn("GeoJsonLayer", js)

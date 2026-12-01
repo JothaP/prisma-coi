@@ -211,7 +211,7 @@ def _lista_concentracoes(df, raio, *, principal=True):
     return pontos, circulos
 
 
-def _poco_em_concentracao(ponto, circulos):
+def _equipamento_em_raio(ponto, circulos):
     """Testa a inclusão no raio geográfico real, sem usar o zoom do mapa."""
     lat, lon = ponto["latitude"], ponto["longitude"]
     for circulo in circulos:
@@ -273,33 +273,39 @@ class MapaDeckFarol:
     def montar(self, ativas=None):
         if ativas is None:
             ativas = set(self.camadas_disponiveis()) - {
-                "Poço / Ativo", "Rótulos de ativos e loggers",
+                "Poço / Ativo", "Logger", "Rótulos de ativos e loggers",
             }
         else:
             ativas = set(ativas)
         feicoes = [f for f in self.feicoes if f.get("properties", {}).get("grupo") in ativas]
         raios = [r for r in self.raios if r.get("grupo") in ativas]
-        # A caixa Poço / Ativo é um seletor de abrangência: desmarcada
-        # mantém somente os ativos dentro dos círculos das concentrações;
-        # marcada inclui todos os ativos cadastrados, uma única vez.
-        circulos_concentracao = [
-            r for r in self.raios if r.get("grupo") == "Concentrações"
+        # Os equipamentos prioritários aparecem mesmo com as caixas
+        # gerais desmarcadas. A camada geral de cada tipo é independente.
+        tipos_equipamento = {"Poço / Ativo", "Logger"}
+        circulos_prioritarios = [
+            r for r in self.raios
+            if r.get("grupo") == "Concentrações"
+            or (r.get("grupo") == "Raio da O.S." and "Raio da O.S." in ativas)
         ]
         pontos = [
             p for p in self.pontos
             if p.get("camada") in ativas or (
-                p.get("camada") == "Poço / Ativo"
-                and _poco_em_concentracao(p, circulos_concentracao)
+                p.get("camada") in tipos_equipamento
+                and _equipamento_em_raio(p, circulos_prioritarios)
             )
         ]
-        pocos_visiveis = {
-            (p["latitude"], p["longitude"], p.get("identificacao"))
-            for p in pontos if p.get("camada") == "Poço / Ativo"
+
+        def chave_equipamento(p):
+            return (p.get("camada"), p["latitude"], p["longitude"],
+                    p.get("identificacao"))
+
+        equipamentos_visiveis = {
+            chave_equipamento(p) for p in pontos
+            if p.get("camada") in tipos_equipamento
         }
         rotulos_visiveis = [
             p for p in self.rotulos
-            if p.get("camada") != "Poço / Ativo" or
-            (p["latitude"], p["longitude"], p.get("identificacao")) in pocos_visiveis
+            if chave_equipamento(p) in equipamentos_visiveis
         ]
         pontos_os = [p for p in pontos if p.get("camada") == "O.S."]
         pontos_icone = [

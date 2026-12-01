@@ -246,7 +246,8 @@ def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, 
         # Migra a seleção antiga uma única vez: Poço / Ativo agora é
         # opcional e significa mostrar TODOS, não ocultar os prioritários.
         chave_versao = chave_camadas + "_modo_pocos_v2"
-        opcionais = {"Poço / Ativo", "Rótulos de ativos e loggers"}
+        chave_versao_logger = chave_camadas + "_modo_loggers_v3"
+        opcionais = {"Poço / Ativo", "Logger", "Rótulos de ativos e loggers"}
         anteriores = set(st.session_state.get(chave_anteriores, []))
         if chave_camadas not in st.session_state:
             st.session_state[chave_camadas] = [
@@ -256,6 +257,8 @@ def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, 
             selecionadas = set(st.session_state[chave_camadas])
             if not st.session_state.get(chave_versao):
                 selecionadas.discard("Poço / Ativo")
+            if not st.session_state.get(chave_versao_logger):
+                selecionadas.discard("Logger")
             st.session_state[chave_camadas] = [
                 nome for nome in opcoes
                 if nome in selecionadas or (
@@ -263,7 +266,18 @@ def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, 
                 )
             ]
         st.session_state[chave_versao] = True
+        st.session_state[chave_versao_logger] = True
         st.session_state[chave_anteriores] = list(opcoes)
+        # A seleção de uma nova O.S. reativa seu raio e seu destaque.
+        if st.session_state.pop(chave_mapa + "_ativar_raio_os", False):
+            selecionadas = set(st.session_state[chave_camadas])
+            for nome in ("Raio da O.S.", "O.S. em análise"):
+                if nome in opcoes:
+                    selecionadas.add(nome)
+                    st.session_state[f"{chave_mapa}_camada_v2_{nome}"] = True
+            st.session_state[chave_camadas] = [
+                nome for nome in opcoes if nome in selecionadas
+            ]
 
         # CSS exclusivamente no laboratório: o popover fica sobre a borda
         # superior direita do mapa, como o controle de camadas do Folium.
@@ -297,15 +311,21 @@ def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, 
                 ativas = []
                 selecionadas = set(st.session_state[chave_camadas])
                 for nome in opcoes:
-                    todos_pocos = nome == "Poço / Ativo"
+                    equipamento = nome in {"Poço / Ativo", "Logger"}
+                    rotulo = {"Poço / Ativo": "Poços / Ativos — todos",
+                              "Logger": "Loggers — todos"}.get(nome, nome)
+                    versao = "v3" if nome == "Logger" else "v2"
+                    chave_widget = f"{chave_mapa}_camada_{versao}_{nome}"
+                    if chave_widget not in st.session_state:
+                        st.session_state[chave_widget] = nome in selecionadas
                     marcada = st.checkbox(
-                        "Poços / Ativos — todos" if todos_pocos else nome,
-                        value=nome in selecionadas,
-                        key=f"{chave_mapa}_camada_v2_{nome}",
+                        rotulo,
+                        key=chave_widget,
                         help=(
-                            "Desmarcado: somente os poços/ativos dentro das "
-                            "concentrações. Marcado: todos os cadastrados."
-                            if todos_pocos else None
+                            "Desmarcado: equipamentos dentro das concentrações "
+                            "ou do raio operacional da O.S. selecionada. "
+                            "Marcado: todos os cadastrados."
+                            if equipamento else None
                         ),
                     )
                     if marcada:

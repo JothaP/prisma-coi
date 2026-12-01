@@ -5761,7 +5761,8 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
             "O.S. individuais: azul = reclamação; laranja = informação 146005. "
             "Bandeiras roxas = concentrações; gotas azuis = poços/ativos; "
             "ícones laranja = loggers. Áreas coloridas = eventos; "
-            "polígonos cinza = bairros. Clique para consultar, sem trocar de mapa."
+            "polígonos cinza = bairros. Clique em uma O.S. para abrir seu raio "
+            "operacional e visualizar os equipamentos próximos."
         )
         _inicio_renderizacao = tempo_execucao.perf_counter()
         # A seleção anterior pode ter deixado um ID em sessão mesmo quando
@@ -5843,8 +5844,14 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                             analise["Nº da O.S"].fillna("").astype(str).str.strip() == numero
                         ]
                         if not encontrados.empty:
-                            st.session_state["farol_pydeck_lab_v2_os_selecionada"] = chave_ponto(encontrados.iloc[0])
-                            st.session_state.pop("farol_pydeck_lab_v2_os_raio_aberto", None)
+                            chave_nova = chave_ponto(encontrados.iloc[0])
+                            st.session_state["farol_pydeck_lab_v2_os_selecionada"] = chave_nova
+                            if st.session_state.get("farol_pydeck_lab_v2_os_raio_aberto") != chave_nova:
+                                st.session_state["farol_pydeck_lab_v2_os_raio_aberto"] = chave_nova
+                                st.session_state["farol_pydeck_lab_mapa_unificado_ativar_raio_os"] = True
+                                # O mapa já foi montado neste ciclo. Um único
+                                # rerun aplica o raio novo; o token evita loop.
+                                st.rerun()
                     elif camada in {"Poço / Ativo", "Logger", "Eventos de desabastecimento", "Limites dos bairros"}:
                         st.session_state["farol_pydeck_lab_elemento_inspecionado"] = {
                             "titulo": str(objeto.get("titulo") or ""),
@@ -5879,6 +5886,7 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                         st.session_state.pop("farol_pydeck_lab_v2_os_raio_aberto", None)
                     else:
                         st.session_state["farol_pydeck_lab_v2_os_raio_aberto"] = chave_os
+                        st.session_state["farol_pydeck_lab_mapa_unificado_ativar_raio_os"] = True
                     st.rerun()
                 if raio_ativo:
                     lat_os = normalizar_coordenada(os_selecionada.get("Latitude"), "lat")
