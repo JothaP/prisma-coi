@@ -228,11 +228,26 @@ def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, 
     del width, kwargs
     if getattr(mapa, "_farol_pydeck_nativo", False):
         opcoes = mapa.camadas_disponiveis()
+        chave_camadas = str(key or "farol_pydeck") + "_camadas"
+        chave_anteriores = chave_camadas + "_opcoes_anteriores"
+        if chave_camadas in st.session_state:
+            anteriores = set(st.session_state.get(chave_anteriores, opcoes))
+            adicionais = [
+                nome for nome in opcoes
+                if nome not in anteriores and nome != "Rótulos de ativos e loggers"
+            ]
+            if adicionais:
+                # Um raio de O.S. adicionado durante a análise deve aparecer
+                # imediatamente, sem sobrescrever outras camadas desmarcadas.
+                st.session_state[chave_camadas] = list(dict.fromkeys(
+                    list(st.session_state[chave_camadas]) + adicionais
+                ))
+        st.session_state[chave_anteriores] = list(opcoes)
         ativas = st.multiselect(
             "Camadas do mapa — PyDeck",
             opcoes,
             default=[c for c in opcoes if c != "Rótulos de ativos e loggers"],
-            key=str(key or "farol_pydeck") + "_camadas",
+            key=chave_camadas,
             help="Exibe ou oculta as camadas deste mapa no laboratório.",
         )
         grafico = mapa.montar(ativas=ativas)

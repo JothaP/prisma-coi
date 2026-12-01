@@ -15,6 +15,7 @@ import pydeck as pdk
 
 from farol_pydeck_compat import ESTILO_MAPA
 from farol_pydeck_nucleo_teste import coordenada_valida
+from farol_pydeck_estilos import icone_svg
 
 
 RAIO_PADRAO = 750
@@ -74,6 +75,7 @@ def _feicoes_bairro(bairros):
                     "properties": {
                         "titulo": str(b.get("nome", "Bairro")),
                         "grupo": "Limites dos bairros",
+                        "detalhe": f"{b.get('tipo_area', 'Bairro')} · {b.get('municipio', '')}",
                         "cor": [100, 116, 139, 175],
                         "preenchimento": [100, 116, 139, 0],
                     },
@@ -88,8 +90,10 @@ def _feicoes_evento(eventos):
         b = item.get("bairro") or {}
         e = item.get("evento") or {}
         # Eventos finalizados não são desenhados no mapa atual.
-        status = str(e.get("Status", "")).lower()
-        if any(v in status for v in ("finalizado", "concluído", "concluido")):
+        status = str(e.get("Status", "")).casefold()
+        categoria = str(item.get("categoria", "")).casefold()
+        if ("finaliz" in status or "conclu" in status
+                or "finaliz" in categoria or "conclu" in categoria):
             continue
         cor = _cor_rgba(item.get("cor", "red"))
         geometrias = b.get("aneis_mapa") or [
@@ -103,6 +107,11 @@ def _feicoes_evento(eventos):
                     "properties": {
                         "titulo": f"Evento: {b.get('nome', '')} — {e.get('Serviço','')}",
                         "grupo": "Eventos de desabastecimento",
+                        "detalhe": (
+                            f"{item.get('categoria', 'Em acompanhamento')} · "
+                            f"Protocolo: {e.get('Protocolo', '—')} · "
+                            f"Ativo: {e.get('Código do Ativo', '—')}"
+                        ),
                         "categoria": str(item.get("categoria", "Em acompanhamento")),
                         "cor": cor,
                         "preenchimento": cor[:3] + [55],
@@ -128,7 +137,13 @@ def _lista_os(df):
             "latitude": p[0], "longitude": p[1],
             "titulo": "O.S. " + str(row.get("Nº da O.S", "") or "—") + " — selecionar",
             "grupo": str(row.get("Cidade", "")) + " · " + str(row.get("Bairro", "")),
-            "detalhe": f"{row.get('Matrícula','')} · {row.get('Status OS','')} · {servico}",
+            "detalhe": f"Matrícula: {row.get('Matrícula', '—')} · {row.get('Status OS','')} · {servico}",
+            "numero_os": str(row.get("Nº da O.S", "") or ""),
+            "matricula": str(row.get("Matrícula", "") or ""),
+            "cidade": str(row.get("Cidade", "") or ""),
+            "bairro": str(row.get("Bairro", "") or ""),
+            "status_os": str(row.get("Status OS", "") or ""),
+            "servico": servico,
             "cor": [242, 140, 40, 215] if informacao else [22, 119, 210, 215],
             "camada": "O.S.",
         })
@@ -149,6 +164,9 @@ def _lista_ativos(df, tipo):
             "titulo": f"{tipo}: {nome}",
             "grupo": str(r.get("MUNICIPIO", "")),
             "detalhe": str(r.get("ENDERECO", r.get("NOME_POCO", ""))),
+            "rotulo": nome,
+            "identificacao": nome,
+            "icone": icone_svg("poco" if tipo == "Poço / Ativo" else "logger"),
             "cor": [35, 144, 194, 230] if tipo == "Poço / Ativo"
                    else [234, 148, 30, 230],
             "camada": tipo,
@@ -180,6 +198,12 @@ def _lista_concentracoes(df, raio, *, principal=True):
             "titulo": f"{titulo} — Abrir concentração",
             "grupo": f"{n} O.S. · {r.get('BAIRROS','')}",
             "detalhe": f"{r.get('QTD_MATRICULAS', '')} matrículas",
+            "codigo_concentracao": titulo,
+            "qtd_os": n,
+            "qtd_matriculas": int(r.get("QTD_MATRICULAS", 0) or 0),
+            "bairros": str(r.get("BAIRROS", "")),
+            "rotulo": titulo,
+            "icone": icone_svg("concentracao"),
             "cor": [117, 39, 183, 244],
             "camada": "Concentrações" if principal else "Outras concentrações",
         })
@@ -238,6 +262,17 @@ class MapaDeckFarol:
         feicoes = [f for f in self.feicoes if f.get("properties", {}).get("grupo") in ativas]
         raios = [r for r in self.raios if r.get("grupo") in ativas]
         pontos = [p for p in self.pontos if p.get("camada") in ativas]
+        pontos_os = [p for p in pontos if p.get("camada") == "O.S."]
+        pontos_icone = [
+            p for p in pontos
+            if p.get("camada") in {"Concentrações", "Outras concentrações",
+                                  "Poço / Ativo", "Logger", "O.S. em análise"}
+        ]
+        outros_pontos = [
+            p for p in pontos
+            if p.get("camada") not in {"O.S.", "Concentrações",
+                "Outras concentrações", "Poço / Ativo", "Logger", "O.S. em análise"}
+        ]
         camadas = []
         if feicoes:
             camadas.append(pdk.Layer(
@@ -255,18 +290,35 @@ class MapaDeckFarol:
                 stroked=True, filled=True, line_width_min_pixels=2,
                 pickable=False,
             ))
-        if pontos:
-            # Dados diferentes, mesmo lote GPU: 1 camada, milhares de objetos.
+        if pontos_os:
+            # O.S. em ScatterplotLayer: milhares de pontos sem criar ícones HTML.
             camadas.append(pdk.Layer(
-                "ScatterplotLayer", pontos, id="farol_nativo_pontos",
+                "ScatterplotLayer", pontos_os, id="farol_nativo_pontos",
                 get_position="[longitude, latitude]", get_fill_color="cor",
-                get_radius=40, radius_min_pixels=4, radius_max_pixels=13,
+                get_line_color=[255, 255, 255, 205], stroked=True,
+                line_width_min_pixels=1, get_radius=40,
+                radius_min_pixels=4, radius_max_pixels=12,
+                pickable=True, auto_highlight=True,
+            ))
+        if outros_pontos:
+            camadas.append(pdk.Layer(
+                "ScatterplotLayer", outros_pontos, id="farol_nativo_outros",
+                get_position="[longitude, latitude]", get_fill_color="cor",
+                get_radius=40, radius_min_pixels=5, radius_max_pixels=13,
+                pickable=True, auto_highlight=True,
+            ))
+        if pontos_icone:
+            # Bandeira roxa, gota azul e sinal laranja: símbolos vetoriais.
+            camadas.append(pdk.Layer(
+                "IconLayer", pontos_icone, id="farol_nativo_icones",
+                get_position="[longitude, latitude]", get_icon="icone",
+                get_size=30, size_units="pixels",
                 pickable=True, auto_highlight=True,
             ))
         if self.rotulos and "Rótulos de ativos e loggers" in ativas:
             camadas.append(pdk.Layer(
                 "TextLayer", self.rotulos, id="farol_nativo_rotulos",
-                get_position="[longitude, latitude]", get_text="titulo",
+                get_position="[longitude, latitude]", get_text="rotulo",
                 get_size=12, get_color=[20, 32, 52],
                 get_background_color=[255, 255, 255, 235],
                 background=True, pickable=False,
@@ -345,6 +397,7 @@ def criar_mapa(bairros, df_pontos, df_pocos, df_loggers,
                 "titulo": "O.S. " + str(ponto_foco_operacional.get("Nº da O.S", "")),
                 "grupo": "Ponto em análise",
                 "detalhe": f"Raio: {raio:.0f} m", "camada": "O.S. em análise",
+                "icone": icone_svg("os_em_analise"),
                 "cor": [20, 184, 166, 235],
             })
             m.location = [p[0], p[1]]
