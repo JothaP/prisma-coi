@@ -1,0 +1,419 @@
+# -*- coding: utf-8 -*-
+"""Acompanhamento de Pontos Críticos. Modelo, persistência, PDF e UI independentes.
+Importar este módulo não inicia servidor nem requer Google Colab.
+"""
+from __future__ import annotations
+import argparse, copy, json, math, re, tempfile, unicodedata, uuid
+from datetime import datetime
+from pathlib import Path
+from dataclasses import dataclass
+from typing import Callable
+from reportlab.lib.colors import HexColor, white, Color
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.pdfgen import canvas
+
+# 1. Modelo de dados e validação ------------------------------------------------
+STATUS_OPTIONS = ['Pendente', 'Em andamento', 'Concluído']
+AREA_OPTIONS = ['ETA SUL', 'ETA NORTE', 'Sistema Isolado']
+SUPPLY_OPTIONS = ['Gravidade', 'Bombeamento', 'Misto']
+MONTHS = 'janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro'.split()
+
+class ValidationError(ValueError):
+    """Dados incompatíveis: não substituir o projeto atual."""
+
+def text(v):
+    if v is None: return ''
+    if not isinstance(v, (str, int, float)): raise ValidationError('Esperado um valor textual ou numérico.')
+    return str(v).strip()
+
+def key(v):
+    return ''.join(c for c in unicodedata.normalize('NFD', text(v).casefold()) if not unicodedata.combining(c))
+
+def pick(d, *names, default=None):
+    for n in names:
+        if n in d: return d[n]
+    return default
+
+def choice(v, options, label, aliases=None):
+    if not text(v): return ''
+    lookup = {key(o): o for o in options}
+    lookup.update(aliases or {})
+    if key(v) not in lookup: raise ValidationError(f'{label}: valor não reconhecido ({text(v)}).')
+    return lookup[key(v)]
+
+def date_value(v, label):
+    s = text(v)
+    if not s: return ''
+    for fmt in ('%d/%m/%Y', '%Y-%m-%d'):
+        try: return datetime.strptime(s, fmt).strftime('%d/%m/%Y')
+        except ValueError: pass
+    raise ValidationError(f'{label}: use uma data válida no formato DD/MM/AAAA.')
+
+def competence(v):
+    s = text(v)
+    if not s: return ''
+    p = s.split('/')
+    if len(p)==2 and key(p[0]) in [key(m) for m in MONTHS]: p[0] = str([key(m) for m in MONTHS].index(key(p[0]))+1)
+    try: return datetime.strptime('/'.join(p), '%m/%Y').strftime('%m/%Y')
+    except ValueError: raise ValidationError('Competência: use MM/AAAA.')
+
+def number(v, label, integer=False):
+    if v is None or v == '': return None
+    if isinstance(v, bool): raise ValidationError(f'{label}: informe um número.')
+    try:
+        n = float(str(v).replace(',', '.'))
+        if not math.isfinite(n) or (integer and (n<0 or not n.is_integer())): raise ValueError
+        return int(n) if integer else n
+    except (ValueError, TypeError, OverflowError): raise ValidationError(f'{label}: valor numérico inválido' + (' (inteiro não negativo).' if integer else '.'))
+
+def activities(v):
+    if v is None or v == '': return []
+    if isinstance(v, str): v = v.splitlines()
+    if not isinstance(v, list): raise ValidationError('Atividades devem ser uma lista ou texto.')
+    return [s for a in v if (s:=text(a).lstrip('• ').strip())]
+
+def normalize_asset(a):
+    if isinstance(a,str): a={'ativo':a}
+    if not isinstance(a,dict): raise ValidationError('Ativo inválido.')
+    name=text(pick(a,'ativo','nome','identificacao','identificação','descricao'))
+    if not name: raise ValidationError('Informe a identificação de cada ativo ou remova a linha vazia.')
+    v=pick(a,'verificado','verificacao','verificação','verificado_em_campo')
+    if isinstance(v,bool): v='Sim' if v else 'Não'
+    v=choice(v,['Sim','Não'],'Verificação',{'s':'Sim','n':'Não','true':'Sim','false':'Não','1':'Sim','0':'Não','yes':'Sim','no':'Não'})
+    dt=date_value(pick(a,'data_verificacao','data','data_verificação'),'Data da verificação')
+    # A data histórica é preservada na importação, mesmo se não houver verificação informada.
+    return {'ativo':name,'verificado':v,'data_verificacao':dt}
+
+def normalize_record(data):
+    if not isinstance(data,dict): raise ValidationError('Ficha inválida.')
+    r=data.get('resumo',data); d=data.get('detalhes',data)
+    if not isinstance(r,dict) or not isinstance(d,dict): raise ValidationError('Resumo ou detalhes inválidos.')
+    name=text(pick(data,'bairro','nome_bairro','nome','bairros','localidade'))
+    if not name: raise ValidationError('Bairro é obrigatório.')
+    raw_id=text(data.get('id')) or str(uuid.uuid4())
+    area=pick(d,'area_abrangencia','área_abrangência')
+    if area is None: # somente equivalência explícita; zona geográfica não implica ETA
+        old=pick(d,'area','área','zona')
+        if key(old) in [key(x) for x in AREA_OPTIONS]: area=old
+    assets=pick(d,'ativos','ativos_regiao','ativos_na_regiao',default=[])
+    if not isinstance(assets,list): raise ValidationError('Ativos devem ser uma lista.')
+    loc=pick(d,'localidades','localidades_abrangidas','bairros_localidades','areas_abrangidas')
+    if isinstance(loc,list): loc=', '.join(text(x) for x in loc)
+    details={'localidades':text(loc), 'area_abrangencia':choice(area,AREA_OPTIONS,'Área de abrangência'),
+             'economias_ativas':number(pick(d,'economias_ativas','economias','qtd_economias'),'Economias ativas',True),
+             'tipo_abastecimento':choice(pick(d,'tipo_abastecimento','abastecimento','tipo'),SUPPLY_OPTIONS,'Tipo de abastecimento'),
+             'reclamacoes_dia':number(pick(d,'reclamacoes_dia','reclamações_dia','reclamacoes_hoje'),'Reclamações do dia',True),
+             'reclamacoes_mensais':number(pick(d,'reclamacoes_mensais','reclamações_mensais','reclamacoes_mes'),'Reclamações mensais',True),
+             'pressao_media':number(pick(d,'pressao_media','pressão_média'),'Pressão média'),
+             'pressao_minima':number(pick(d,'pressao_minima','menor_pressao','pressão_mínima'),'Menor pressão'),
+             'pressao_maxima':number(pick(d,'pressao_maxima','maior_pressao','pressão_máxima'),'Maior pressão'),
+             'periodo_afericoes':text(pick(d,'periodo_afericoes','periodo','período_aferições')),
+             'data_atualizacao':date_value(pick(d,'data_atualizacao','atualizacao','data_atualização'),'Atualização da ficha'),
+             'ativos':[normalize_asset(a) for a in assets], 'observacoes':text(pick(d,'observacoes','observações','obs'))}
+    ps=[details[k] for k in ('pressao_minima','pressao_media','pressao_maxima') if details[k] is not None]
+    if ps!=sorted(ps): raise ValidationError('Pressões incoerentes: menor ≤ média ≤ maior.')
+    return {'id':raw_id,'bairro':name,'resumo':{
+        'status':choice(pick(r,'status','situacao','situação'),STATUS_OPTIONS,'Status',{'finalizado':'Concluído','finalizada':'Concluído'}),
+        'atividades':activities(pick(r,'atividades','atividade','acoes','ações',default=[])),
+        'data_atualizacao':date_value(pick(r,'data_atualizacao','atualizacao','data_atualização'),'Atualização do resumo')},'detalhes':details}
+
+def normalize_project(payload):
+    if isinstance(payload,list): payload={'fichas':payload}
+    if not isinstance(payload,dict): raise ValidationError('O rascunho deve conter um objeto JSON ou lista de fichas.')
+    if payload.get('schema_version') not in (None,1,2): raise ValidationError('Versão do rascunho não suportada.')
+    records=pick(payload,'fichas','registros','areas','bairros')
+    if not isinstance(records,list): raise ValidationError('Rascunho inválido: lista de fichas ausente.')
+    out=[]; ids=set(); names=set()
+    for i,item in enumerate(records,1):
+        try: r=normalize_record(item)
+        except ValidationError as e: raise ValidationError(f'Ficha {i}: {e}') from e
+        if r['id'] in ids: raise ValidationError('Identificadores de fichas duplicados.')
+        if key(r['bairro']) in names: raise ValidationError(f"Bairro duplicado: {r['bairro']}.")
+        ids.add(r['id']); names.add(key(r['bairro'])); out.append(r)
+    return {'schema_version':2,'competencia':competence(pick(payload,'competencia','competência')),
+            'data_relatorio':date_value(pick(payload,'data_relatorio','data_geral','data'),'Data geral do relatório'),
+            'demonstracao':payload.get('demonstracao') is True,'fichas':out}
+
+def new_project(): return normalize_project({'fichas':[]})
+
+def find_record(project, rid):
+    return next((r for r in project['fichas'] if r['id']==rid),None)
+
+def upsert_record(project, record, rid=None):
+    p=copy.deepcopy(project); r=normalize_record(record)
+    if rid is not None:
+        old=find_record(p,rid)
+        if old is None: raise ValidationError('Ficha não encontrada. Reabra o registro.')
+        r['id']=rid; p['fichas'][p['fichas'].index(old)]=r
+    else: p['fichas'].append(r)
+    return normalize_project(p),r['id']
+
+def delete_record(project,rid):
+    if not find_record(project,rid): raise ValidationError('Selecione uma ficha existente.')
+    p=copy.deepcopy(project); p['fichas']=[r for r in p['fichas'] if r['id']!=rid]; return p
+
+def save_project(project,path):
+    p=normalize_project(project); path=Path(path); path.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,delete=False) as f:
+        json.dump(p,f,ensure_ascii=False,indent=2,allow_nan=False); tmp=Path(f.name)
+    tmp.replace(path); return str(path)
+
+def load_project(path):
+    try: return normalize_project(json.loads(Path(path).read_text(encoding='utf-8-sig')))
+    except (OSError,UnicodeError,json.JSONDecodeError) as e: raise ValidationError(f'Não foi possível ler o JSON: {e}') from e
+
+def sorted_records(records):
+    def rank(r):
+        s=r['resumo']; dt=datetime.strptime(s['data_atualizacao'],'%d/%m/%Y') if s['data_atualizacao'] else datetime.max
+        return (STATUS_OPTIONS.index(s['status']) if s['status'] in STATUS_OPTIONS else 3,dt)
+    return sorted(records,key=rank)
+
+def display_localities(r):
+    raw=r['detalhes']['localidades']; seen={key(r['bairro'])}; out=[]
+    for x in re.split(r'[,;\n]+',raw):
+        s=x.strip()
+        if s and key(s) not in seen: out.append(s); seen.add(key(s))
+    return ', '.join(out)
+
+# 2. PDF vetorial — os mesmos blocos medidos são desenhados -------------------
+BLUE=HexColor('#0027BD'); CYAN=HexColor('#9DEEE7'); TEXT=HexColor('#17223B'); MUTED=HexColor('#5C697D'); LINE=HexColor('#D6DEE8'); SOFT=HexColor('#F3F6F9'); SOFTBLUE=HexColor('#EDF3FE')
+STATUS_COLORS=[HexColor('#CE3649'),HexColor('#2367D1'),HexColor('#15845E')]
+W,H=landscape(A4); M=33; PW=W-2*M; TOP=H-61; BOTTOM=31; USE=TOP-BOTTOM; GAP=10; SAFETY=3
+REG='Helvetica'; BOLD='Helvetica-Bold'; SIZE=8; LEAD=10; INNER=PW-20
+
+def shown(v): return '—' if v is None or v=='' else str(v)
+def fmt_num(v):
+    if v is None: return '—'
+    return (f'{v:,.0f}' if float(v).is_integer() else f'{v:,.10g}').replace(',','_').replace('.',',').replace('_','.')
+def pressure(v): return '—' if v is None else fmt_num(v)+' mca'
+
+def wrap(v,width,font=REG,size=SIZE):
+    """Quebra inclusive tokens maiores que a coluna. Preserva quebras de parágrafo."""
+    s=shown(v); lines=[]
+    for para in s.replace('\r\n','\n').replace('\r','\n').split('\n'):
+        current=''
+        for word in para.split():
+            candidate=(current+' '+word).strip()
+            if stringWidth(candidate,font,size)<=width: current=candidate; continue
+            if current: lines.append(current); current=''
+            while stringWidth(word,font,size)>width:
+                lo,hi=1,len(word)
+                while lo<hi:
+                    mid=(lo+hi+1)//2
+                    if stringWidth(word[:mid],font,size)<=width: lo=mid
+                    else: hi=mid-1
+                lines.append(word[:lo]); word=word[lo:]
+            current=word
+        lines.append(current)
+    return lines or ['']
+
+def t(c,x,y,s,size=SIZE,font=REG,color=TEXT,align='left'):
+    c.setFont(font,size); c.setFillColor(color)
+    {'left':c.drawString,'center':c.drawCentredString,'right':c.drawRightString}[align](x,y,str(s))
+
+def lines_draw(c,x,top,lines,size=SIZE,lead=LEAD,font=REG,color=TEXT,align='left'):
+    for i,line in enumerate(lines): t(c,x,top-size-i*lead,line,size,font,color,align)
+
+def box(c,x,y,w,h,fill=white,stroke=LINE,r=5):
+    c.setFillColor(fill); c.setStrokeColor(stroke); c.setLineWidth(.55); c.roundRect(x,y,w,h,r,stroke=1,fill=1)
+
+def gradient(c,x,y,w,h,cover=False):
+    c.saveState(); p=c.beginPath(); p.rect(x,y,w,h); c.clipPath(p,stroke=0,fill=0)
+    c.linearGradient(x,y,x+w,y,[BLUE,CYAN],extend=True)
+    c.setStrokeColor(white); c.setStrokeAlpha(.25 if cover else .4); c.setLineWidth(26 if cover else 12)
+    cx=x+w-6; cy=y+h/2
+    for r in ((135,185,235,285) if cover else (44,80,116)):
+        c.circle(cx,cy,r,stroke=1,fill=0)
+    c.restoreState()
+
+def header(c,title,subtitle,page,demo):
+    gradient(c,0,H-47,W,47); t(c,M,H-19,title,12,BOLD,white); t(c,M,H-33,subtitle,7.5,REG,white)
+    c.setStrokeColor(LINE); c.line(M,19,W-M,19)
+    t(c,M,8,'Acompanhamento de Pontos Críticos | Abastecimento de Água'+(' | DADOS DE DEMONSTRAÇÃO' if demo else ''),6.5,REG,MUTED)
+    t(c,W-M,8,f'Página {page}',6.5,REG,MUTED,'right')
+
+def draw_cover(c,p,page=1):
+    gradient(c,0,0,W,H,True)
+    t(c,58,H-94,'CONTROLE OPERACIONAL',10,BOLD,white)
+    t(c,58,H-145,'ACOMPANHAMENTO DE',27,BOLD,white); t(c,58,H-178,'PONTOS CRÍTICOS',27,BOLD,white)
+    c.setStrokeColor(CYAN); c.setLineWidth(5); c.line(58,H-198,190,H-198)
+    t(c,58,H-238,'Abastecimento de Água',15,REG,white)
+    t(c,58,H-278,'Panorama consolidado das áreas em acompanhamento',10,REG,white)
+    if p['demonstracao']: t(c,58,H-305,'DADOS DE DEMONSTRAÇÃO — NÃO OPERACIONAIS',10,BOLD,white)
+    x=W-253; box(c,x,55,205,75,white,white,11); t(c,x+16,108,'COMPETÊNCIA',8,BOLD,BLUE)
+    comp=p['competencia']; value=f'{MONTHS[int(comp[:2])-1]}/{comp[3:]}' if comp else 'Não informada'
+    t(c,x+16,78,value,18,BOLD,BLUE); t(c,W-M,12,f'Página {page}',7,REG,white,'right')
+
+def marker(c,x,y,status,show_text=False):
+    if status not in STATUS_OPTIONS:
+        t(c,x,y-3,'—',9,REG,MUTED,'center'); return
+    idx=STATUS_OPTIONS.index(status); c.saveState(); c.setFillColor(STATUS_COLORS[idx]); c.circle(x,y,6,stroke=0,fill=1)
+    c.setStrokeColor(white); c.setLineWidth(1.35); c.setLineCap(1)
+    if idx==0:
+        c.line(x-2.5,y-2.5,x+2.5,y+2.5); c.line(x-2.5,y+2.5,x+2.5,y-2.5)
+    elif idx==1:
+        c.arc(x-3.3,y-3.3,x+3.3,y+3.3,30,245); c.line(x,y,x,y+2.1); c.line(x,y,x+2,y)
+    else:
+        p=c.beginPath(); p.moveTo(x-3,y); p.lineTo(x-1,y-2); p.lineTo(x+3,y+2.5); c.drawPath(p)
+    c.restoreState()
+    if show_text: t(c,x+10,y-2.5,status,8)
+
+def table_header(c,x,top,widths,labels):
+    c.setFillColor(BLUE); c.rect(x,top-16,sum(widths),16,fill=1,stroke=0)
+    for w,label in zip(widths,labels): t(c,x+7,top-11,label,7,BOLD,white); x+=w
+    return top-16
+
+def table_row(c,x,top,widths,columns,height,shade=False,center=(),status=None):
+    c.setFillColor(SOFT if shade else white); c.setStrokeColor(LINE); c.setLineWidth(.45); c.rect(x,top-height,sum(widths),height,fill=1,stroke=1)
+    for j,(w,ls) in enumerate(zip(widths,columns)):
+        if j: c.line(x,top-height,x,top)
+        if status is not None and j==1: marker(c,x+w/2,top-height/2,status)
+        elif j in center: lines_draw(c,x+w/2,top-3,ls,align='center')
+        else: lines_draw(c,x+7,top-3,ls,font=BOLD if status is not None and j==0 else REG)
+        x+=w
+    return top-height
+
+def draw_summary(c,p,page):
+    records=sorted_records(p['fichas']); widths=[PW*.25,PW*.10,PW*.50,PW*.15]; first=True; y=0
+    def start():
+        nonlocal y
+        header(c,'RESUMO GERAL'+('' if first else ' | Continuação'),'Panorama das áreas em acompanhamento',page,p['demonstracao']); y=TOP
+        if first:
+            t(c,M,y-7,f"Data geral do relatório: {shown(p['data_relatorio'])}  |  Fichas consolidadas: {len(records)}",8,REG,MUTED); y-=17
+            vals=[len(records)]+[sum(r['resumo']['status']==s for r in records) for s in STATUS_OPTIONS]
+            cw=(PW-21)/4
+            for i,(label,val,col) in enumerate(zip(['TOTAL','PENDENTES','EM ANDAMENTO','CONCLUÍDOS'],vals,[BLUE]+STATUS_COLORS)):
+                x=M+i*(cw+7); box(c,x,y-30,cw,30,SOFT); c.setFillColor(col); c.rect(x,y-30,4,30,stroke=0,fill=1); t(c,x+12,y-12,label,7,BOLD,col); t(c,x+cw-10,y-23,val,14,BOLD,col,'right')
+            y-=43
+        y=table_header(c,M,y,widths,['BAIRRO','STATUS','ATIVIDADES','ATUALIZAÇÃO'])
+    def finish():
+        nonlocal page,first
+        t(c,M,BOTTOM+5,'Legenda:',7,REG,MUTED)
+        for i,s in enumerate(STATUS_OPTIONS): marker(c,M+57+125*i,BOTTOM+8,s,True)
+        c.showPage(); page+=1; first=False
+    start()
+    if not records: t(c,M+7,y-15,'Nenhum bairro cadastrado.',9,REG,MUTED)
+    for i,r in enumerate(records):
+        s=r['resumo']; a=[]
+        for act in s['atividades']: a.extend(wrap('• '+act,widths[2]-14))
+        a=a or ['—']; n=wrap(r['bairro'],widths[0]-14,BOLD); d=wrap(s['data_atualizacao'],widths[3]-14)
+        columns=[n,[],a,d]; total=max(map(len,columns)); pos=0
+        while pos<total:
+            available=y-(BOTTOM+24); maxlines=int((available-7)//LEAD)
+            if maxlines<1: finish(); start(); continue
+            take=min(total-pos,maxlines); h=max(19,take*LEAD+7)
+            if h>available: finish(); start(); continue
+            chunk=[ls[pos:pos+take] for ls in columns]
+            if pos and not chunk[0]: chunk[0]=wrap('(continuação)',widths[0]-14,BOLD)[:take]
+            y=table_row(c,M,y,widths,chunk,h,i%2==1,center=(3,),status=s['status']); pos+=take
+            if pos<total: finish(); start()
+    finish(); return page
+
+@dataclass
+class Block:
+    height: float
+    draw: Callable
+    kind: str=''
+
+# Every block's drawing uses the exact lines used to calculate its height.
+def label_block(label,values):
+    ls=wrap(values,INNER-14); blocks=[]
+    for offset in range(0,len(ls),35):
+        part=ls[offset:offset+35]; h=17+len(part)*LEAD
+        def draw(c,x,y,part=part,h=h,offset=offset):
+            box(c,x,y-h+3,INNER,h-3,SOFTBLUE if label.startswith('LOCALIDADES') else SOFT)
+            t(c,x+7,y-9,label+(' | Continuação' if offset else ''),7,BOLD,BLUE); lines_draw(c,x+7,y-12,part)
+        blocks.append(Block(h,draw))
+    return blocks
+
+def bands(fields):
+    gap=6; cw=(INNER-3*gap)/4; labels=[wrap(k,cw-12,BOLD,7) for k,v in fields]; vals=[wrap(v,cw-12) for k,v in fields]; lh=max(map(len,labels))*8
+    # For unusually long period strings, split across multiple bands instead of reducing fonts.
+    blocks=[]; total=max(map(len,vals))
+    for off in range(0,total,30):
+        sub=[v[off:off+30] for v in vals]; h=lh+max(map(len,sub))*LEAD+10
+        def draw(c,x,y,sub=sub,h=h):
+            for j,(lab,ls) in enumerate(zip(labels,sub)):
+                xx=x+j*(cw+gap); box(c,xx,y-h+3,cw,h-3,SOFT); lines_draw(c,xx+6,y-4,lab,7,8,BOLD,BLUE); lines_draw(c,xx+6,y-4-lh,ls)
+        blocks.append(Block(h,draw))
+    return blocks
+
+ASSET_WIDTHS=[INNER*.66,INNER*.17,INNER*.17]
+ASSET_HEAD=26
+
+def asset_blocks(assets):
+    out=[]
+    for i,a in enumerate(assets):
+        cols=[wrap(a['ativo'],ASSET_WIDTHS[0]-14),wrap(a['verificado'],ASSET_WIDTHS[1]-14),wrap(a['data_verificacao'],ASSET_WIDTHS[2]-14)]
+        n=max(map(len,cols))
+        for off in range(0,n,35):
+            chunk=[ls[off:off+35] for ls in cols]; h=max(15,max(map(len,chunk))*LEAD+4)
+            def draw(c,x,y,chunk=chunk,h=h,i=i): table_row(c,x,y,ASSET_WIDTHS,chunk,h,i%2==1,center=(1,2))
+            out.append(Block(h,draw,'asset'))
+    return out
+
+def title_blocks(r):
+    d=r['detalhes']; ls=wrap(r['bairro'],INNER-207,BOLD,12); out=[]
+    for off in range(0,len(ls),25):
+        sub=ls[off:off+25]; h=max(30,len(sub)*14+4)
+        def draw(c,x,y,sub=sub,off=off):
+            lines_draw(c,x,y-2,sub,12,14,BOLD,BLUE)
+            if off==0:
+                for j,(label,val) in enumerate([('RECLAMAÇÕES DO DIA',d['reclamacoes_dia']),('RECLAMAÇÕES MENSAIS',d['reclamacoes_mensais'])]):
+                    xx=x+INNER-196+j*100; box(c,xx,y-25,96,25,white,CYAN); t(c,xx+48,y-9,label,6.1,BOLD,BLUE,'center'); t(c,xx+48,y-20,fmt_num(val),11,BOLD,BLUE,'center')
+        out.append(Block(h,draw))
+    return out
+
+def detail_blocks(r):
+    d=r['detalhes']; out=title_blocks(r)
+    out+=bands([('ÁREA DE ABRANGÊNCIA',d['area_abrangencia']),('ECONOMIAS ATIVAS (APROXIMADO)',fmt_num(d['economias_ativas'])),('TIPO DE ABASTECIMENTO',d['tipo_abastecimento']),('ATUALIZAÇÃO',d['data_atualizacao'])])
+    out+=bands([('PRESSÃO MÉDIA',pressure(d['pressao_media'])),('MENOR PRESSÃO',pressure(d['pressao_minima'])),('MAIOR PRESSÃO',pressure(d['pressao_maxima'])),('PERÍODO DAS AFERIÇÕES',d['periodo_afericoes'])])
+    loc=display_localities(r)
+    if loc: out+=label_block('LOCALIDADES ABRANGIDAS',loc)
+    out+=asset_blocks(d['ativos']) if d['ativos'] else label_block('ATIVOS NA REGIÃO','—')
+    out+=label_block('OBSERVAÇÕES OPERACIONAIS',d['observacoes'])
+    return out
+
+def calculate_panel_height(blocks,continuation=False):
+    return 16+(22 if continuation else 0)+sum(b.height+(ASSET_HEAD if b.kind=='asset' and (i==0 or blocks[i-1].kind!='asset') else 0) for i,b in enumerate(blocks))
+
+def paginate_panels(records):
+    pages=[]; pending=[]
+    for r in records:
+        blocks=detail_blocks(r); h=calculate_panel_height(blocks)
+        if h<=USE-SAFETY:
+            if pending and (len(pending)==2 or sum(x[3] for x in pending)+GAP+h+SAFETY>USE): pages.append(pending); pending=[]
+            pending.append((r,blocks,False,h)); continue
+        if pending: pages.append(pending); pending=[]
+        group=[]; continuation=False
+        for b in blocks:
+            if group and calculate_panel_height(group+[b],continuation)>USE-SAFETY:
+                pages.append([(r,group,continuation,calculate_panel_height(group,continuation))]); group=[]; continuation=True
+            if calculate_panel_height([b],continuation)>USE-SAFETY: raise RuntimeError('Bloco excede área útil; paginação interrompida.')
+            group.append(b)
+        if group: pages.append([(r,group,continuation,calculate_panel_height(group,continuation))])
+    if pending: pages.append(pending)
+    return pages
+
+def draw_detail_panel(c,r,blocks,continuation,h,top):
+    x=M+10; box(c,M,top-h,PW,h,white,LINE,8); y=top-8
+    if continuation:
+        # Repetição curta do contexto; o nome integral já consta no bloco original.
+        name=wrap(r['bairro'],INNER-110,BOLD,11)[0]
+        t(c,x,y-10,name+' | Continuação',11,BOLD,BLUE); y-=22
+    for i,b in enumerate(blocks):
+        if b.kind=='asset' and (i==0 or blocks[i-1].kind!='asset'):
+            t(c,x,y-7,'ATIVOS NA REGIÃO',7,BOLD,BLUE); y-=10; y=table_header(c,x,y,ASSET_WIDTHS,['ATIVO / IDENTIFICAÇÃO','VERIFICAÇÃO','DATA'])
+        b.draw(c,x,y); y-=b.height
+    assert y>=top-h+7-0.01
+
+def generate_pdf(project_payload,output_path):
+    p=normalize_project(project_payload); path=Path(output_path); path.parent.mkdir(parents=True,exist_ok=True)
+    c=canvas.Canvas(str(path),pagesize=(W,H),pageCompression=1); c.setTitle('Acompanhamento de Pontos Críticos | Abastecimento de Água'); c.setAuthor('Controle Operacional')
+    draw_cover(c,p); c.showPage(); page=draw_summary(c,p,2)
+    for panels in paginate_panels(p['fichas']):
+        header(c,'ACOMPANHAMENTO DE PONTOS CRÍTICOS | FICHAS DETALHADAS','Abastecimento de Água',page,p['demonstracao']); top=TOP
+        for r,blocks,cont,h in panels: draw_detail_panel(c,r,blocks,cont,h,top); top-=h+GAP
+        c.showPage(); page+=1
+    c.save(); return str(path)
