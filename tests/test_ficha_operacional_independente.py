@@ -106,3 +106,23 @@ def test_data_calendario_sem_inventar_valores():
     assert date_value(date(2026,12,1),"Data")=="01/12/2026"
     assert date_value(None,"Data")==""
     assert normalize_asset({"ativo":"A","verificado":"Não","data_verificacao":""})["data_verificacao"]==""
+
+def test_logo_institucional_exclusiva_da_capa(tmp_path):
+    from reportlab.lib.utils import ImageReader
+    logo=Path(__file__).resolve().parents[1]/"assets"/"logos"/"logo_aguas_de_teresina.png"
+    iw,ih=ImageReader(str(logo)).getSize()
+    p,_=upsert_record(new_project(),resumo(["A"]),collection="resumos")
+    p,_=upsert_record(p,detalhe(["B"]))
+    with fitz.open(generate_pdf(p,tmp_path/"logo_capa.pdf")) as doc:
+        assert len(doc)>=3
+        images=doc[0].get_image_info()
+        assert len(images)==1
+        rect=fitz.Rect(images[0]["bbox"])
+        assert rect.x0>=58 and rect.x1<=212
+        assert rect.y0>=doc[0].rect.height-99
+        assert rect.y1<=doc[0].rect.height-40
+        assert abs(rect.width/rect.height-iw/ih)<0.01
+        assert all(not page.get_image_info() for page in doc[1:])
+        # Renderização de todas as páginas para detectar falhas no PDF.
+        for page in doc:
+            assert page.get_pixmap().width>0

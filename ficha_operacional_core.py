@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Callable
 from reportlab.lib.colors import HexColor, white, Color
 from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
@@ -327,6 +328,17 @@ def draw_cover(c,p,page=1,emissao=None):
     x=W-253; box(c,x,55,205,75,white,white,11); t(c,x+16,108,'COMPETÊNCIA',8,BOLD,BLUE)
     value=(emissao or hoje_operacional()).strftime('%d/%m/%Y')
     t(c,x+16,78,value,18,BOLD,BLUE); t(c,W-M,12,f'Página {page}',7,REG,white,'right')
+    # A marca azul precisa de fundo branco para contraste sobre o gradiente.
+    # A inclusão é exclusiva da capa e mantém a proporção original do PNG.
+    logo_path=Path(__file__).resolve().parent/'assets'/'logos'/'logo_aguas_de_teresina.png'
+    if logo_path.is_file():
+        logo=ImageReader(str(logo_path))
+        iw,ih=logo.getSize()
+        scale=min(138/iw,43/ih)
+        lw,lh=iw*scale,ih*scale
+        lx,ly=58,40
+        box(c,lx,ly,154,59,white,white,7)
+        c.drawImage(logo,lx+(154-lw)/2,ly+(59-lh)/2,width=lw,height=lh,mask='auto')
 
 def marker(c,x,y,status,show_text=False):
     if status not in STATUS_OPTIONS:
