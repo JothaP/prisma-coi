@@ -224,39 +224,82 @@ def _objetos(selecao):
 
 
 def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, **kwargs):
-    """Adapta as cinco chamadas originais para uma renderização exclusivamente PyDeck."""
+    """Renderiza o laboratório PyDeck com camadas em controle retrátil sobre o mapa."""
     del width, kwargs
+    chave_mapa = str(key or "farol_pdeck_default")
     if getattr(mapa, "_farol_pydeck_nativo", False):
         opcoes = mapa.camadas_disponiveis()
-        chave_camadas = str(key or "farol_pydeck") + "_camadas"
+        chave_camadas = chave_mapa + "_camadas"
         chave_anteriores = chave_camadas + "_opcoes_anteriores"
-        if chave_camadas in st.session_state:
-            anteriores = set(st.session_state.get(chave_anteriores, opcoes))
-            adicionais = [
-                nome for nome in opcoes
-                if nome not in anteriores and nome != "Rótulos de ativos e loggers"
+
+        # Preserva as escolhas antigas (multiselect) e habilita automaticamente
+        # apenas camadas novas, como o raio operacional selecionado.
+        anteriores = set(st.session_state.get(chave_anteriores, []))
+        if chave_camadas not in st.session_state:
+            st.session_state[chave_camadas] = [
+                c for c in opcoes if c != "Rótulos de ativos e loggers"
             ]
-            if adicionais:
-                # Um raio de O.S. adicionado durante a análise deve aparecer
-                # imediatamente, sem sobrescrever outras camadas desmarcadas.
-                st.session_state[chave_camadas] = list(dict.fromkeys(
-                    list(st.session_state[chave_camadas]) + adicionais
-                ))
+        else:
+            st.session_state[chave_camadas] = [
+                c for c in st.session_state[chave_camadas] if c in opcoes
+            ] + [
+                c for c in opcoes if c not in anteriores
+                and c != "Rótulos de ativos e loggers"
+                and c not in st.session_state[chave_camadas]
+            ]
         st.session_state[chave_anteriores] = list(opcoes)
-        ativas = st.multiselect(
-            "Camadas do mapa — PyDeck",
-            opcoes,
-            default=[c for c in opcoes if c != "Rótulos de ativos e loggers"],
-            key=chave_camadas,
-            help="Exibe ou oculta as camadas deste mapa no laboratório.",
-        )
-        grafico = mapa.montar(ativas=ativas)
+
+        # CSS exclusivamente no laboratório: o popover fica sobre a borda
+        # superior direita do mapa, como o controle de camadas do Folium.
+        # Não altera CSS do módulo 3 nem o renderizador WebGL.
+        st.markdown("""
+        <style>
+        .st-key-farol_pydeck_controle_mapa {
+            position: relative;
+        }
+        .st-key-farol_pydeck_controle_mapa [data-testid="stPopover"] {
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            z-index: 20;
+            width: auto;
+        }
+        .st-key-farol_pydeck_controle_mapa [data-testid="stPopover"] > button {
+            min-height: 34px;
+            border: 1px solid #cbd5e1;
+            background: #fff;
+            color: #182333;
+            box-shadow: 0 1px 5px #0003;
+            border-radius: 5px;
+            padding: 4px 10px;
+        }
+        </style>
+        """, unsafe_allow_html=True)
+        with st.container(key="farol_pydeck_controle_mapa"):
+            with st.popover("☷ Camadas", help="Exibir ou ocultar camadas do mapa"):
+                st.caption("Camadas visíveis")
+                ativas = []
+                selecionadas = set(st.session_state[chave_camadas])
+                for indice, nome in enumerate(opcoes):
+                    marcada = st.checkbox(
+                        nome,
+                        value=nome in selecionadas,
+                        key=f"{chave_mapa}_camada_check_{indice}",
+                    )
+                    if marcada:
+                        ativas.append(nome)
+                st.session_state[chave_camadas] = ativas
+            grafico = mapa.montar(ativas=ativas)
+            stado = st.pydeck_chart(
+                grafico, height=height, key=chave_mapa,
+                on_select="rerun", selection_mode="single-object",
+            )
     else:
         grafico = converter_mapa(mapa)
-    stado = st.pydeck_chart(
-        grafico, height=height, key=key or "farol_pdeck_default",
-        on_select="rerun", selection_mode="single-object",
-    )
+        stado = st.pydeck_chart(
+            grafico, height=height, key=chave_mapa,
+            on_select="rerun", selection_mode="single-object",
+        )
     retorno = {}
     objs = _objetos(stado)
     if objs:
