@@ -15,6 +15,7 @@ from ficha_operacional_core import (
     sorted_records, generate_pdf, key as bairro_key, hoje_operacional, formatar_instante, historico_registro,
 )
 from ficha_operacional_bairros import listar_bairros_teresina
+from ficha_operacional_economias import estimar_economias, normalizar_bairro
 from ficha_operacional_backend import (
     listar_projetos, abrir_projeto, listar_historico, abrir_revisao, gravar_projeto, listar_snapshots,
 )
@@ -394,7 +395,38 @@ with tab_detail:
         localidades=st.text_area("Localidades abrangidas",d.get("localidades",""),key=dk+"_loc")
         c1,c2,c3,c4=st.columns(4)
         with c1: area=choose("Área de abrangência",AREA_OPTIONS,d.get("area_abrangencia"),dk+"_area")
-        with c2: econ=st.number_input("Economias Ativas (aproximado)",min_value=0,value=d.get("economias_ativas"),step=1,key=dk+"_eco")
+        with c2:
+            eco_key=dk+"_eco"
+            selection_key=dk+"_eco_selection"
+            assinatura=tuple(sorted({normalizar_bairro(n) for n in selecionados}))
+            anterior=tuple(sorted({normalizar_bairro(n) for n in r.get("bairros",[])}))
+            assinatura_anterior=S.get(selection_key,anterior)
+            mudou=assinatura!=assinatura_anterior
+            estimativa=None
+            ausentes=()
+            erro_base=False
+            if selecionados and can:
+                try: estimativa,ausentes=estimar_economias(selecionados)
+                except Exception: erro_base=True
+            # Ao abrir uma ficha existente, conservar o valor salvo, inclusive correções.
+            # Ao alterar os bairros, substituir pelo total novo (ou deixar em branco).
+            if eco_key not in S or mudou:
+                if mudou or (not rid and selecionados) or d.get("economias_ativas") is None:
+                    S[eco_key]=estimativa
+                else:
+                    S[eco_key]=d.get("economias_ativas")
+            S[selection_key]=assinatura
+            econ=st.number_input("Economias Ativas (aproximado)",min_value=0,value=None,
+                step=1,key=eco_key,disabled=not can,
+                help="Estimativa baseada nas matrículas distintas do cadastro. Pode ser ajustada manualmente.")
+            if estimativa is not None:
+                st.caption("Base de matrículas: "+f"{estimativa:,}".replace(",",".")+" ligações distintas.")
+                st.button("Usar valor da base",key=dk+"_eco_recalc",disabled=not can,
+                    on_click=lambda: S.__setitem__(eco_key,estimativa))
+            elif erro_base:
+                st.warning("Base de matrículas indisponível. Informe o valor manualmente, se conhecido.")
+            elif ausentes:
+                st.warning("Sem correspondência na base: "+", ".join(ausentes)+". Informe o total manualmente, se conhecido.")
         with c3: tipo=choose("Tipo de abastecimento",SUPPLY_OPTIONS,d.get("tipo_abastecimento"),dk+"_tipo")
         with c4: dt=calendario("Atualização da ficha",d.get("data_atualizacao",""),dk+"_dt",novo=not rid,disabled=not can)
         a,b=st.columns(2)

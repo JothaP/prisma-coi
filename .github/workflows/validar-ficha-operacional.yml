@@ -4,6 +4,9 @@ on:
     paths:
       - 'ficha_operacional_core.py'
       - 'ficha_operacional_backend.py'
+      - 'ficha_operacional_economias.py'
+      - 'dados/matriculas.xlsx'
+      - 'tests/test_ficha_operacional_economias.py'
       - 'pages/4_5_Ficha_Operacional.py'
       - 'tests/test_ficha_operacional_independente.py'
       - 'tests/test_ficha_operacional_interface.py'
@@ -17,6 +20,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install reportlab pymupdf pytest 'streamlit==1.66.1' 'pandas>=2.2,<3'
-      - run: python -m py_compile ficha_operacional_core.py ficha_operacional_backend.py ficha_operacional_bairros.py pages/4_5_Ficha_Operacional.py
-      - run: python -m pytest -q tests/test_ficha_operacional_independente.py tests/test_ficha_operacional_interface.py
+      - run: pip install reportlab pymupdf pytest openpyxl 'streamlit==1.66.1' 'pandas>=2.2,<3'
+      - run: python -m py_compile ficha_operacional_core.py ficha_operacional_backend.py ficha_operacional_bairros.py ficha_operacional_economias.py pages/4_5_Ficha_Operacional.py
+      - run: python -m pytest -q tests/test_ficha_operacional_independente.py tests/test_ficha_operacional_interface.py tests/test_ficha_operacional_economias.py

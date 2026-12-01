@@ -20,6 +20,9 @@ def instalar(monkeypatch, projeto):
     auth.exigir_acao=lambda *args:None; auth.pode_executar_acao=lambda *args:True
     cat=types.ModuleType("ficha_operacional_bairros")
     cat.listar_bairros_teresina=lambda:["A","B","C"]
+    eco=types.ModuleType("ficha_operacional_economias")
+    eco.normalizar_bairro=lambda v:v.strip().casefold()
+    eco.estimar_economias=lambda bairros:(None,tuple(bairros)) if "C" in bairros else (sum({"A":100,"B":200}[b] for b in set(bairros)),())
     be=types.ModuleType("ficha_operacional_backend")
     be.listar_projetos=lambda:[{"id":memoria["id"],"revisao":memoria["revisao"],"data_relatorio":memoria["dados"]["data_relatorio"]}]
     be.abrir_projeto=lambda pid:copy.deepcopy(memoria)
@@ -35,7 +38,7 @@ def instalar(monkeypatch, projeto):
             snapshots.append({"revisao":memoria["revisao"],"dados":copy.deepcopy(novo),"registrado_em":memoria["atualizado_em"],"acao":acao})
         return copy.deepcopy(memoria),""
     be.gravar_projeto=gravar
-    for x in [mod,auth,cat,be]: monkeypatch.setitem(sys.modules,x.__name__,x)
+    for x in [mod,auth,cat,eco,be]: monkeypatch.setitem(sys.modules,x.__name__,x)
     at=AppTest.from_file(str(ROOT/"pages/4_5_Ficha_Operacional.py"),default_timeout=20)
     at.session_state["prisma_usuario_id"]="ator-teste"
     return at,memoria
@@ -94,3 +97,30 @@ def test_criar_com_datas_e_foco(monkeypatch):
     rodar(at)
     assert len(mem["dados"]["fichas"])==1
     assert widget(at.selectbox,"Editar ficha detalhada").value==mem["dados"]["fichas"][0]["id"]
+
+def test_economias_automaticas_e_edicao(monkeypatch):
+    p,did=upsert_record(new_project(),{"bairros":["A"],"detalhes":{"economias_ativas":99}})
+    at,mem=instalar(monkeypatch,p)
+    rodar(at)
+    campo="Economias Ativas (aproximado)"
+    assert widget(at.number_input,campo).value==99
+    widget(at.button,"Usar valor da base").click()
+    rodar(at)
+    assert widget(at.number_input,campo).value==100
+    selectors=[x for x in at.multiselect if x.label=="Bairros (Obrigatório)"]
+    selectors[1].set_value(["A","B"])
+    rodar(at)
+    assert widget(at.number_input,campo).value==300
+    widget(at.number_input,campo).set_value(310)
+    rodar(at)
+    widget(at.text_area,"Observações operacionais").set_value("teste")
+    rodar(at)
+    assert widget(at.number_input,campo).value==310
+    widget(at.button,"Salvar alterações da ficha").click()
+    rodar(at)
+    assert mem["dados"]["fichas"][0]["id"]==did
+    assert mem["dados"]["fichas"][0]["detalhes"]["economias_ativas"]==310
+    selectors=[x for x in at.multiselect if x.label=="Bairros (Obrigatório)"]
+    selectors[1].set_value(["C"])
+    rodar(at)
+    assert widget(at.number_input,campo).value is None
