@@ -15,7 +15,7 @@ from ficha_operacional_core import (
     sorted_records, generate_pdf, key as bairro_key, hoje_operacional, formatar_instante, historico_registro,
 )
 from ficha_operacional_bairros import listar_bairros_teresina
-from ficha_operacional_economias import estimar_economias, normalizar_bairro
+from ficha_operacional_economias import consultar_economias, normalizar_bairro
 from ficha_operacional_backend import (
     listar_projetos, abrir_projeto, listar_historico, abrir_revisao, gravar_projeto, listar_snapshots,
 )
@@ -405,11 +405,34 @@ with tab_detail:
             estimativa=None
             ausentes=()
             erro_base=False
+            resultado=None
+            mapa={}
+            mapa_assinatura=()
             if selecionados and can:
-                try: estimativa,ausentes=estimar_economias(selecionados)
+                try:
+                    resultado=consultar_economias(selecionados)
+                    if resultado["ausentes"]:
+                        # As associações são escolhas explícitas, nunca aproximações automáticas.
+                        with st.expander("Relacionar bairros com nomes diferentes na base"):
+                            st.caption("Selecione os nomes cadastrais equivalentes. Não use o total de um bairro inteiro para uma subdivisão.")
+                            for nome in resultado["ausentes"]:
+                                chave=normalizar_bairro(nome)
+                                opcoes=resultado["opcoes"]
+                                chave_widget=dk+"_alias_"+hashlib.sha256(chave.encode()).hexdigest()[:16]
+                                sugestoes=resultado["sugestoes"].get(nome,[])
+                                ordenadas=sugestoes+[n for n in opcoes if n not in sugestoes]
+                                escolhidos=st.multiselect("Correspondência de "+nome,ordenadas,
+                                    key=chave_widget,format_func=str.upper,placeholder="Selecionar nome na base")
+                                if escolhidos: mapa[chave]=escolhidos
+                        if mapa:
+                            resultado=consultar_economias(selecionados,mapa)
+                    estimativa,ausentes=resultado["total"],resultado["ausentes"]
+                    mapa_assinatura=tuple(sorted((k,tuple(sorted(v))) for k,v in mapa.items()))
                 except Exception: erro_base=True
-            # Ao abrir uma ficha existente, conservar o valor salvo, inclusive correções.
-            # Ao alterar os bairros, substituir pelo total novo (ou deixar em branco).
+            map_key=dk+"_eco_map_signature"
+            mudou=mudou or mapa_assinatura!=S.get(map_key,())
+            S[map_key]=mapa_assinatura
+            # A edição de uma ficha mantém os valores já salvos, até mudar a seleção.
             if eco_key not in S or mudou:
                 if mudou or (not rid and selecionados) or d.get("economias_ativas") is None:
                     S[eco_key]=estimativa
@@ -423,10 +446,20 @@ with tab_detail:
                 st.caption("Base de matrículas: "+f"{estimativa:,}".replace(",",".")+" ligações distintas.")
                 st.button("Usar valor da base",key=dk+"_eco_recalc",disabled=not can,
                     on_click=lambda: S.__setitem__(eco_key,estimativa))
+                if resultado:
+                    equivalencias=[nome+" → "+", ".join(n.upper() for n in nomes)
+                        for nome,nomes in resultado["correspondencias"].items()
+                        if len(nomes)!=1 or normalizar_bairro(nome)!=nomes[0]]
+                    if equivalencias:
+                        with st.expander("Correspondências utilizadas"):
+                            for eq in equivalencias: st.caption(eq)
             elif erro_base:
                 st.warning("Base de matrículas indisponível. Informe o valor manualmente, se conhecido.")
             elif ausentes:
-                st.warning("Sem correspondência na base: "+", ".join(ausentes)+". Informe o total manualmente, se conhecido.")
+                st.warning("Sem correspondência: "+", ".join(ausentes)+". Relacione os nomes na base ou informe o valor manualmente.")
+                if resultado and resultado["parcial"] is not None:
+                    st.caption("Total parcial dos bairros encontrados: "+f'{resultado["parcial"]:,}'.replace(",",".")+
+                        ". Não foi usado como total completo.")
         with c3: tipo=choose("Tipo de abastecimento",SUPPLY_OPTIONS,d.get("tipo_abastecimento"),dk+"_tipo")
         with c4: dt=calendario("Atualização da ficha",d.get("data_atualizacao",""),dk+"_dt",novo=not rid,disabled=not can)
         a,b=st.columns(2)

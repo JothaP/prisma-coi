@@ -22,7 +22,19 @@ def instalar(monkeypatch, projeto):
     cat.listar_bairros_teresina=lambda:["A","B","C"]
     eco=types.ModuleType("ficha_operacional_economias")
     eco.normalizar_bairro=lambda v:v.strip().casefold()
-    eco.estimar_economias=lambda bairros:(None,tuple(bairros)) if "C" in bairros else (sum({"A":100,"B":200}[b] for b in set(bairros)),())
+    def consulta(bairros,associacoes=None):
+        associa=associacoes or {}
+        fontes=set()
+        ausentes=[]
+        correspondencias={}
+        for b in bairros:
+            found=associa.get(b.lower(),[]) if b=="C" else [b.lower()]
+            if found: fontes.update(found); correspondencias[b]=found
+            else: ausentes.append(b)
+        parcial=sum({"a":100,"b":200}[b] for b in fontes) if fontes else None
+        return {"total":None if ausentes else parcial,"parcial":parcial,"ausentes":tuple(ausentes),
+            "opcoes":["a","b"],"sugestoes":{"C":["a","b"]},"correspondencias":correspondencias}
+    eco.consultar_economias=consulta
     be=types.ModuleType("ficha_operacional_backend")
     be.listar_projetos=lambda:[{"id":memoria["id"],"revisao":memoria["revisao"],"data_relatorio":memoria["dados"]["data_relatorio"]}]
     be.abrir_projeto=lambda pid:copy.deepcopy(memoria)
@@ -124,3 +136,7 @@ def test_economias_automaticas_e_edicao(monkeypatch):
     selectors[1].set_value(["C"])
     rodar(at)
     assert widget(at.number_input,campo).value is None
+
+    widget(at.multiselect,"Correspondência de C").set_value(["a"])
+    rodar(at)
+    assert widget(at.number_input,campo).value==100
