@@ -1,5 +1,4 @@
 """PRISMA COI | Módulo 4.5 — Ficha operacional."""
-import copy
 import json
 import tempfile
 from pathlib import Path
@@ -36,8 +35,11 @@ if S.get("fo_actor") != actor:
         if k.startswith("fo_"): del S[k]
     S["fo_actor"]=actor
 
+_permissoes = {}
 def allowed(action):
-    return pode_executar_acao("4",action)
+    if action not in _permissoes:
+        _permissoes[action] = pode_executar_acao("4",action)
+    return _permissoes[action]
 
 def notice(error):
     st.error(str(error))
