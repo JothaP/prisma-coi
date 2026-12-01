@@ -15,10 +15,86 @@ from collections import defaultdict
 
 import folium
 import pydeck as pdk
+import requests
 import streamlit as st
 
 
 ESTILO_MAPA = "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json"
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def estilo_mapa_territorial():
+    """Realça limites administrativos do próprio basemap vetorial CARTO.
+
+    O estilo remoto é reutilizado e guardado em cache por 6 horas; não
+    carregamos GeoJSONs municipais pesados nem alteramos o Farol Folium.
+    Falhas de rede retornam ao basemap original, sem impedir abrir o mapa.
+    """
+    try:
+        resposta = requests.get(ESTILO_MAPA, timeout=6)
+        resposta.raise_for_status()
+        estilo = resposta.json()
+        camadas = estilo.get("layers", [])
+        if not isinstance(camadas, list):
+            return ESTILO_MAPA
+
+        estados = next(
+            (c for c in camadas if c.get("id") == "boundary_state"), None
+        )
+        condados = next(
+            (c for c in camadas if c.get("id") == "boundary_county"), None
+        )
+        if estados is None:
+            return ESTILO_MAPA
+
+        # Divisas entre estados, legíveis mesmo na visão regional.
+        estados["minzoom"] = 3
+        estados.setdefault("paint", {}).update({
+            "line-color": "#64748b",
+            "line-opacity": 0.85,
+            "line-width": {
+                "stops": [[3, 1.2], [6, 1.6], [9, 2.1], [12, 2.3]]
+            },
+        })
+        estados["paint"].pop("line-dasharray", None)
+
+        if condados is not None:
+            # No zoom intermediário, realça os limites subestaduais já
+            # disponíveis nos tiles, sem adicionar geometria em memória.
+            condados["minzoom"] = 7
+            condados.setdefault("paint", {}).update({
+                "line-color": "#8393a5",
+                "line-opacity": 0.75,
+                "line-width": {"stops": [[7, 0.7], [10, 1.1], [14, 1.4]]},
+            })
+            condados["paint"].pop("line-dasharray", None)
+
+            # Nos tiles que disponibilizam admin_level 8 (municípios no
+            # Brasil), desenha limites municipais a partir do zoom 8.
+            # A ausência dessas feições não afeta as outras camadas.
+            municipios = {
+                "id": "farol_divisas_municipais",
+                "type": "line",
+                "source": condados["source"],
+                "source-layer": condados.get("source-layer", "boundary"),
+                "minzoom": 8,
+                "maxzoom": 14,
+                "filter": [
+                    "all", ["==", "admin_level", 8], ["==", "maritime", 0]
+                ],
+                "layout": {"visibility": "visible"},
+                "paint": {
+                    "line-color": "#94a3b8",
+                    "line-opacity": 0.65,
+                    "line-width": {"stops": [[8, 0.55], [11, 0.9], [14, 1.2]]},
+                },
+            }
+            indice = camadas.index(condados)
+            camadas.insert(indice, municipios)
+
+        return estilo
+    except (requests.RequestException, ValueError, TypeError, KeyError):
+        return ESTILO_MAPA
 
 
 def _cor(valor, opacidade=200):
@@ -206,7 +282,7 @@ def converter_mapa(mapa):
     return pdk.Deck(
         layers=camadas,
         initial_view_state=_posicao(mapa, limites, ajuste),
-        map_style=ESTILO_MAPA,
+        map_style=estilo_mapa_territorial(),
         tooltip={
             "html": "<b>{titulo}</b><br/>{grupo}",
             "style": {"color": "white", "backgroundColor": "#0f172a"},
