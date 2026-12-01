@@ -1,5 +1,5 @@
 """Persistência privada da Ficha operacional. Sem estado global ou chaves próprias."""
-from auth import exigir_acao, exigir_acesso_modulo, verificar_autenticacao, registrar_atividade
+from auth import pode_executar_acao, verificar_autenticacao, registrar_atividade
 from prisma_backend import _tabela, ErroPRISMA
 from ficha_operacional_core import normalize_project, ValidationError
 import streamlit as st
@@ -8,12 +8,10 @@ PROJETOS = "prisma_ficha_operacional_projetos"
 HISTORICO = "prisma_ficha_operacional_historico"
 
 def _acesso(acao="visualizar"):
-    if not verificar_autenticacao(forcar=True):
+    if not verificar_autenticacao(forcar=(acao!="visualizar")):
         raise ErroPRISMA("Sessão expirada. Entre novamente.")
-    if acao == "visualizar":
-        exigir_acesso_modulo("4")
-    else:
-        exigir_acao("4", acao)
+    if not pode_executar_acao("4", acao):
+        raise ErroPRISMA("Operação não autorizada ou módulo em manutenção.")
     return st.session_state["prisma_usuario_id"]
 
 def _lista(tabela, params):
