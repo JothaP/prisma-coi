@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 import pandas as pd
 import pydeck as pdk
 
-from farol_pydeck_compat import ESTILO_MAPA
+from farol_pydeck_compat import estilo_mapa_territorial
 from farol_pydeck_nucleo_teste import coordenada_valida
 from farol_pydeck_estilos import icone_svg
 
@@ -334,7 +334,7 @@ class MapaDeckFarol:
                 latitude=float(self.location[0]), longitude=float(self.location[1]),
                 zoom=float(self.options.get("zoom", 12)), pitch=0,
             ),
-            map_style=ESTILO_MAPA,
+            map_style=estilo_mapa_territorial(),
             tooltip={
                 "html": "<b>{titulo}</b><br/>{grupo}<br/>{detalhe}",
                 "style": {"backgroundColor": "#0f172a", "color": "#ffffff"},
