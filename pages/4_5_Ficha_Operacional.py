@@ -118,8 +118,14 @@ def selecionar_registro(prefix,collection,registros,rotulo,novo):
         if not rid: return novo
         r=names[rid]
         return r["bairro"]+" · "+(r[section]["data_atualizacao"] or "sem data")
-    return st.selectbox(rotulo,options,key=selkey,format_func=label,
-        help="Pesquise pelo nome de qualquer bairro ou selecione a opção de novo registro.")
+    a,b=st.columns([4,1],vertical_alignment="bottom")
+    with a:
+        selected=st.selectbox(rotulo,options,key=selkey,format_func=label,
+            help="Pesquise pelo nome de qualquer bairro ou selecione a opção de novo registro.")
+    with b:
+        st.button(novo,key=selkey+"_new",disabled=not allowed("criar"),
+            on_click=lambda: S.__setitem__(selkey,""),use_container_width=True)
+    return selected
 
 HISTORY_LABELS={"status":"Status","atividades":"Atividades","data_atualizacao":"Data de atualização",
     "localidades":"Localidades","area_abrangencia":"Área de abrangência","economias_ativas":"Economias ativas",
@@ -127,6 +133,21 @@ HISTORY_LABELS={"status":"Status","atividades":"Atividades","data_atualizacao":"
     "reclamacoes_mensais":"Reclamações mensais","pressao_media":"Pressão média",
     "pressao_minima":"Menor pressão","pressao_maxima":"Maior pressão",
     "periodo_afericoes":"Período das aferições","ativos":"Ativos","observacoes":"Observações"}
+
+def apresentar_registro_historico(registro,collection):
+    section="resumo" if collection=="resumos" else "detalhes"
+    payload=registro[section]
+    campos=[]
+    for field,value in payload.items():
+        if field=="ativos": continue
+        if isinstance(value,list): value="\n".join("• "+str(x) for x in value)
+        campos.append({"Campo":HISTORY_LABELS.get(field,field),"Informação":"—" if value is None or value=="" else str(value)})
+    st.dataframe(pd.DataFrame(campos),hide_index=True,use_container_width=True)
+    if section=="detalhes":
+        st.markdown("**Ativos na região**")
+        st.dataframe(pd.DataFrame(payload["ativos"],columns=["ativo","verificado","data_verificacao"]).rename(
+            columns={"ativo":"Ativo","verificado":"Verificação","data_verificacao":"Data da verificação"}),
+            hide_index=True,use_container_width=True)
 
 def mostrar_historico_registro(row,rid,collection,k):
     if not rid: return
@@ -151,7 +172,7 @@ def mostrar_historico_registro(row,rid,collection,k):
         if record is None: st.caption("Registro removido nesta revisão.")
         else:
             st.caption(record["bairro"]+" — somente leitura")
-            st.json(record["resumo" if collection=="resumos" else "detalhes"],expanded=False)
+            apresentar_registro_historico(record,collection)
 
 
 def choose(label,options,value,key):
@@ -328,7 +349,7 @@ with tab_summary:
         status=choose("Status",STATUS_OPTIONS,sr["status"],sk+"_status")
         dt=calendario("Data de atualização do resumo",sr["data_atualizacao"],sk+"_dt",novo=not sid,disabled=not can_summary)
         acts=sr["atividades"]
-        if status=="Em andamento" or acts:
+        if status=="Em andamento" or acts or sk+"_acts" in S:
             activities=st.data_editor(pd.DataFrame({"Atividade":acts},dtype=str),
                 num_rows="dynamic",hide_index=True,use_container_width=True,key=sk+"_acts",disabled=not can_summary,
                 column_config={"Atividade":st.column_config.TextColumn("Atividade")})
@@ -355,8 +376,10 @@ with tab_summary:
 with tab_detail:
     st.subheader("Informações técnicas dos bairros")
     st.caption(f"{len(records)} ficha(s) detalhada(s) no projeto. Não é necessário cadastrar um acompanhamento para criar uma ficha.")
+    busca_ficha=st.text_input("Pesquisar fichas por bairro",key=prefix+"_detail_search")
+    fichas_visiveis=[r for r in records if not busca_ficha or bairro_key(busca_ficha) in bairro_key(r["bairro"])]
     st.dataframe(pd.DataFrame([{"Bairros":r["bairro"],"Área":r["detalhes"]["area_abrangencia"],
-        "Atualização":r["detalhes"]["data_atualizacao"]} for r in records],
+        "Atualização":r["detalhes"]["data_atualizacao"]} for r in fichas_visiveis],
         columns=["Bairros","Área","Atualização"]),hide_index=True,use_container_width=True)
     rid=selecionar_registro(prefix,"fichas",sorted(records,key=lambda r:bairro_key(r["bairro"])),"Editar ficha detalhada","➕ Nova ficha")
     r=find_record(p,rid) if rid else {"bairro":"","bairros":[],"detalhes":{}}
@@ -453,7 +476,7 @@ with tab_history:
                 st.markdown("**Fichas Detalhadas**")
                 for old in past["fichas"]:
                     with st.expander(old["bairro"]):
-                        st.json(old["detalhes"],expanded=False)
+                        apresentar_registro_historico(old,"fichas")
                 if allowed("exportar"):
                     st.download_button("Baixar JSON desta revisão",json.dumps(past,ensure_ascii=False,indent=2),
                         file_name=f"ficha_operacional_revisao_{rev}.json",mime="application/json",key=revprefix+"_hjson")
@@ -465,4 +488,6 @@ with tab_pdf:
     st.caption("A4 paisagem · Capa · Resumo Geral · Fichas detalhadas · Paginação dinâmica.")
     st.write(f"{len(resumos)} acompanhamento(s) e {len(records)} ficha(s) detalhada(s) salvos serão consolidados no PDF.")
     st.caption("O PDF utiliza somente as informações salvas. A competência da capa é a data da emissão, inclusive na reexportação histórica.")
+    if int(meta[pid]["revisao"]) != int(row["revisao"]):
+        st.warning("O projeto foi atualizado em outra sessão. Recarregue antes de emitir a versão atual.")
     pdf_area(p,revprefix+"_current")
