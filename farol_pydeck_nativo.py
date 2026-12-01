@@ -312,7 +312,13 @@ class MapaDeckFarol:
             camadas.append(pdk.Layer(
                 "IconLayer", pontos_icone, id="farol_nativo_icones",
                 get_position="[longitude, latitude]", get_icon="icone",
-                get_size=30, size_units="pixels",
+                # get_size é um multiplicador do ícone, não sua dimensão
+                # intrínseca. Usar 30 ampliava SVGs 44x54 em centenas de px.
+                # Escala explícita com limites mantém o símbolo legível ao
+                # navegar entre municípios e concentrações, sem zoom dinâmico.
+                get_size=1, size_scale=28, size_units="pixels",
+                size_min_pixels=22, size_max_pixels=30,
+                billboard=True,
                 pickable=True, auto_highlight=True,
             ))
         if self.rotulos and "Rótulos de ativos e loggers" in ativas:
@@ -338,7 +344,14 @@ class MapaDeckFarol:
 
 
 def _ajustar_vista(mapa):
-    pts = mapa.pontos
+    # Enquadramento inicial pelos atendimentos e concentrações, não pelo
+    # cadastro global de poços/loggers (que pode cobrir vários municípios).
+    # Os equipamentos permanecem no mapa, mas não afastam o zoom inicial.
+    pts = [p for p in mapa.pontos if p.get("camada") in {
+        "O.S.", "Concentrações", "Outras concentrações",
+    }]
+    if not pts:
+        pts = mapa.pontos
     if len(pts) == 1:
         mapa.location = [pts[0]["latitude"], pts[0]["longitude"]]
         mapa.options["zoom"] = 15
