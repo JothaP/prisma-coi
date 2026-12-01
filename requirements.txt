@@ -37,3 +37,4 @@ plotly
 matplotlib
 Pillow>=10.0
 playwright
+PyMuPDF==1.26.7
