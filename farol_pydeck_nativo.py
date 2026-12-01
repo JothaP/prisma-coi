@@ -312,10 +312,9 @@ class MapaDeckFarol:
             camadas.append(pdk.Layer(
                 "IconLayer", pontos_icone, id="farol_nativo_icones",
                 get_position="[longitude, latitude]", get_icon="icone",
-                # get_size é um multiplicador do ícone, não sua dimensão
-                # intrínseca. Usar 30 ampliava SVGs 44x54 em centenas de px.
-                # Escala explícita com limites mantém o símbolo legível ao
-                # navegar entre municípios e concentrações, sem zoom dinâmico.
+                # Altura visual fixa em pixels: não usar raios geográficos
+                # nem escala dependente do zoom para os símbolos SVG.
+                # Limites explícitos protegem contra tamanhos inesperados.
                 get_size=1, size_scale=28, size_units="pixels",
                 size_min_pixels=22, size_max_pixels=30,
                 billboard=True,
