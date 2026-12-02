@@ -1,0 +1,22 @@
+name: Testar CIO experimental
+on:
+  push:
+    branches: [experimento/cio-v0.1]
+    paths:
+      - cio_core.py
+      - pages/Central_Inteligencia_Operacional.py
+      - tests/test_cio_core.py
+      - .github/workflows/testar-cio-experimental.yml
+permissions:
+  contents: read
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'pandas>=2.2,<3'
+      - run: python -m py_compile cio_core.py pages/Central_Inteligencia_Operacional.py
+      - run: python -m unittest discover -s tests -p test_cio_core.py -v
