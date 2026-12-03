@@ -111,6 +111,7 @@ class TesteResponsavelAtualizacoes(unittest.TestCase):
             "html_escape": html_escape,
             "gspread": SimpleNamespace(WorksheetNotFound=AbaNaoEncontrada),
             "obter_planilha": lambda _id: self.planilha,
+            "obter_planilha_para_escrita": lambda _id: self.planilha,
             "exigir_edicao_farol": lambda: None,
             "verificar_autenticacao": lambda: self.autenticado,
             "st": SimpleNamespace(
