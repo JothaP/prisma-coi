@@ -787,7 +787,8 @@ def exibir_atualizacoes_abaixo_mapa():
 
 
 def limpar_dados_operacionais_admin():
-    """Limpa PONTOS, EVENTOS e correções manuais de áreas, preservando cabeçalhos."""
+    """Proteção adicional: limpeza nunca permitida no Ambiente de Teste."""
+    exigir_edicao_farol()
     if not verificar_autenticacao() or str(st.session_state.get("perfil", "")).strip().lower() != "admin" or not pode_executar_acao("3", "excluir"):
         raise PermissionError("Somente administradores podem limpar os dados operacionais.")
     planilha = obter_planilha(SPREADSHEET_ID)
@@ -817,6 +818,9 @@ def limpar_dados_operacionais_admin():
 
 @st.dialog("🗑️ Limpar dados operacionais")
 def modal_limpar_dados_operacionais():
+    if not PODE_EDITAR_FAROL:
+        st.error("A limpeza de dados da produção não está disponível no Ambiente de Teste.")
+        return
     if str(st.session_state.get("perfil", "")).strip().lower() != "admin" or not verificar_autenticacao():
         st.error("Operação exclusiva do administrador.")
         st.stop()
@@ -5467,6 +5471,15 @@ with st.spinner("Carregando dados operacionais..."):
     df_eventos = carregar_aba(NOME_ABA_EVENTOS, CABECALHO_EVENTOS)
 _tempo_planilhas = tempo_execucao.perf_counter() - _inicio_planilhas
 
+# A simulação usa uma base em memória e NÃO altera a aba PONTOS.
+base_simulada = st.session_state.get("farol_pydeck_lab_pontos_simulados")
+if isinstance(base_simulada, pd.DataFrame):
+    df_pontos = base_simulada.copy()
+    st.info(
+        f"🧪 Simulação ativa: {len(df_pontos):,} O.S. da base local. "
+        "Nenhum registro foi incluído ou apagado na planilha de produção."
+    )
+
 # Normaliza tipos para análise.
 if not df_pontos.empty:
     df_pontos = df_pontos.copy()
@@ -5517,6 +5530,39 @@ with st.sidebar:
     if st.button("🗺️ Mapa operacional", width="stretch", type="primary" if st.session_state["farol_pydeck_lab_tela"] == "mapa" else "secondary"):
         st.session_state["farol_pydeck_lab_tela"] = "mapa"
         st.rerun()
+    with st.expander("📥 Simular importação de O.S.", expanded=False):
+        st.caption(
+            "Carrega bases XLSX, XLS ou CSV somente nesta sessão. "
+            "Não grava, não substitui e não limpa a planilha PONTOS de produção. "
+            "As O.S. exibidas seguem o filtro de data do Farol."
+        )
+        arquivos_simulacao = st.file_uploader(
+            "Bases de O.S. para teste",
+            type=["xlsx", "xls", "csv"],
+            accept_multiple_files=True,
+            key="farol_pydeck_lab_upload_pontos",
+        )
+        if arquivos_simulacao and st.button(
+            "Usar pontos na simulação", key="farol_pydeck_lab_aplicar_pontos"
+        ):
+            try:
+                pontos_teste, detalhes_teste, linhas_teste, duplicados_teste = (
+                    consolidar_arquivos_importacao(arquivos_simulacao, "PONTOS")
+                )
+                if pontos_teste.empty:
+                    raise ValueError("Nenhuma O.S. válida encontrada.")
+            except Exception as erro_importacao:
+                st.error(f"Não foi possível preparar a base local: {erro_importacao}")
+            else:
+                st.session_state["farol_pydeck_lab_pontos_simulados"] = pontos_teste
+                st.session_state["farol_pydeck_lab_tela"] = "mapa"
+                st.rerun()
+        base_local_ativa = st.session_state.get("farol_pydeck_lab_pontos_simulados")
+        if isinstance(base_local_ativa, pd.DataFrame):
+            st.caption(f"Base local ativa: {len(base_local_ativa):,} O.S. únicas.")
+            if st.button("Voltar aos dados originais do M3", key="farol_pydeck_lab_restaurar_pontos"):
+                st.session_state.pop("farol_pydeck_lab_pontos_simulados", None)
+                st.rerun()
     if PODE_EDITAR_FAROL:
         if st.button("📥 Importação", width="stretch"):
             modal_importacao()
@@ -5595,7 +5641,7 @@ with st.sidebar:
     if mensagem_limpeza:
         st.success(mensagem_limpeza)
     espaco_relatorio_operacional = st.empty()
-    if PERFIL_FAROL == "admin":
+    if PERFIL_FAROL == "admin" and PODE_EDITAR_FAROL:
         if st.button("🗑️ Limpar dados (opção de incluir fichas)",
                      width="stretch", key="abrir_limpeza_farol"):
             modal_limpar_dados_operacionais()
