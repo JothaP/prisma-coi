@@ -21,6 +21,13 @@ from farol_pydeck_estilos import CORES, icone_svg
 
 RAIO_PADRAO = 750
 
+# Identidade visual dos círculos: concentração roxa; O.S. individual ciano.
+COR_RAIO_CONCENTRACAO = [124, 58, 237, 215]
+FUNDO_RAIO_CONCENTRACAO = [124, 58, 237, 18]
+COR_RAIO_OS = [14, 165, 233, 245]  # #0EA5E9
+FUNDO_RAIO_OS = [14, 165, 233, 30]
+
+
 
 def _coord(row, campo_lat="Latitude", campo_lon="Longitude"):
     lat = coordenada_valida(row.get(campo_lat, ""), latitude=True)
@@ -194,7 +201,9 @@ def _lista_concentracoes(df, raio, *, principal=True):
         if principal:
             circulos.append({
                 "latitude": lat, "longitude": lon, "radius": float(raio),
-                "cor": [124, 58, 237, 215], "grupo": "Concentrações",
+                "cor": COR_RAIO_CONCENTRACAO,
+                "preenchimento": FUNDO_RAIO_CONCENTRACAO,
+                "grupo": "Concentrações",
                 "titulo": titulo,
             })
         pontos.append({
@@ -414,7 +423,9 @@ class MapaDeckFarol:
             camadas.append(pdk.Layer(
                 "ScatterplotLayer", raios, id="farol_nativo_raios",
                 get_position="[longitude, latitude]", get_radius="radius",
-                get_fill_color=[127, 54, 194, 17], get_line_color="cor",
+                # Antes todos os raios recebiam preenchimento roxo fixo.
+                # Respeitar o preenchimento por tipo para distinguir O.S.
+                get_fill_color="preenchimento", get_line_color="cor",
                 stroked=True, filled=True, line_width_min_pixels=2,
                 pickable=False,
             ))
@@ -561,7 +572,8 @@ def criar_mapa(bairros, df_pontos, df_pocos, df_loggers,
             raio = float(raio_foco_operacional or RAIO_PADRAO)
             m.raios.append({
                 "latitude": p[0], "longitude": p[1], "radius": raio,
-                "cor": [20, 184, 166, 235], "titulo": "Raio operacional",
+                "cor": COR_RAIO_OS, "preenchimento": FUNDO_RAIO_OS,
+                "titulo": "Raio operacional",
                 "grupo": "Raio da O.S.",
             })
             m.pontos.append({
@@ -570,7 +582,7 @@ def criar_mapa(bairros, df_pontos, df_pocos, df_loggers,
                 "grupo": "Ponto em análise",
                 "detalhe": f"Raio: {raio:.0f} m", "camada": "O.S. em análise",
                 "icone": icone_svg("os_em_analise"),
-                "cor": [20, 184, 166, 235],
+                "cor": COR_RAIO_OS,
             })
             m.location = [p[0], p[1]]
             m.options["zoom"] = 15
