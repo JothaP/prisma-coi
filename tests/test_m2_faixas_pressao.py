@@ -106,7 +106,10 @@ class TesteFaixasMCA(unittest.TestCase):
         self.assertIn('style="color:{COR_NORMAL}"', codigo)
         self.assertNotIn("Normais (> 5 MCA)", codigo)
         self.assertNotIn("Em Atenção (&gt; 5 a 15)", codigo)
-        self.assertEqual(codigo.count("st.columns(3)"), 2 if False else codigo.count("st.columns(3)"))
+        self.assertIn("k1, k2, k3 = st.columns(3)", codigo)
+        self.assertIn("k4, k5, k6 = st.columns(3)", codigo)
+        self.assertIn("FAIXAS_MCA[3]", codigo)
+        self.assertIn("FAIXAS_MCA[4]", codigo)
         self.assertLess(
             codigo.index('if ponto_sel != "Todos":', codigo.index("# ÁREA PRINCIPAL")),
             codigo.index("df_filtrado = mp_filtrar_faixa(df_filtrado, faixa_sel)"),
