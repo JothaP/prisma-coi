@@ -88,7 +88,7 @@ from mp_faixas_mca import (
     COR_SEM_PRESSAO, COR_BAIXA_PRESSAO, COR_EM_ATENCAO,
     COR_NORMAL, COR_ALTA_PRESSAO, FAIXAS_MCA,
     mp_classificar_pressao, mp_prioridade_pressao,
-    mp_filtrar_faixa, mp_contar_faixas,
+    mp_filtrar_faixa, mp_filtrar_selecao, mp_contar_faixas,
 )
 
 
@@ -1354,6 +1354,12 @@ with st.sidebar:
         key="filtro_mca"
     )
 
+    # Fonte única: os downloads e o mapa sempre consomem exatamente
+    # a seleção atual de período, município, ponto e faixa de MCA.
+    df_filtrado = mp_filtrar_selecao(
+        df_data, municipio_sel, ponto_sel, faixa_sel,
+    )
+
     st.divider()
 
     st.markdown("#### ➕ Ações e Dados")
@@ -1448,9 +1454,9 @@ with st.sidebar:
         engine="openpyxl"
     ) as writer:
 
-        if not df_all.empty:
+        if not df_filtrado.empty:
 
-            df_all[
+            df_filtrado[
                 COLUNAS_PADRAO
             ].to_excel(
                 writer,
@@ -1482,8 +1488,8 @@ with st.sidebar:
     )
 
     kml_string = (
-        gerar_kml(df_all)
-        if not df_all.empty
+        gerar_kml(df_filtrado)
+        if not df_filtrado.empty
         else simplekml.Kml().kml()
     )
 
@@ -1648,48 +1654,9 @@ else:
     )
 
 
-df = carregar_dados()
-
-if not df.empty and periodo_valido:
-
-    df["DataObjFiltro"] = pd.to_datetime(
-        df["Data"],
-        format="%d/%m/%Y",
-        errors="coerce"
-    )
-
-    # Correção: comparação entre Timestamp e Timestamp
-    data_inicial_dt = pd.Timestamp(data_inicial)
-    data_final_dt = pd.Timestamp(data_final)
-
-    df_filtrado = df[
-        (df["DataObjFiltro"] >= data_inicial_dt)
-        & (df["DataObjFiltro"] <= data_final_dt)
-    ].copy()
-
-else:
-
-    df_filtrado = (
-        df.iloc[0:0].copy()
-        if not df.empty
-        else df.copy()
-    )
-
-
-if municipio_sel != "Todos":
-    df_filtrado = df_filtrado[
-        df_filtrado["Município"] == municipio_sel
-    ]
-
-
-if ponto_sel != "Todos":
-    df_filtrado = df_filtrado[
-        df_filtrado["Pontos"] == ponto_sel
-    ]
-
-
-# Mesmos limites nos filtros, KPIs, cores, marcadores e legenda.
-df_filtrado = mp_filtrar_faixa(df_filtrado, faixa_sel)
+# Os indicadores e o mapa utilizam a mesma seleção já preparada na
+# sidebar para XLSX e KML; não recarregar o histórico nem refiltrar.
+# df_filtrado contém exclusivamente o período, município, ponto e faixa atuais.
 
 if not df_filtrado.empty:
 
