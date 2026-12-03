@@ -1,0 +1,35 @@
+name: Validar KPI de Pressão Média - Módulo 2
+
+on:
+  push:
+    paths:
+      - 'pages/2_Mapeamento_Pressao.py'
+      - 'mp_kpi_pressao.py'
+      - 'tests/test_m2_kpi_pressao_media.py'
+      - '.github/workflows/validar-m2-kpi-pressao.yml'
+  pull_request:
+    paths:
+      - 'pages/2_Mapeamento_Pressao.py'
+      - 'mp_kpi_pressao.py'
+      - 'tests/test_m2_kpi_pressao_media.py'
+      - '.github/workflows/validar-m2-kpi-pressao.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Instalar dependências dos indicadores
+        run: python -m pip install 'pandas>=2.2,<3'
+      - name: Verificar sintaxe
+        run: python -m py_compile pages/2_Mapeamento_Pressao.py mp_kpi_pressao.py tests/test_m2_kpi_pressao_media.py
+      - name: Verificar média e integração aos filtros existentes
+        run: python -m unittest discover -s tests -p 'test_m2_kpi_pressao_media.py' -v
