@@ -90,6 +90,7 @@ from farol_coordenadas_os import (
     registrar_correcao,
 )
 from acompanhamento_operacional_farol import popup_acompanhamento_farol
+from farol_pydeck_seletor_coordenadas import selecionar_coordenadas
 # ============================================================
 # CONFIGURAÇÃO
 # ============================================================
@@ -2367,6 +2368,8 @@ def modal_simular_correcao_coordenadas_os(ponto, ponto_original):
             f"{lon_atual:.7f}" if lon_atual is not None else ""
         )
         st.session_state.pop("farol_pydeck_lab_coord_sim_previa", None)
+        st.session_state.pop("farol_pydeck_lab_coord_sim_ultimo_clique", None)
+        st.session_state.pop("farol_pydeck_lab_coord_sim_viewport", None)
 
     st.write(f"**O.S. {numero}** · {ponto.get('Cidade', '')} · {ponto.get('Bairro', '')}")
     st.info(
@@ -2377,6 +2380,46 @@ def modal_simular_correcao_coordenadas_os(ponto, ponto_original):
         st.caption(f"Coordenadas importadas: {lat_original:.7f}, {lon_original:.7f}")
     if atual:
         st.caption("Esta O.S. já possui uma correção simulada nesta sessão.")
+
+    st.caption(
+        "🖱️ Arraste para navegar, use o zoom e clique livremente no mapa "
+        "para escolher a nova posição. A latitude e a longitude serão "
+        "preenchidas automaticamente. Os campos manuais seguem disponíveis."
+    )
+    previa_ativa = st.session_state.get("farol_pydeck_lab_coord_sim_previa")
+    local_proposto = (
+        (previa_ativa[1], previa_ativa[2])
+        if previa_ativa and previa_ativa[0] == chave
+        else ((lat_atual, lon_atual)
+              if lat_atual is not None and lon_atual is not None else None)
+    )
+    clique_deck = selecionar_coordenadas(
+        chave_os=chave,
+        latitude=lat_atual if lat_atual is not None else -5.093,
+        longitude=lon_atual if lon_atual is not None else -42.803,
+        original=((lat_original, lon_original)
+                  if lat_original is not None and lon_original is not None else None),
+        selecionada=local_proposto,
+        viewport=st.session_state.get("farol_pydeck_lab_coord_sim_viewport"),
+    )
+    if clique_deck and (
+        clique_deck["nonce"] !=
+        st.session_state.get("farol_pydeck_lab_coord_sim_ultimo_clique")
+    ):
+        # Atualizar antes da criação dos widgets é obrigatório no Streamlit.
+        # O componente expõe coordenadas reais mesmo em áreas sem marcadores.
+        st.session_state["farol_pydeck_lab_coord_sim_ultimo_clique"] = clique_deck["nonce"]
+        st.session_state["farol_pydeck_lab_coord_sim_lat"] = f"{clique_deck['lat']:.7f}"
+        st.session_state["farol_pydeck_lab_coord_sim_lon"] = f"{clique_deck['lng']:.7f}"
+        st.session_state["farol_pydeck_lab_coord_sim_previa"] = (
+            chave, clique_deck["lat"], clique_deck["lng"]
+        )
+        if clique_deck["view"] is not None:
+            st.session_state["farol_pydeck_lab_coord_sim_viewport"] = clique_deck["view"]
+        st.success(
+            f"Nova localização marcada: "
+            f"{clique_deck['lat']:.7f}, {clique_deck['lng']:.7f}"
+        )
 
     with st.form("farol_pydeck_lab_coord_sim_form"):
         c_lat, c_lon = st.columns(2)
@@ -2404,38 +2447,10 @@ def modal_simular_correcao_coordenadas_os(ponto, ponto_original):
     previa = st.session_state.get("farol_pydeck_lab_coord_sim_previa")
     if previa and previa[0] == chave:
         nova_lat, nova_lon = previa[1:]
-        import pydeck as pdk
-        marcadores = [{
-            "latitude": nova_lat, "longitude": nova_lon,
-            "cor": [234, 88, 12, 235], "nome": "Nova posição (simulação)",
-        }]
-        if lat_original is not None and lon_original is not None:
-            marcadores.append({
-                "latitude": lat_original, "longitude": lon_original,
-                "cor": [37, 99, 235, 225], "nome": "Posição importada",
-            })
-        st.pydeck_chart(
-            pdk.Deck(
-                layers=[pdk.Layer(
-                    "ScatterplotLayer", marcadores,
-                    get_position="[longitude, latitude]",
-                    get_fill_color="cor", get_radius=35,
-                    radius_min_pixels=7, radius_max_pixels=13,
-                    pickable=True,
-                )],
-                initial_view_state=pdk.ViewState(
-                    latitude=nova_lat, longitude=nova_lon, zoom=15,
-                ),
-                map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
-                tooltip={"text": "{nome}"},
-            ),
-            height=320,
-            key="farol_pydeck_lab_coord_sim_mapa_" + chave.replace(":", "_"),
-        )
         st.caption(
-            "Laranja: nova localização · Azul: posição importada. "
-            "Nesta etapa, informe as coordenadas nos campos; "
-            "o clique livre no fundo do PyDeck ainda não está habilitado."
+            f"**Posição proposta:** {nova_lat:.7f}, {nova_lon:.7f}. "
+            "Marcador laranja no mapa acima; azul indica posição importada. "
+            "O ponto só será alterado nesta sessão após sua confirmação."
         )
         distancia = (
             distancia_metros(lat_original, lon_original, nova_lat, nova_lon)
