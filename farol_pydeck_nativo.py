@@ -431,10 +431,15 @@ class MapaDeckFarol:
                 camadas.append(pdk.Layer(
                     "TextLayer", rotulos_posicionados, id="farol_nativo_rotulos",
                     get_position="[longitude, latitude]", get_text="rotulo",
-                    get_size=12, size_units="pixels",
+                    # Tamanho geográfico: os rótulos diminuem ao afastar
+                    # o zoom, evitando caixas gigantes sobre o mapa regional.
+                    # Perto do nível urbano (zoom ~15), mantêm 12 px e o
+                    # fundo na cor do marcador com letras brancas.
+                    get_size=62, size_units="meters",
+                    size_min_pixels=0, size_max_pixels=12,
                     font_weight=700, get_color=[255, 255, 255, 255],
                     background=True, get_background_color="cor_rotulo",
-                    background_padding=[5, 3],
+                    background_padding=[2, 1],
                     get_border_color=[255, 255, 255, 220],
                     get_border_width=1,
                     get_pixel_offset="offset_rotulo",
@@ -463,6 +468,24 @@ def _ajustar_vista(mapa):
     }]
     if not pts:
         pts = mapa.pontos
+
+    # Um cadastro/O.S. com coordenada plausível mas geograficamente
+    # equivocada não pode forçar o enquadramento para escala mundial.
+    # O filtro atua somente na vista inicial, sem descartar marcadores.
+    if len(pts) >= 3:
+        latitudes = sorted(float(p["latitude"]) for p in pts)
+        longitudes = sorted(float(p["longitude"]) for p in pts)
+        meio = len(pts) // 2
+        mediana_lat = latitudes[meio]
+        mediana_lon = longitudes[meio]
+        proximos = [
+            p for p in pts
+            if abs(float(p["latitude"]) - mediana_lat) <= 8
+            and abs(float(p["longitude"]) - mediana_lon) <= 8
+        ]
+        if len(proximos) >= 2 and len(proximos) >= len(pts) * 0.6:
+            pts = proximos
+
     if len(pts) == 1:
         mapa.location = [pts[0]["latitude"], pts[0]["longitude"]]
         mapa.options["zoom"] = 15
