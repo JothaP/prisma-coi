@@ -1,5 +1,6 @@
 """Testes puros dos mapas nativos WebGL do Farol no laboratório."""
 import unittest
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -98,9 +99,11 @@ class TesteFarolNativo(unittest.TestCase):
             rotulos_equipamentos=True,
         )
         js = mapa.montar(ativas=set(mapa.camadas_disponiveis())).to_json()
-        self.assertIn('"sizeUnits": "meters"', js)
-        self.assertIn('"sizeMaxPixels": 12', js)
-        self.assertIn('"getBackgroundColor": "cor_rotulo"', js)
+        # PyDeck serializa accessors como expressões @@= em JSON.
+        camada = next(x for x in json.loads(js)["layers"] if x["@@type"] == "TextLayer")
+        self.assertEqual(camada["sizeUnits"], "@@=meters")
+        self.assertEqual(camada["sizeMaxPixels"], 12)
+        self.assertEqual(camada["getBackgroundColor"], "@@=cor_rotulo")
 
     def test_coordenada_remota_nao_afasta_enquadramento(self):
         os_df, concent, pocos, loggers, bairros, eventos = dados()
