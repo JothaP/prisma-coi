@@ -2240,37 +2240,97 @@ def exibir_consulta_operacional() -> None:
         )
     rotulos = st.checkbox("Exibir rótulos fixos das matrículas pesquisadas e equipamentos", value=True,
                          key="m8_integrado_rotulos")
-    mapa = _m8_mapa_unificado(
-        validos, ativos, raio, bairros, influencias, area,
-        rede, mapa_cotas, rotulos,
-        ponto_pesquisado=pontos_pesquisados,
-        matriculas_area=pontos_area,
-        foco_equipamentos=ativos_pesquisados,
-    )
-    # Trocar a chave ao alternar rótulos força a reconstrução correta do
-    # componente Leaflet. A consulta, a área desenhada e os filtros continuam
-    # preservados em st.session_state, sem alterar a base de matrículas.
-    # A identidade do mapa inclui a versão das feições. Sem isso, o componente
-    # Leaflet pode conservar a camada anterior mesmo após uma nova leitura GPKG.
+    # A identidade do mapa acompanha novas pesquisas, alterações de bairros,
+    # nova área desenhada e rótulos, sem modificar nenhum dado cadastral.
     hash_bairros = hashlib.sha256(
         repr(assinaturas_bairros).encode("utf-8")
     ).hexdigest()[:12]
+    versao_mapa = st.session_state.get("m8_integrado_versao_mapa", 0)
     chave_mapa = (
-        f"m8_mapa_integrado_{st.session_state.get('m8_integrado_versao_mapa', 0)}"
+        f"m8_mapa_integrado_{versao_mapa}"
         f"_rotulos_{int(rotulos)}_bairros_{hash_bairros}"
     )
-    retorno = st_folium(
-        mapa, width=None, height=660, returned_objects=["all_drawings"],
-        key=chave_mapa,
-    )
-    if isinstance(retorno, dict):
-        nova_area = _m8_area_desenhada(retorno.get("all_drawings") or [])
-        if nova_area is not None:
-            novo_wkb = nova_area.wkb
-            if novo_wkb != st.session_state.get("m8_integrado_area"):
-                st.session_state["m8_integrado_area"] = novo_wkb
-                st.session_state.pop("m8_integrado_rede_id", None)
-                st.rerun()
+
+    usar_folium = motor_mapa == "Folium"
+    if not usar_folium:
+        try:
+            from m8_pydeck_mapa import (
+                PADRAO_CAMADAS, preparar_mapa as preparar_m8_pydeck,
+                selecionado_no_mapa,
+            )
+            with st.popover("☷ Camadas", help="Exibir ou ocultar camadas WebGL"):
+                st.caption("Camadas visíveis no PyDeck")
+                camadas_visiveis = []
+                for indice, categoria in enumerate(PADRAO_CAMADAS):
+                    if st.checkbox(
+                        categoria, value=True,
+                        key=f"m8_pydeck_camada_{indice}",
+                    ):
+                        camadas_visiveis.append(categoria)
+
+            deck = preparar_m8_pydeck(
+                validos, ativos, raio, bairros, influencias, area,
+                rede, mapa_cotas, rotulos,
+                ponto_pesquisado=pontos_pesquisados,
+                matriculas_area=pontos_area,
+                foco_equipamentos=ativos_pesquisados,
+                limite_equipamentos=LIMITE_EQUIPAMENTOS_MAPA,
+                camadas=camadas_visiveis,
+            )
+            estado_deck = st.pydeck_chart(
+                deck, height=660,
+                key=f"m8_pydeck_{chave_mapa}",
+                on_select="rerun", selection_mode="single-object",
+            )
+            inspecionado = selecionado_no_mapa(estado_deck)
+            if inspecionado is not None:
+                st.caption(
+                    f"🔎 **{inspecionado['titulo']}** · "
+                    f"{inspecionado['grupo']} · {inspecionado['detalhe']}"
+                )
+                atributos_selecionados = inspecionado["atributos"]
+                if atributos_selecionados and (
+                    inspecionado["grupo"] == "Rede"
+                    or "trecho_atual" in atributos_selecionados
+                ):
+                    with st.expander("Atributos do trecho selecionado", expanded=False):
+                        st.dataframe(
+                            pd.DataFrame(
+                                [{"Campo": campo, "Valor": valor}
+                                 for campo, valor in atributos_selecionados.items()]
+                            ),
+                            hide_index=True, use_container_width=True,
+                        )
+        except Exception:
+            import logging
+            logging.exception("Erro no PyDeck M8 — Folium como contingência")
+            st.warning(
+                "O mapa PyDeck não pôde ser renderizado neste carregamento. "
+                "O Folium será exibido como contingência. Consulte os logs."
+            )
+            usar_folium = True
+
+    if usar_folium:
+        # Folium original preservado integralmente para desenho e contingência.
+        mapa = _m8_mapa_unificado(
+            validos, ativos, raio, bairros, influencias, area,
+            rede, mapa_cotas, rotulos,
+            ponto_pesquisado=pontos_pesquisados,
+            matriculas_area=pontos_area,
+            foco_equipamentos=ativos_pesquisados,
+        )
+        retorno = st_folium(
+            mapa, width=None, height=660, returned_objects=["all_drawings"],
+            key=chave_mapa,
+        )
+        if isinstance(retorno, dict):
+            nova_area = _m8_area_desenhada(retorno.get("all_drawings") or [])
+            if nova_area is not None:
+                novo_wkb = nova_area.wkb
+                if novo_wkb != st.session_state.get("m8_integrado_area"):
+                    st.session_state["m8_integrado_area"] = novo_wkb
+                    st.session_state.pop("m8_integrado_rede_id", None)
+                    st.rerun()
 
     if rede and rede.get("trechos", 0):
         with st.expander("Atributos da rede dentro da área", expanded=False):
