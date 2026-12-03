@@ -51,6 +51,32 @@ class TesteEspelhoIntegralFarol(unittest.TestCase):
         self.assertIn("st.session_state[\"farol_pydeck_lab_", codigo)
         self.assertIn("SPREADSHEET_ID = str(st.secrets.get(\"farol_producao_spreadsheet_id\"", codigo)
 
+    def test_limpeza_da_producao_bloqueada_no_laboratorio(self):
+        codigo = COPIA.read_text("utf-8")
+        arvore = ast.parse(codigo)
+        funcoes = {
+            item.name: item for item in arvore.body
+            if isinstance(item, ast.FunctionDef)
+        }
+        rotina = funcoes["limpar_dados_operacionais_admin"]
+        self.assertIsInstance(rotina.body[1], ast.Expr)
+        self.assertIsInstance(rotina.body[1].value, ast.Call)
+        self.assertEqual(rotina.body[1].value.func.id, "exigir_edicao_farol")
+        self.assertIn('if PERFIL_FAROL == "admin" and PODE_EDITAR_FAROL:', codigo)
+        self.assertIn(
+            'st.error("A limpeza de dados da produção não está disponível no Ambiente de Teste.")',
+            codigo,
+        )
+
+    def test_importacao_local_para_simulacao_sem_escrita(self):
+        codigo = COPIA.read_text("utf-8")
+        self.assertIn('"📥 Simular importação de O.S."', codigo)
+        self.assertIn('consolidar_arquivos_importacao(arquivos_simulacao, "PONTOS")', codigo)
+        self.assertIn('st.session_state["farol_pydeck_lab_pontos_simulados"] = pontos_teste', codigo)
+        self.assertIn('df_pontos = base_simulada.copy()', codigo)
+        self.assertIn('st.session_state.pop("farol_pydeck_lab_pontos_simulados", None)', codigo)
+        self.assertIn('A simulação usa uma base em memória e NÃO altera a aba PONTOS', codigo)
+
     def test_conversao_todos_os_tipos_cartograficos(self):
         mapa = folium.Map(location=[-5.09, -42.80], zoom_start=12)
         grupo = folium.FeatureGroup(name="O.S. individuais")
