@@ -84,24 +84,16 @@ import sys
 if str(MP_RAIZ) not in sys.path:
     sys.path.insert(0, str(MP_RAIZ))
 from sai_pressao_importacao import converter_bruta, ler_arquivo
+from mp_faixas_mca import (
+    COR_SEM_PRESSAO, COR_BAIXA_PRESSAO, COR_EM_ATENCAO,
+    COR_NORMAL, COR_ALTA_PRESSAO, FAIXAS_MCA,
+    mp_classificar_pressao, mp_prioridade_pressao,
+    mp_filtrar_faixa, mp_contar_faixas,
+)
 
 
-# Mesma classificação e mesmas cores dos marcadores do Módulo 1.
-COR_SEM_PRESSAO = "#FF5C60"
-COR_BAIXA_PRESSAO = "#F8DC00"
-COR_EM_ATENCAO = "#FF8FE1"
-COR_ALTA_PRESSAO = "#A11FFF"
-
-
-def mp_classificar_pressao(pressao):
-    valor = float(pressao)
-    if valor == 0:
-        return "Sem Pressão", COR_SEM_PRESSAO
-    if valor <= 5:
-        return "Baixa Pressão", COR_BAIXA_PRESSAO
-    if valor <= 15:
-        return "Em Atenção", COR_EM_ATENCAO
-    return "Alta Pressão", COR_ALTA_PRESSAO
+# Faixas, classificação, prioridades e cores vêm de mp_faixas_mca,
+# alinhadas ao padrão já utilizado pelo Módulo 1.
 
 
 def mp_formatar_numero(numero, casas=2):
@@ -1352,14 +1344,13 @@ with st.sidebar:
         key="filtro_ponto"
     )
 
+    # Ao atualizar a aplicação, descarta a seleção da classificação antiga.
+    # Isso evita interpretar a antiga faixa "Normais (> 5)" como nova normal.
+    if st.session_state.get("filtro_mca", "Todas") not in FAIXAS_MCA:
+        st.session_state["filtro_mca"] = "Todas"
     faixa_sel = st.selectbox(
         "Faixa de MCA",
-        [
-            "Todas",
-            "Críticos (0 MCA)",
-            "Atenção (≤ 5 MCA)",
-            "Normais (> 5 MCA)"
-        ],
+        FAIXAS_MCA,
         key="filtro_mca"
     )
 
@@ -1697,70 +1688,23 @@ if ponto_sel != "Todos":
     ]
 
 
-if faixa_sel == "Críticos (0 MCA)":
-
-    df_filtrado = df_filtrado[
-        df_filtrado["MCA"] == 0
-    ]
-
-elif faixa_sel == "Atenção (≤ 5 MCA)":
-
-    df_filtrado = df_filtrado[
-        (df_filtrado["MCA"] > 0)
-        & (df_filtrado["MCA"] <= 5)
-    ]
-
-elif faixa_sel == "Normais (> 5 MCA)":
-
-    df_filtrado = df_filtrado[
-        df_filtrado["MCA"] > 5
-    ]
-
+# Mesmos limites nos filtros, KPIs, cores, marcadores e legenda.
+df_filtrado = mp_filtrar_faixa(df_filtrado, faixa_sel)
 
 if not df_filtrado.empty:
 
+    contagens_mca = mp_contar_faixas(df_filtrado)
     total = len(df_filtrado)
 
-    criticos = len(
-        df_filtrado[
-            df_filtrado["MCA"] == 0
-        ]
-    )
+    k1, k2, k3 = st.columns(3)
+    k1.metric("Total de Ocorrências", total)
+    k2.metric("Sem Pressão (0 MCA)", contagens_mca[FAIXAS_MCA[1]])
+    k3.metric("Baixa Pressão (> 0 a 5 MCA)", contagens_mca[FAIXAS_MCA[2]])
 
-    atencao = len(
-        df_filtrado[
-            (df_filtrado["MCA"] > 0)
-            & (df_filtrado["MCA"] <= 5)
-        ]
-    )
-
-    normais = len(
-        df_filtrado[
-            df_filtrado["MCA"] > 5
-        ]
-    )
-
-    k1, k2, k3, k4 = st.columns(4)
-
-    k1.metric(
-        "Total de Ocorrências",
-        total
-    )
-
-    k2.metric(
-        "Críticos (0 MCA)",
-        criticos
-    )
-
-    k3.metric(
-        "Em Atenção (≤ 5 MCA)",
-        atencao
-    )
-
-    k4.metric(
-        "Normais (> 5 MCA)",
-        normais
-    )
+    k4, k5, k6 = st.columns(3)
+    k4.metric("Em Atenção (> 5 e < 10 MCA)", contagens_mca[FAIXAS_MCA[3]])
+    k5.metric("Normal (10 a 15 MCA)", contagens_mca[FAIXAS_MCA[4]])
+    k6.metric("Alta Pressão (> 15 MCA)", contagens_mca[FAIXAS_MCA[5]])
 
 else:
 
@@ -2086,7 +2030,7 @@ if not df_filtrado.empty:
                     {cota_rotulo}
                 </div>
             </div>"""
-        prioridade = 4 if mca == 0 else 3 if mca <= 5 else 2 if mca <= 15 else 1
+        prioridade = mp_prioridade_pressao(mca)
         marker_html = f"""
         <div class="bp-marker-wrapper bp-individual-marker-wrapper"
              data-bp-priority="{prioridade}"
@@ -2655,8 +2599,9 @@ legenda_mp = f"""
   <div style="font-weight:800;margin-bottom:4px">Pressão medida</div>
   <div><span style="color:{COR_SEM_PRESSAO}">●</span> Sem Pressão (0 MCA)</div>
   <div><span style="color:{COR_BAIXA_PRESSAO}">●</span> Baixa Pressão (&gt; 0 a 5)</div>
-  <div><span style="color:{COR_EM_ATENCAO}">●</span> Em Atenção (&gt; 5 a 15)</div>
-  <div><span style="color:{COR_ALTA_PRESSAO}">●</span> Alta Pressão (&gt; 15)</div>
+  <div><span style="color:{COR_EM_ATENCAO}">●</span> Em Atenção (&gt; 5 e &lt; 10 MCA)</div>
+  <div><span style="color:{COR_NORMAL}">●</span> Normal (10 a 15 MCA)</div>
+  <div><span style="color:{COR_ALTA_PRESSAO}">●</span> Alta Pressão (&gt; 15 MCA)</div>
   <div style="font-size:10px;color:#64748b;margin-top:4px">
     Cota do terreno nos rótulos quando disponível</div>
 </div>
