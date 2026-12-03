@@ -77,6 +77,33 @@ class TesteEspelhoIntegralFarol(unittest.TestCase):
         self.assertIn('st.session_state.pop("farol_pydeck_lab_pontos_simulados", None)', codigo)
         self.assertIn('A simulação usa uma base em memória e NÃO altera a aba PONTOS', codigo)
 
+    def test_simulacao_de_coordenadas_em_memoria(self):
+        codigo = COPIA.read_text("utf-8")
+        arvore = ast.parse(codigo)
+        funcoes = {
+            no.name: no for no in arvore.body
+            if isinstance(no, ast.FunctionDef)
+        }
+        simulacao = funcoes["modal_simular_correcao_coordenadas_os"]
+        corpo_simulacao = ast.get_source_segment(codigo, simulacao)
+        self.assertIn('st.session_state["farol_pydeck_lab_correcoes_simuladas"]', corpo_simulacao)
+        self.assertNotIn("registrar_correcao(", corpo_simulacao)
+        self.assertNotIn("obter_planilha(", corpo_simulacao)
+        self.assertNotIn("substituir_aba(", corpo_simulacao)
+        self.assertIn("numero_coordenada(", corpo_simulacao)
+        self.assertIn("distancia > 5000", corpo_simulacao)
+        self.assertIn("Desfazer correção simulada", corpo_simulacao)
+
+    def test_simulacao_integrada_ao_mapa_sem_autorizar_edicao_m3(self):
+        codigo = COPIA.read_text("utf-8")
+        self.assertIn("PODE_EDITAR_FAROL = False", codigo)
+        self.assertIn("st.session_state.get(\"farol_pydeck_lab_correcoes_simuladas\", {})", codigo)
+        self.assertIn("df_pontos = aplicar_correcoes(", codigo)
+        self.assertIn("modal_simular_correcao_coordenadas_os(", codigo)
+        self.assertIn("🧪 Testar correção de coordenadas da O.S.", codigo)
+        self.assertIn("🧪 Simular correção desta O.S.", codigo)
+        self.assertIn("Desfazer todas as correções simuladas", codigo)
+
     def test_conversao_todos_os_tipos_cartograficos(self):
         mapa = folium.Map(location=[-5.09, -42.80], zoom_start=12)
         grupo = folium.FeatureGroup(name="O.S. individuais")
