@@ -5412,6 +5412,7 @@ def renderizar_painel_acionamentos_farol(municipios, bairros, total_os):
 from farol_pydeck_nativo import (
     criar_mapa as criar_mapa_nativo_pydeck,
     criar_mapa_panorama_v2 as criar_panorama_nativo_pydeck,
+    COR_RAIO_OS, FUNDO_RAIO_OS,
 )
 criar_mapa = criar_mapa_nativo_pydeck
 criar_mapa_panorama_v2 = criar_panorama_nativo_pydeck
@@ -5805,7 +5806,8 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                     mapa.raios.append({
                         "latitude": float(lat_foco), "longitude": float(lon_foco),
                         "radius": float(raio_operacional),
-                        "cor": [15, 118, 110, 235], "grupo": "Raio da O.S.",
+                        "cor": COR_RAIO_OS, "preenchimento": FUNDO_RAIO_OS,
+                        "grupo": "Raio da O.S.",
                         "titulo": "Raio operacional da O.S.",
                     })
                     mapa.pontos.append({
@@ -5815,7 +5817,7 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                         "detalhe": f"Raio operacional de {int(raio_operacional)} m",
                         "camada": "O.S. em análise",
                         "icone": icone_svg("os_em_analise"),
-                        "cor": [15, 118, 110, 235],
+                        "cor": COR_RAIO_OS,
                     })
 
             estado_mapa = st_folium(
