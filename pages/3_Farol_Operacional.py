@@ -6559,12 +6559,38 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                                         dict(contexto_popup, abrir_copia=True),
                                         pode_editar=PODE_EDITAR_FAROL,
                                     )
-                            if st.button("🗺️ Abrir mapa desta concentração" if not mapa_ativo else "📍 Mapa desta concentração aberto",
-                                         key=f"farol_v2_foco_{abrangencia}_{codigo}", disabled=mapa_ativo):
+                            if motor_mapa == "PyDeck":
+                                rotulo_foco = (
+                                    "📌 Selecionar concentração no mapa contínuo"
+                                    if not mapa_ativo else "📌 Reenquadrar concentração no mapa"
+                                )
+                            else:
+                                rotulo_foco = (
+                                    "🗺️ Abrir mapa desta concentração"
+                                    if not mapa_ativo else "📍 Mapa desta concentração aberto"
+                                )
+                            if st.button(
+                                rotulo_foco,
+                                key=f"farol_v2_foco_{abrangencia}_{codigo}",
+                                disabled=mapa_ativo and motor_mapa == "Folium",
+                            ):
                                 st.session_state["farol_v2_concentracao"] = codigo_texto
-                                st.session_state["farol_v2_detalhe_aberto"] = codigo_texto
                                 st.session_state["farol_concentracao_expandida"] = codigo_texto
-                                st.session_state.pop("farol_v2_os_raio_aberto", None)
+                                if motor_mapa == "PyDeck":
+                                    # Foca a concentração no mapa contínuo;
+                                    # não recalcula o mapa nem abre detalhes pesados.
+                                    st.session_state["farol_v2_detalhe_aberto"] = ""
+                                    st.session_state["farol_m3_pydeck_codigo_foco"] = codigo_texto
+                                    st.session_state["farol_m3_pydeck_versao_foco"] = (
+                                        st.session_state.get(
+                                            "farol_m3_pydeck_versao_foco", 0
+                                        ) + 1
+                                    )
+                                    st.session_state.pop("farol_m3_pydeck_ultima_selecao", None)
+                                else:
+                                    # Preserva o comportamento Folium anterior.
+                                    st.session_state["farol_v2_detalhe_aberto"] = codigo_texto
+                                    st.session_state.pop("farol_v2_os_raio_aberto", None)
                                 st.rerun()
 
                             # Evita criar vários st.dataframe e executar uma consulta aos
