@@ -946,16 +946,47 @@ def append_dataframe(nome, cabecalho, df):
 
 def substituir_aba(nome, cabecalho, df):
     exigir_edicao_farol()
-    aba = garantir_cabecalho_exato(nome, cabecalho)
+    # Nunca usar o cliente de leitura em cache para substituir PONTOS/EVENTOS.
+    # Uma credencial nova é criada com os escopos de edição requeridos.
+    planilha_escrita = obter_planilha_para_escrita(SPREADSHEET_ID)
+    aba = garantir_cabecalho_exato(
+        nome, cabecalho, planilha_escrita=planilha_escrita
+    )
     df = df.reindex(columns=cabecalho).fillna("")
-    linhas = [cabecalho] + [[limpar_valor(v) for v in row] for row in df.itertuples(index=False, name=None)]
-    aba.clear()
-    aba.resize(rows=max(1000, len(linhas) + 20), cols=max(len(cabecalho) + 5, 20))
+    linhas = [cabecalho] + [
+        [limpar_valor(v) for v in row]
+        for row in df.itertuples(index=False, name=None)
+    ]
+    # Se faltar espaço, apenas EXPANDIR antes de gravar. Não apagar ou
+    # reduzir a aba antes de provar que o token pode fazer uma atualização.
+    linhas_alvo = max(1000, len(linhas) + 20)
+    colunas_alvo = max(len(cabecalho) + 5, 20)
+    if aba.row_count < linhas_alvo or aba.col_count < colunas_alvo:
+        aba.resize(
+            rows=max(aba.row_count, linhas_alvo),
+            cols=max(aba.col_count, colunas_alvo),
+        )
     # PONTOS: RAW preserva o ponto decimal como texto literal.
-    # USER_ENTERED interpreta o ponto como separador de milhar em planilhas pt-BR,
-    # convertendo -5.038017 em -5.038.017 e invalidando a coordenada.
+    # USER_ENTERED interpreta o ponto como separador de milhar em pt-BR.
     modo_escrita = "RAW" if nome == NOME_ABA_PONTOS else "USER_ENTERED"
     aba.update("A1", linhas, value_input_option=modo_escrita)
+
+    # Somente DEPOIS de atualizar os registros, remover o conteúdo antigo
+    # fora do novo retângulo. Erros de OAuth durante o update não deixam
+    # a planilha vazia, como ocorria quando aba.clear() vinha primeiro.
+    from gspread.utils import rowcol_to_a1
+    intervalos_excedentes = []
+    if len(linhas) < aba.row_count:
+        intervalos_excedentes.append(
+            f"A{len(linhas) + 1}:{rowcol_to_a1(aba.row_count, aba.col_count)}"
+        )
+    if len(cabecalho) < aba.col_count:
+        intervalos_excedentes.append(
+            f"{rowcol_to_a1(1, len(cabecalho) + 1)}:"
+            f"{rowcol_to_a1(len(linhas), aba.col_count)}"
+        )
+    if intervalos_excedentes:
+        aba.batch_clear(intervalos_excedentes)
     invalidar_cache()
 
 
