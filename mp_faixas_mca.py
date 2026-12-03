@@ -61,6 +61,7 @@ def mp_prioridade_pressao(pressao):
 def mp_mascaras_pressao(valores):
     """Máscaras mutuamente exclusivas com os mesmos limites dos marcadores."""
     serie = pd.to_numeric(valores, errors="coerce")
+    serie = serie.where(serie.map(math.isfinite))
     return {
         FAIXAS_MCA[1]: serie.eq(0),
         FAIXAS_MCA[2]: serie.gt(0) & serie.le(5),
