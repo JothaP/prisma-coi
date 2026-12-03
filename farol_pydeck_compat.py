@@ -234,10 +234,20 @@ def _objetos(selecao):
     return state.get("objects", {}) if isinstance(state, dict) else getattr(state, "objects", {})
 
 
-def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, **kwargs):
-    """Renderiza o laboratório PyDeck com camadas em controle retrátil sobre o mapa."""
+def st_folium(mapa, *, height=650, width=None, returned_objects=None,
+              key=None, versao_foco=None, **kwargs):
+    """Renderiza PyDeck; foco explícito troca só a instância cartográfica.
+
+    A versão do foco altera a chave do widget st.pydeck_chart, forçando
+    remount com a vista inicial desejada. O controle de camadas permanece
+    com a chave estável original, preservando filtros do operador.
+    """
     del width, kwargs
     chave_mapa = str(key or "farol_pdeck_default")
+    chave_chart = (
+        chave_mapa if versao_foco is None
+        else f"{chave_mapa}_foco_{int(versao_foco)}"
+    )
     if getattr(mapa, "_farol_pydeck_nativo", False):
         opcoes = mapa.camadas_disponiveis()
         chave_camadas = chave_mapa + "_camadas"
@@ -333,7 +343,7 @@ def st_folium(mapa, *, height=650, width=None, returned_objects=None, key=None, 
                 st.session_state[chave_camadas] = ativas
             grafico = mapa.montar(ativas=ativas)
             stado = st.pydeck_chart(
-                grafico, height=height, key=chave_mapa,
+                grafico, height=height, key=chave_chart,
                 on_select="rerun", selection_mode="single-object",
             )
     else:
