@@ -495,6 +495,33 @@ class MapaDeckFarol:
         )
 
 
+
+def focar_concentracao(mapa, concentracoes, codigo, *, zoom=15):
+    """Prepara vista centrada no código selecionado, sem mudar os dados do mapa.
+
+    A aplicação apenas configura a vista inicial. O componente Streamlit
+    receberá uma nova chave somente no clique do ícone da concentração,
+    para aplicar essa vista sem interferir no zoom de outros reruns.
+    """
+    if not codigo or concentracoes is None or concentracoes.empty:
+        return False
+    if not {"ID_CONCENTRACAO", "LATITUDE", "LONGITUDE"}.issubset(concentracoes.columns):
+        return False
+    registro = concentracoes.loc[
+        concentracoes["ID_CONCENTRACAO"].astype(str) == str(codigo)
+    ]
+    if registro.empty:
+        return False
+    ponto = _coord(
+        registro.iloc[0].to_dict(), campo_lat="LATITUDE", campo_lon="LONGITUDE"
+    )
+    if ponto is None:
+        return False
+    mapa.location = [ponto[0], ponto[1]]
+    mapa.options["zoom"] = float(zoom)
+    return True
+
+
 def _ajustar_vista(mapa):
     # Enquadramento inicial pelos atendimentos e concentrações, não pelo
     # cadastro global de poços/loggers (que pode cobrir vários municípios).
