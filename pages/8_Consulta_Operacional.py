@@ -1655,6 +1655,20 @@ def exibir_consulta_operacional() -> None:
         "Pesquisa por matrícula, planta de ativo ou logger • "
         "Rede de água e matrículas no polígono • Somente leitura"
     )
+    # Migração cartográfica controlada: PyDeck é o padrão desde a
+    # primeira abertura. Folium continua disponível para o desenho
+    # de polígonos e como contingência sem perda dos dados em sessão.
+    if st.session_state.get("m8_motor_mapa", "PyDeck") not in ("PyDeck", "Folium"):
+        st.session_state["m8_motor_mapa"] = "PyDeck"
+    motor_mapa = st.radio(
+        "Motor cartográfico",
+        ("PyDeck", "Folium"),
+        horizontal=True, key="m8_motor_mapa",
+        help=(
+            "PyDeck é o mapa principal. Utilize Folium para desenhar "
+            "polígonos e retângulos ou retornar ao visual anterior."
+        ),
+    )
     base_matriculas_disponivel = (
         _arquivo_matriculas() is not None or _arquivo_sqlite_publicado() is not None
     )
@@ -2150,8 +2164,18 @@ def exibir_consulta_operacional() -> None:
 
     col_mapa, col_rede, col_limpar = st.columns([3.5, 1.4, 1.2], vertical_alignment="bottom")
     with col_mapa:
-        st.subheader("🗺️ Mapa integrado")
-        st.caption("Use as ferramentas de polígono ou retângulo no canto superior esquerdo do mapa. A listagem será atualizada ao terminar o desenho.")
+        st.subheader("🗺️ Mapa integrado — " + motor_mapa)
+        if motor_mapa == "Folium":
+            st.caption(
+                "Use as ferramentas de polígono ou retângulo no canto superior "
+                "esquerdo. A listagem será atualizada ao concluir o desenho."
+            )
+        else:
+            st.caption(
+                "PyDeck: visualização WebGL de matrículas, ativos, loggers, "
+                "bairros e rede. Para desenhar uma nova área, use o Folium; "
+                "o desenho e as consultas permanecem ao retornar ao PyDeck."
+            )
     with col_rede:
         rede_ativa = bool(area_id and st.session_state.get("m8_integrado_rede_id") == area_id)
         rotulo_botao = "Ocultar rede" if rede_ativa else "Exibir rede da área"
@@ -2199,6 +2223,20 @@ def exibir_consulta_operacional() -> None:
             f"Matrículas no mapa: {len(pontos_area):,} ponto(s), "
             "em camada agrupada. Aproxime e passe o mouse para ver a matrícula."
             .replace(",", ".")
+        )
+    if motor_mapa == "PyDeck":
+        st.button(
+            "✏️ Desenhar polígono / retângulo (Folium)",
+            key="m8_pydeck_abrir_desenho",
+            on_click=lambda: st.session_state.update({"m8_motor_mapa": "Folium"}),
+            help="Abre o mapa original com as ferramentas de desenho; sua pesquisa é preservada.",
+        )
+    else:
+        st.button(
+            "↩️ Voltar ao mapa PyDeck",
+            key="m8_pydeck_retornar",
+            on_click=lambda: st.session_state.update({"m8_motor_mapa": "PyDeck"}),
+            help="Mantém o polígono selecionado, as matrículas e o recorte da rede.",
         )
     rotulos = st.checkbox("Exibir rótulos fixos das matrículas pesquisadas e equipamentos", value=True,
                          key="m8_integrado_rotulos")
