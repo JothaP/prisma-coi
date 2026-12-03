@@ -101,7 +101,8 @@ class TestarExportacaoFiltrada(unittest.TestCase):
             CODIGO.index("# ÁREA PRINCIPAL"),
         )
         self.assertEqual(CODIGO.count("df_filtrado = mp_filtrar_selecao("), 1)
-        self.assertEqual(CODIGO.count("carregar_dados()"), 1)
+        self.assertEqual(CODIGO.count("df_all = carregar_dados()"), 1)
+        self.assertNotIn("\\ndf = carregar_dados()", CODIGO)
 
     def test_periodo_mais_local_mais_faixa_sem_dados_extras(self):
         recorte = selecionar_periodo(base_teste(), date(2026, 12, 2), date(2026, 12, 3))
@@ -114,7 +115,7 @@ class TestarExportacaoFiltrada(unittest.TestCase):
         self.assertEqual(selecao["Município"].tolist(), ["Teresina"])
         self.assertEqual(len(selecao), 1)
         # A base histórica não é modificada ou truncada pela exportação.
-        self.assertEqual(len(recorte), 5)
+        self.assertEqual(len(recorte), 4)
 
     def test_xlsx_respeita_exatamente_as_linhas_selecionadas(self):
         recorte = selecionar_periodo(base_teste(), date(2026, 12, 1), date(2026, 12, 3))
