@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class TesteMapaUnificado(unittest.TestCase):
-    def test_um_so_mapa_sem_zoom_automatico_para_concentracao(self):
+    def test_um_so_mapa_com_foco_ao_clicar_icone_concentracao(self):
         fonte = (ROOT / "laboratorio/farol_pydeck_m3_completo.py").read_text("utf-8")
         inicio = fonte.index('        col_mapa_farol, col_acionamentos_farol = st.columns(')
         fim = fonte.index('        _inicio_painel_acionamentos = tempo_execucao.perf_counter()', inicio)
@@ -35,6 +35,15 @@ class TesteMapaUnificado(unittest.TestCase):
         self.assertIn("selecionada = str(st.session_state.get(", bloco)
         self.assertIn('st.session_state["farol_pydeck_lab_v2_os_raio_aberto"] = chave_nova', bloco)
         self.assertIn('st.session_state["farol_pydeck_lab_mapa_unificado_ativar_raio_os"] = True', bloco)
+        self.assertIn("versao_foco=st.session_state.get(", bloco)
+        self.assertIn('"farol_pydeck_lab_foco_icone_versao"', bloco)
+        self.assertIn("if focar_concentracao(mapa, concentracoes, codigo, zoom=15):", bloco)
+        self.assertIn('"farol_pydeck_lab_foco_icone_concentracao"', bloco)
+        self.assertIn('st.session_state.pop(\n                                "farol_pydeck_lab_ultima_selecao_mapa", None', bloco)
+        self.assertIn("st.rerun()", bloco)
+        # O botão das fichas não solicita a câmera: só o ícone o faz.
+        detalhe = fonte[fonte.index('"📌 Selecionar concentração no mapa contínuo"'):]
+        self.assertNotIn('"farol_pydeck_lab_foco_icone_versao"', detalhe)
         ast.parse(fonte)
 
     def test_dados_do_modulo_3_continuam_independentes(self):
@@ -115,6 +124,14 @@ class TesteMapaUnificado(unittest.TestCase):
         self.assertIn("TextLayer", js)
         self.assertIn("THE C001", js)
         self.assertIn("TST-1", js)
+
+    def test_reinicializa_so_grafico_e_preserva_estado_das_camadas(self):
+        s = (ROOT / "farol_pydeck_compat.py").read_text("utf-8")
+        self.assertIn("versao_foco=None", s)
+        self.assertIn('chave_mapa}_foco_{int(versao_foco)', s)
+        self.assertIn("key=chave_chart,", s)
+        self.assertIn('chave_camadas = chave_mapa + "_camadas"', s)
+        self.assertIn("chave_widget = f\"{chave_mapa}_camada_", s)
 
     def test_zoom_do_navegador_nao_atualiza_viewport_no_backend(self):
         s = (ROOT / "farol_pydeck_compat.py").read_text("utf-8")
