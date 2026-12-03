@@ -91,6 +91,36 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertIn("LOGGER-1", js)
         self.assertIn("Raio operacional", js)
 
+    def test_rotulos_reduzem_tamanho_em_zoom_distante(self):
+        os_df, concent, pocos, loggers, bairros, eventos = dados()
+        mapa = criar_mapa(
+            bairros, os_df, pocos, loggers, concent, pd.DataFrame(),
+            rotulos_equipamentos=True,
+        )
+        js = mapa.montar(ativas=set(mapa.camadas_disponiveis())).to_json()
+        self.assertIn('"sizeUnits": "meters"', js)
+        self.assertIn('"sizeMaxPixels": 12', js)
+        self.assertIn('"getBackgroundColor": "cor_rotulo"', js)
+
+    def test_coordenada_remota_nao_afasta_enquadramento(self):
+        os_df, concent, pocos, loggers, bairros, eventos = dados()
+        os_df.loc[2] = {
+            "Nº da O.S": "COORD-INCORRETA", "Matrícula": "789",
+            "Cidade": "Teresina", "Bairro": "Centro",
+            "Latitude": 40.0, "Longitude": -73.0,
+            "Status OS": "Aberta", "Serviço Executado": "Falta de água",
+        }
+        mapa = criar_mapa(
+            bairros, os_df, pocos, loggers, concent, pd.DataFrame(),
+            rotulos_equipamentos=True,
+        )
+        self.assertAlmostEqual(mapa.location[0], -5.09, delta=.05)
+        self.assertAlmostEqual(mapa.location[1], -42.80, delta=.05)
+        self.assertGreater(mapa.options["zoom"], 10)
+        self.assertTrue(any(
+            p.get("latitude") == 40.0 for p in mapa.pontos
+        ), "O filtro do enquadramento não deve apagar a O.S. do mapa")
+
     def test_controle_de_camadas_nativo(self):
         os_df, concent, pocos, loggers, bairros, eventos = dados()
         mapa = criar_mapa(
