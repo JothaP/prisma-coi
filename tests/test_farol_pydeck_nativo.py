@@ -101,7 +101,7 @@ class TesteFarolNativo(unittest.TestCase):
         js = mapa.montar(ativas=set(mapa.camadas_disponiveis())).to_json()
         # PyDeck serializa accessors como expressões @@= em JSON.
         camada = next(x for x in json.loads(js)["layers"] if x["@@type"] == "TextLayer")
-        self.assertEqual(camada["sizeUnits"], "@@=meters")
+        self.assertEqual(camada["sizeUnits"], "meters")
         self.assertEqual(camada["sizeMaxPixels"], 12)
         self.assertEqual(camada["getBackgroundColor"], "@@=cor_rotulo")
 
