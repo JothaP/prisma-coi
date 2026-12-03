@@ -5665,27 +5665,53 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
         ativos_loggers = ativos_loggers_cidade
         col_mapa_vazio, col_acionamentos_vazio = st.columns([4.15, 1.65], gap="small")
         with col_mapa_vazio:
-            mapa = criar_mapa(
-                bairros, df_pontos, ativos_pocos, ativos_loggers,
-                pd.DataFrame(), pd.DataFrame(), mostrar_bairros=bool(bairros),
-                eventos_mapeados=eventos_mapeados,
-            )
-            if st.session_state.get("farol_foco_concentracao"):
-                lat_foco, lon_foco = st.session_state["farol_foco_concentracao"]
-                mapa.location = [lat_foco, lon_foco]
-                mapa.options["zoom"] = 15
-                mapa.fit_bounds([[lat_foco - .007, lon_foco - .007], [lat_foco + .007, lon_foco + .007]])
-            estado_mapa = st_folium(
-                mapa, width=None, height=650,
-                returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
-                key="farol_mapa_principal",
-            )
+            pydeck_vazio_indisponivel = False
+            if motor_mapa == "PyDeck":
+                try:
+                    from farol_m3_pydeck_integracao import (
+                        preparar_mapa_pydeck, exibir_mapa_pydeck_producao,
+                    )
+                    mapa_vazio_pydeck = preparar_mapa_pydeck(
+                        bairros, df_pontos, ativos_pocos, ativos_loggers,
+                        pd.DataFrame(), pd.DataFrame(), eventos_mapeados,
+                        raio_concentracao, raio_operacional,
+                    )
+                    exibir_mapa_pydeck_producao(
+                        mapa_vazio_pydeck,
+                        versao_foco=st.session_state.get(
+                            "farol_m3_pydeck_versao_foco", 0
+                        ),
+                    )
+                except Exception:
+                    import logging
+                    logging.exception("Falha no mapa PyDeck sem O.S. do Módulo 3")
+                    st.warning(
+                        "Mapa PyDeck indisponível neste carregamento. "
+                        "Exibindo Folium como contingência."
+                    )
+                    pydeck_vazio_indisponivel = True
+            if motor_mapa == "Folium" or pydeck_vazio_indisponivel:
+                mapa = criar_mapa(
+                    bairros, df_pontos, ativos_pocos, ativos_loggers,
+                    pd.DataFrame(), pd.DataFrame(), mostrar_bairros=bool(bairros),
+                    eventos_mapeados=eventos_mapeados,
+                )
+                if st.session_state.get("farol_foco_concentracao"):
+                    lat_foco, lon_foco = st.session_state["farol_foco_concentracao"]
+                    mapa.location = [lat_foco, lon_foco]
+                    mapa.options["zoom"] = 15
+                    mapa.fit_bounds([[lat_foco - .007, lon_foco - .007], [lat_foco + .007, lon_foco + .007]])
+                estado_mapa = st_folium(
+                    mapa, width=None, height=650,
+                    returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
+                    key="farol_mapa_principal",
+                )
+                if sincronizar_mapa_pdf and estado_mapa:
+                    if estado_mapa.get("center") is not None:
+                        st.session_state["farol_ultimo_centro_mapa"] = estado_mapa["center"]
+                    if estado_mapa.get("zoom") is not None:
+                        st.session_state["farol_ultimo_zoom_mapa"] = estado_mapa["zoom"]
             exibir_atualizacoes_abaixo_mapa()
-            if sincronizar_mapa_pdf and estado_mapa:
-                if estado_mapa.get("center") is not None:
-                    st.session_state["farol_ultimo_centro_mapa"] = estado_mapa["center"]
-                if estado_mapa.get("zoom") is not None:
-                    st.session_state["farol_ultimo_zoom_mapa"] = estado_mapa["zoom"]
         with col_acionamentos_vazio:
             renderizar_painel_acionamentos_farol(
                 _resumo_cidades, _resumo_bairros, _total_acionamentos
