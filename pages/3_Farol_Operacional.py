@@ -5794,278 +5794,417 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
 
         col_mapa_farol, col_acionamentos_farol = st.columns([4.15, 1.65], gap="small")
         with col_mapa_farol:
-            if os_aberta is not None:
-                lat_os = normalizar_coordenada(os_aberta.get("Latitude"), "lat")
-                lon_os = normalizar_coordenada(os_aberta.get("Longitude"), "lon")
-                numero_os = str(os_aberta.get("Nº da O.S", "") or "—")
-                st.markdown(f"### 📍 O.S. {numero_os} — Análise operacional individual")
-                if PODE_EDITAR_FAROL and st.button(
-                    "✏️ Corrigir localização desta O.S.",
-                    key="farol_v2_editar_os_raio",
-                ):
-                    chave_os = chave_ponto(os_aberta)
-                    ponto_original = localizar_os_por_chave(
-                        df_pontos_importados, chave_os
+            usar_folium_neste_ciclo = motor_mapa == "Folium"
+            if not usar_folium_neste_ciclo:
+                try:
+                    # Integração isolada: importação, fichas, correções e PDFs
+                    # continuam utilizando os serviços originais do Módulo 3.
+                    from farol_m3_pydeck_integracao import (
+                        preparar_mapa_pydeck, exibir_mapa_pydeck_producao,
+                        interpretar_selecao_pydeck,
                     )
-                    modal_corrigir_localizacao_os(
-                        os_aberta, ponto_original or os_aberta,
-                        correcoes_coordenadas_os.get(chave_os),
+                    foco_codigo = st.session_state.get("farol_m3_pydeck_codigo_foco", "")
+                    if foco_codigo not in codigos_validos:
+                        foco_codigo = ""
+                        st.session_state.pop("farol_m3_pydeck_codigo_foco", None)
+                    mapa_webgl = preparar_mapa_pydeck(
+                        bairros_panorama, analise, df_pocos, df_loggers,
+                        concentracoes, proximidades, eventos_panorama,
+                        raio_concentracao, raio_operacional,
+                        os_em_analise=os_aberta, codigo_foco=foco_codigo,
                     )
-                if st.button("⬅️ Voltar ao panorama", key="farol_v2_voltar_os"):
-                    st.session_state.pop("farol_v2_os_raio_aberto", None)
-                    st.session_state.pop("farol_v2_os_selecionada", None)
-                    # Nova instância: descarta último clique antigo no marcador.
-                    st.session_state["farol_v2_panorama_versao"] = (
-                        st.session_state.get("farol_v2_panorama_versao", 0) + 1
+                    estado_pydeck = exibir_mapa_pydeck_producao(
+                        mapa_webgl, versao_foco=st.session_state.get(
+                            "farol_m3_pydeck_versao_foco", 0
+                        ),
                     )
-                    st.rerun()
-
-                raio_os = int(raio_operacional)
-                pocos_os = ativos_proximos_os(df_pocos, lat_os, lon_os, raio_os)
-                loggers_os = ativos_proximos_os(df_loggers, lat_os, lon_os, raio_os)
-                pontos_entorno = ordens_proximas_os(analise, lat_os, lon_os, raio_os)
-                cidade_os = normalizar_municipio(os_aberta.get("Cidade", ""))
-                bairros_os = bairros_dos_municipios(bairros, {cidade_os} if cidade_os else set())
-                eventos_os = [e for e in eventos_mapeados_todos
-                              if normalizar_municipio(e["bairro"].get("municipio", "")) == cidade_os]
-                mapa = criar_mapa(
-                    bairros_os, pontos_entorno, pocos_os, loggers_os,
-                    pd.DataFrame(columns=CABECALHO_CONCENTRACOES), pd.DataFrame(),
-                    mostrar_bairros=True, eventos_mapeados=eventos_os,
-                    rotulos_equipamentos=True,
-                    ponto_foco_operacional=os_aberta, raio_foco_operacional=raio_os,
-                )
-                delta_lat = raio_os / 111320.0
-                delta_lon = raio_os / (111320.0 * max(.2, math.cos(math.radians(lat_os))))
-                mapa.fit_bounds([[lat_os - delta_lat, lon_os - delta_lon],
-                                 [lat_os + delta_lat, lon_os + delta_lon]],
-                                padding=(35, 35))
-                estado_mapa = st_folium(
-                    mapa, width=None, height=650,
-                    returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
-                    key="farol_v2_mapa_raio_os",
-                )
-                if sincronizar_mapa_pdf and estado_mapa:
-                    if estado_mapa.get("center") is not None:
-                        st.session_state["farol_ultimo_centro_mapa"] = estado_mapa["center"]
-                    if estado_mapa.get("zoom") is not None:
-                        st.session_state["farol_ultimo_zoom_mapa"] = estado_mapa["zoom"]
-                st.caption(f"Raio operacional de {raio_os} m centrado na O.S. {numero_os}; "
-                           "as concentrações não são recalculadas nem alteradas.")
-                m1, m2, m3 = st.columns(3)
-                m1.metric("O.S. no raio", len(pontos_entorno))
-                m2.metric("Poços / ativos no raio", len(pocos_os))
-                m3.metric("Loggers no raio", len(loggers_os))
-                with st.expander("📍 Equipamentos e ativos identificados no raio", expanded=True):
-                    if pocos_os.empty and loggers_os.empty:
-                        st.info(f"Nenhum poço, ativo ou logger cadastrado a até {raio_os} m da O.S.")
-                    if not pocos_os.empty:
-                        st.markdown("**Poços / Ativos**")
-                        tabela_pocos = pocos_os[["IDENTIFICACAO_ATIVO", "NOME_POCO", "MUNICIPIO", "_DISTANCIA_M"]].copy()
-                        tabela_pocos.columns = ["Identificação", "Nome", "Município", "Distância (m)"]
-                        st.dataframe(tabela_pocos, hide_index=True, width="stretch")
-                    if not loggers_os.empty:
-                        st.markdown("**Loggers**")
-                        tabela_loggers = loggers_os[["IDENTIFICACAO_ATIVO", "ENDERECO", "MUNICIPIO", "_DISTANCIA_M"]].copy()
-                        tabela_loggers.columns = ["Identificação", "Endereço", "Município", "Distância (m)"]
-                        st.dataframe(tabela_loggers, hide_index=True, width="stretch")
-            elif selecionada:
-                c_atual = concentracoes.loc[concentracoes["ID_CONCENTRACAO"].astype(str) == selecionada].iloc[0]
-                st.markdown(f"### 📍 {selecionada} — Detalhamento operacional")
-                if st.button("⬅️ Voltar ao panorama", key="farol_v2_voltar"):
-                    st.session_state["farol_v2_concentracao"] = ""
-                    st.session_state["farol_concentracao_expandida"] = ""
-                    st.session_state["farol_v2_panorama_versao"] = (
-                        st.session_state.get("farol_v2_panorama_versao", 0) + 1
+                    clique_pydeck = interpretar_selecao_pydeck(
+                        estado_pydeck, codigos_validos
                     )
-                    st.rerun()
-                grupo_atual = pontos_cluster.loc[pontos_cluster["_grupo"] == c_atual["GRUPO"]].copy()
-                lat_c, lon_c = float(c_atual["LATITUDE"]), float(c_atual["LONGITUDE"])
+                    if (clique_pydeck is not None and
+                            clique_pydeck["token"] != st.session_state.get(
+                                "farol_m3_pydeck_ultima_selecao"
+                            )):
+                        st.session_state["farol_m3_pydeck_ultima_selecao"] = (
+                            clique_pydeck["token"]
+                        )
+                        if clique_pydeck["tipo"] == "concentracao":
+                            codigo = clique_pydeck["codigo"]
+                            st.session_state["farol_v2_concentracao"] = codigo
+                            st.session_state["farol_v2_detalhe_aberto"] = ""
+                            st.session_state["farol_concentracao_expandida"] = codigo
+                            st.session_state["farol_m3_pydeck_codigo_foco"] = codigo
+                            st.session_state["farol_m3_pydeck_versao_foco"] = (
+                                st.session_state.get("farol_m3_pydeck_versao_foco", 0) + 1
+                            )
+                            st.session_state.pop("farol_m3_pydeck_ultima_selecao", None)
+                            st.rerun()
+                        elif clique_pydeck["tipo"] == "os":
+                            encontrados = analise.loc[
+                                analise["Nº da O.S"].fillna("").astype(str).str.strip()
+                                == clique_pydeck["numero"]
+                            ]
+                            if not encontrados.empty:
+                                # O marcador fornece a posição para desempatar
+                                # protocolos repetidos sem inferência espacial.
+                                if len(encontrados) > 1:
+                                    lat_clique, lon_clique = clique_pydeck["token"][3:]
+                                    if lat_clique is not None and lon_clique is not None:
+                                        dist = (
+                                            (pd.to_numeric(encontrados["Latitude"], errors="coerce") - float(lat_clique)).abs()
+                                            + (pd.to_numeric(encontrados["Longitude"], errors="coerce") - float(lon_clique)).abs()
+                                        )
+                                        encontrados = encontrados.loc[[dist.idxmin()]]
+                                chave_nova = chave_ponto(encontrados.iloc[0])
+                                st.session_state["farol_v2_os_selecionada"] = chave_nova
+                                if st.session_state.get("farol_v2_os_raio_aberto") != chave_nova:
+                                    st.session_state["farol_v2_os_raio_aberto"] = chave_nova
+                                    st.session_state["farol_m3_pydeck_unificado_ativar_raio_os"] = True
+                                    st.rerun()
+                        elif clique_pydeck["tipo"] == "elemento":
+                            st.session_state["farol_m3_pydeck_elemento"] = clique_pydeck
 
-                # Exibir as demais concentrações cujos círculos se tocam ou ficam
-                # muito próximos. A proximidade é VISUAL: não altera a formação,
-                # a numeração nem as contagens das concentrações originais.
-                raio_feicao = float(raio_concentracao)
-                tolerancia_vizinhanca_m = 75.0
-                cidades_atual = {
-                    normalizar_texto(x) for x in grupo_atual["Cidade"].dropna().astype(str)
-                    if str(x).strip()
-                } if "Cidade" in grupo_atual.columns else set()
-                concentracoes_visiveis = [c_atual]
-                for _, candidata in concentracoes.iterrows():
-                    if str(candidata["ID_CONCENTRACAO"]) == selecionada:
-                        continue
-                    # Não aproximar concentrações de municípios distintos.
-                    grupo_candidata = pontos_cluster.loc[
-                        pontos_cluster["_grupo"] == candidata["GRUPO"]
-                    ]
-                    cidades_candidata = {
-                        normalizar_texto(x) for x in grupo_candidata["Cidade"].dropna().astype(str)
-                        if str(x).strip()
-                    } if "Cidade" in grupo_candidata.columns else set()
-                    if cidades_atual and cidades_candidata and not (cidades_atual & cidades_candidata):
-                        continue
-                    distancia = distancia_metros(lat_c, lon_c, candidata["LATITUDE"], candidata["LONGITUDE"])
-                    if distancia is not None and distancia <= 2 * raio_feicao + tolerancia_vizinhanca_m:
-                        concentracoes_visiveis.append(candidata)
-
-                concentracoes_detalhe = pd.DataFrame(concentracoes_visiveis)
-                ids_detalhe = set(concentracoes_detalhe["ID_CONCENTRACAO"].astype(str))
-                vizinhas = [str(c["ID_CONCENTRACAO"]) for c in concentracoes_visiveis[1:]]
-
-                # Inclui os pontos das concentrações vizinhas e O.S. no entorno,
-                # sem carregar as O.S. do município inteiro.
-                raio_visual = max(raio_feicao * 1.5, 650.0)
-                lat_os = pd.to_numeric(analise["Latitude"], errors="coerce").to_numpy(dtype=float)
-                lon_os = pd.to_numeric(analise["Longitude"], errors="coerce").to_numpy(dtype=float)
-                mascara_os = np.zeros(len(analise), dtype=bool)
-                for c in concentracoes_visiveis:
-                    lat_ref = math.radians(float(c["LATITUDE"]))
-                    lon_ref = math.radians(float(c["LONGITUDE"]))
-                    dlat = np.radians(lat_os) - lat_ref
-                    dlon = np.radians(lon_os) - lon_ref
-                    h = (np.sin(dlat / 2) ** 2
-                         + np.cos(lat_ref) * np.cos(np.radians(lat_os)) * np.sin(dlon / 2) ** 2)
-                    distancias = 2 * 6371000.0 * np.arcsin(np.sqrt(np.clip(h, 0, 1)))
-                    mascara_os |= np.isfinite(distancias) & (distancias <= raio_visual)
-                pontos_mapa = analise.loc[mascara_os].copy()
-
-                # Equipamentos próximos de TODAS as feições visíveis, sem mudar
-                # os equipamentos vinculados ao painel da concentração principal.
-                proximidades_atuais = proximidades.loc[
-                    proximidades["Concentração"].astype(str).isin(ids_detalhe)
-                ].copy() if not proximidades.empty else proximidades.copy()
-                def _ativos_detalhe(base, tipo):
-                    if base.empty or proximidades_atuais.empty:
-                        return base.iloc[0:0].copy()
-                    ids = set(proximidades_atuais.loc[
-                        proximidades_atuais["Tipo"] == tipo, "Identificação"
-                    ].fillna("").astype(str).map(normalizar_texto))
-                    return base.loc[base["IDENTIFICACAO_ATIVO"].fillna("").astype(str).map(normalizar_texto).isin(ids)].copy()
-                ativos_pocos = _ativos_detalhe(df_pocos, "Poço / Ativo")
-                ativos_loggers = _ativos_detalhe(df_loggers, "Logger")
-                # O filtro opcional da cidade acrescenta equipamentos, sem duplicações.
-                if not ativos_pocos_cidade.empty:
-                    ativos_pocos = df_pocos.loc[df_pocos.index.isin(ativos_pocos.index.union(ativos_pocos_cidade.index))].copy()
-                if not ativos_loggers_cidade.empty:
-                    ativos_loggers = df_loggers.loc[df_loggers.index.isin(ativos_loggers.index.union(ativos_loggers_cidade.index))].copy()
-                # Todas as feições dos bairros do município, não apenas as
-                # próximas ao círculo ou com evento cadastrado.
-                cidades_detalhe = municipios_por_concentracao.get(selecionada, set())
-                bairros_detalhe = bairros_dos_municipios(bairros, cidades_detalhe)
-                eventos_mapeados = [e for e in eventos_mapeados_todos
-                                    if normalizar_municipio(e["bairro"].get("municipio", "")) in cidades_detalhe]
-                # As concentrações distantes permanecem identificadas com bandeira.
-                # As vizinhas, cujos círculos se tocam, já são desenhadas completas.
-                outras_concentracoes = concentracoes.loc[
-                    concentracoes["ID_CONCENTRACAO"].astype(str).map(
-                        lambda cod: cod not in ids_detalhe and bool(
-                            municipios_por_concentracao.get(cod, set()) & cidades_detalhe)
+                    st.caption(
+                        "Mapa PyDeck contínuo: clique em uma concentração para "
+                        "focar ou em uma O.S. para mostrar seu raio operacional."
                     )
-                ].copy()
-                mapa = criar_mapa(
-                    bairros_detalhe, pontos_mapa, ativos_pocos, ativos_loggers,
-                    concentracoes_detalhe,
-                    proximidades_atuais, mostrar_bairros=True,
-                    eventos_mapeados=eventos_mapeados,
-                    raio_circulo=raio_concentracao,
-                    outras_concentracoes=outras_concentracoes,
-                    rotulos_equipamentos=True,
-                )
-                # Ajusta o enquadramento para mostrar integralmente os círculos
-                # próximos, com margem para O.S. e equipamentos.
-                limites = []
-                for c in concentracoes_visiveis:
-                    lat_ref, lon_ref = float(c["LATITUDE"]), float(c["LONGITUDE"])
-                    delta_lat = raio_visual / 111320.0
-                    delta_lon = raio_visual / (111320.0 * max(.2, math.cos(math.radians(lat_ref))))
-                    limites.extend([[lat_ref - delta_lat, lon_ref - delta_lon],
-                                    [lat_ref + delta_lat, lon_ref + delta_lon]])
-                mapa.fit_bounds(limites, padding=(25, 25))
-                estado_mapa = st_folium(
-                    mapa, width=None, height=650,
-                    returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
-                    key="farol_v2_mapa_detalhe",
-                )
-                st.caption(f"Mapa detalhado: {len(pontos_mapa)} O.S. na área, "
-                           f"{len(ativos_pocos)} poço(s)/ativo(s) e {len(ativos_loggers)} logger(s).")
-                if vizinhas:
-                    st.info("Concentração(ões) próxima(s) também visível(is): "
-                            + ", ".join(vizinhas)
-                            + ". Os agrupamentos permanecem independentes; selecione outro registro na lista para analisar seus dados.")
-            else:
-                # Panorama de consulta: nenhuma ferramenta de desenho ou união.
-                mapa = criar_mapa_panorama_v2(
-                    concentracoes, raio_m=raio_concentracao,
-                    bairros=bairros_panorama, eventos_mapeados=eventos_panorama,
-                    pontos_os=analise,
-                )
-                estado_mapa = st_folium(
-                    mapa, width=None, height=650,
-                    returned_objects=["last_object_clicked", "last_object_clicked_tooltip"],
-                    key=f"farol_v2_mapa_panorama_{st.session_state.get('farol_v2_panorama_versao', 0)}",
-                )
-                clique = (estado_mapa or {}).get("last_object_clicked")
-                tooltip_clique = str((estado_mapa or {}).get("last_object_clicked_tooltip") or "")
-                if isinstance(clique, dict):
-                    lat_clique = parse_float(clique.get("lat"))
-                    lon_clique = parse_float(clique.get("lng"))
-                    melhor_concentracao, menor_centro = "", float("inf")
-                    if lat_clique is not None and lon_clique is not None and not concentracoes.empty:
-                        for _, centro in concentracoes.iterrows():
-                            d = distancia_metros(lat_clique, lon_clique,
-                                                 centro["LATITUDE"], centro["LONGITUDE"])
-                            if d is not None and d < menor_centro:
-                                menor_centro, melhor_concentracao = d, str(centro["ID_CONCENTRACAO"])
-                    # O tooltip diferencia o centro da concentração de uma O.S.
-                    # espacialmente coincidente, se a versão do componente informar.
-                    if melhor_concentracao and menor_centro <= 4 and not tooltip_clique.startswith("O.S. "):
-                        st.session_state["farol_v2_concentracao"] = melhor_concentracao
-                        st.session_state["farol_v2_detalhe_aberto"] = melhor_concentracao
-                        st.session_state["farol_concentracao_expandida"] = melhor_concentracao
-                        st.session_state.pop("farol_v2_os_selecionada", None)
-                        st.rerun()
-                    os_clicada = localizar_os_clicada_panorama(estado_mapa, analise)
-                    if os_clicada is not None:
-                        st.session_state["farol_v2_os_selecionada"] = chave_ponto(os_clicada)
-
-                os_selecionada = localizar_os_por_chave(
-                    analise, st.session_state.get("farol_v2_os_selecionada", "")
-                )
-                if os_selecionada is not None:
-                    numero_selecionado = str(os_selecionada.get("Nº da O.S", "") or "—")
-                    cidade_selecionada = str(os_selecionada.get("Cidade", "") or "—")
-                    bairro_selecionado = str(os_selecionada.get("Bairro", "") or "—")
-                    st.info(f"**O.S. selecionada:** {numero_selecionado} · "
-                            f"{cidade_selecionada} · {bairro_selecionado}")
+                    os_selecionada = localizar_os_por_chave(
+                        analise, st.session_state.get("farol_v2_os_selecionada", "")
+                    )
+                    if os_selecionada is not None:
+                        numero_os = str(os_selecionada.get("Nº da O.S", "") or "—")
+                        st.info(
+                            f"**O.S. {numero_os} selecionada** · "
+                            f"{os_selecionada.get('Cidade', '—')} · "
+                            f"{os_selecionada.get('Bairro', '—')}"
+                        )
+                        chave_os = chave_ponto(os_selecionada)
+                        if PODE_EDITAR_FAROL and st.button(
+                            "✏️ Corrigir localização desta O.S.",
+                            key="farol_m3_pydeck_corrigir_os",
+                        ):
+                            origem = localizar_os_por_chave(df_pontos_importados, chave_os)
+                            modal_corrigir_localizacao_os(
+                                os_selecionada, origem or os_selecionada,
+                                correcoes_coordenadas_os.get(chave_os),
+                            )
+                        raio_ativo = (
+                            st.session_state.get("farol_v2_os_raio_aberto") == chave_os
+                        )
+                        if st.button(
+                            "Ocultar raio operacional da O.S." if raio_ativo
+                            else f"📍 Mostrar raio operacional de {int(raio_operacional)} m",
+                            key="farol_m3_pydeck_alternar_raio_os",
+                        ):
+                            if raio_ativo:
+                                st.session_state.pop("farol_v2_os_raio_aberto", None)
+                            else:
+                                st.session_state["farol_v2_os_raio_aberto"] = chave_os
+                                st.session_state["farol_m3_pydeck_unificado_ativar_raio_os"] = True
+                            st.rerun()
+                        if raio_ativo:
+                            lat_os = normalizar_coordenada(os_selecionada.get("Latitude"), "lat")
+                            lon_os = normalizar_coordenada(os_selecionada.get("Longitude"), "lon")
+                            if lat_os is not None and lon_os is not None:
+                                raio_os = int(raio_operacional)
+                                pocos_os = ativos_proximos_os(df_pocos, lat_os, lon_os, raio_os)
+                                loggers_os = ativos_proximos_os(df_loggers, lat_os, lon_os, raio_os)
+                                pontos_entorno = ordens_proximas_os(
+                                    analise, lat_os, lon_os, raio_os
+                                )
+                                m1, m2, m3 = st.columns(3)
+                                m1.metric("O.S. no raio", len(pontos_entorno))
+                                m2.metric("Poços / ativos", len(pocos_os))
+                                m3.metric("Loggers", len(loggers_os))
+                                with st.expander("📍 Equipamentos no raio"):
+                                    if not pocos_os.empty:
+                                        st.dataframe(pocos_os, hide_index=True, width="stretch")
+                                    if not loggers_os.empty:
+                                        st.dataframe(loggers_os, hide_index=True, width="stretch")
+                                    if pocos_os.empty and loggers_os.empty:
+                                        st.info("Nenhum poço, ativo ou logger no raio.")
+                    exibir_atualizacoes_abaixo_mapa()
+                except Exception:
+                    import logging
+                    logging.exception("Erro do PyDeck no Módulo 3; mantendo Folium")
+                    st.error(
+                        "Falha ao renderizar o PyDeck. Folium exibido como "
+                        "contingência neste carregamento. Consulte os logs."
+                    )
+                    usar_folium_neste_ciclo = True
+            if usar_folium_neste_ciclo:
+                if os_aberta is not None:
+                    lat_os = normalizar_coordenada(os_aberta.get("Latitude"), "lat")
+                    lon_os = normalizar_coordenada(os_aberta.get("Longitude"), "lon")
+                    numero_os = str(os_aberta.get("Nº da O.S", "") or "—")
+                    st.markdown(f"### 📍 O.S. {numero_os} — Análise operacional individual")
                     if PODE_EDITAR_FAROL and st.button(
                         "✏️ Corrigir localização desta O.S.",
-                        key="farol_v2_editar_coordenada_os",
+                        key="farol_v2_editar_os_raio",
                     ):
-                        chave_os = chave_ponto(os_selecionada)
+                        chave_os = chave_ponto(os_aberta)
                         ponto_original = localizar_os_por_chave(
                             df_pontos_importados, chave_os
                         )
                         modal_corrigir_localizacao_os(
-                            os_selecionada, ponto_original or os_selecionada,
+                            os_aberta, ponto_original or os_aberta,
                             correcoes_coordenadas_os.get(chave_os),
                         )
-                    if st.button(
-                        f"📍 Abrir raio operacional de {int(raio_operacional)} m desta O.S.",
-                        key="farol_v2_abrir_raio_os", type="primary",
-                    ):
-                        st.session_state["farol_v2_os_raio_aberto"] = chave_ponto(os_selecionada)
-                        st.session_state["farol_v2_concentracao"] = ""
-                        st.session_state["farol_v2_detalhe_aberto"] = ""
-                        st.session_state["farol_concentracao_expandida"] = ""
+                    if st.button("⬅️ Voltar ao panorama", key="farol_v2_voltar_os"):
+                        st.session_state.pop("farol_v2_os_raio_aberto", None)
+                        st.session_state.pop("farol_v2_os_selecionada", None)
+                        # Nova instância: descarta último clique antigo no marcador.
+                        st.session_state["farol_v2_panorama_versao"] = (
+                            st.session_state.get("farol_v2_panorama_versao", 0) + 1
+                        )
                         st.rerun()
-                # A lista tradicional de concentrações permanece abaixo do mapa.
-            exibir_atualizacoes_abaixo_mapa()
-            if sincronizar_mapa_pdf and estado_mapa and selecionada:
-                if estado_mapa.get("center") is not None:
-                    st.session_state["farol_ultimo_centro_mapa"] = estado_mapa["center"]
-                if estado_mapa.get("zoom") is not None:
-                    st.session_state["farol_ultimo_zoom_mapa"] = estado_mapa["zoom"]
+
+                    raio_os = int(raio_operacional)
+                    pocos_os = ativos_proximos_os(df_pocos, lat_os, lon_os, raio_os)
+                    loggers_os = ativos_proximos_os(df_loggers, lat_os, lon_os, raio_os)
+                    pontos_entorno = ordens_proximas_os(analise, lat_os, lon_os, raio_os)
+                    cidade_os = normalizar_municipio(os_aberta.get("Cidade", ""))
+                    bairros_os = bairros_dos_municipios(bairros, {cidade_os} if cidade_os else set())
+                    eventos_os = [e for e in eventos_mapeados_todos
+                                  if normalizar_municipio(e["bairro"].get("municipio", "")) == cidade_os]
+                    mapa = criar_mapa(
+                        bairros_os, pontos_entorno, pocos_os, loggers_os,
+                        pd.DataFrame(columns=CABECALHO_CONCENTRACOES), pd.DataFrame(),
+                        mostrar_bairros=True, eventos_mapeados=eventos_os,
+                        rotulos_equipamentos=True,
+                        ponto_foco_operacional=os_aberta, raio_foco_operacional=raio_os,
+                    )
+                    delta_lat = raio_os / 111320.0
+                    delta_lon = raio_os / (111320.0 * max(.2, math.cos(math.radians(lat_os))))
+                    mapa.fit_bounds([[lat_os - delta_lat, lon_os - delta_lon],
+                                     [lat_os + delta_lat, lon_os + delta_lon]],
+                                    padding=(35, 35))
+                    estado_mapa = st_folium(
+                        mapa, width=None, height=650,
+                        returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
+                        key="farol_v2_mapa_raio_os",
+                    )
+                    if sincronizar_mapa_pdf and estado_mapa:
+                        if estado_mapa.get("center") is not None:
+                            st.session_state["farol_ultimo_centro_mapa"] = estado_mapa["center"]
+                        if estado_mapa.get("zoom") is not None:
+                            st.session_state["farol_ultimo_zoom_mapa"] = estado_mapa["zoom"]
+                    st.caption(f"Raio operacional de {raio_os} m centrado na O.S. {numero_os}; "
+                               "as concentrações não são recalculadas nem alteradas.")
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("O.S. no raio", len(pontos_entorno))
+                    m2.metric("Poços / ativos no raio", len(pocos_os))
+                    m3.metric("Loggers no raio", len(loggers_os))
+                    with st.expander("📍 Equipamentos e ativos identificados no raio", expanded=True):
+                        if pocos_os.empty and loggers_os.empty:
+                            st.info(f"Nenhum poço, ativo ou logger cadastrado a até {raio_os} m da O.S.")
+                        if not pocos_os.empty:
+                            st.markdown("**Poços / Ativos**")
+                            tabela_pocos = pocos_os[["IDENTIFICACAO_ATIVO", "NOME_POCO", "MUNICIPIO", "_DISTANCIA_M"]].copy()
+                            tabela_pocos.columns = ["Identificação", "Nome", "Município", "Distância (m)"]
+                            st.dataframe(tabela_pocos, hide_index=True, width="stretch")
+                        if not loggers_os.empty:
+                            st.markdown("**Loggers**")
+                            tabela_loggers = loggers_os[["IDENTIFICACAO_ATIVO", "ENDERECO", "MUNICIPIO", "_DISTANCIA_M"]].copy()
+                            tabela_loggers.columns = ["Identificação", "Endereço", "Município", "Distância (m)"]
+                            st.dataframe(tabela_loggers, hide_index=True, width="stretch")
+                elif selecionada:
+                    c_atual = concentracoes.loc[concentracoes["ID_CONCENTRACAO"].astype(str) == selecionada].iloc[0]
+                    st.markdown(f"### 📍 {selecionada} — Detalhamento operacional")
+                    if st.button("⬅️ Voltar ao panorama", key="farol_v2_voltar"):
+                        st.session_state["farol_v2_concentracao"] = ""
+                        st.session_state["farol_concentracao_expandida"] = ""
+                        st.session_state["farol_v2_panorama_versao"] = (
+                            st.session_state.get("farol_v2_panorama_versao", 0) + 1
+                        )
+                        st.rerun()
+                    grupo_atual = pontos_cluster.loc[pontos_cluster["_grupo"] == c_atual["GRUPO"]].copy()
+                    lat_c, lon_c = float(c_atual["LATITUDE"]), float(c_atual["LONGITUDE"])
+
+                    # Exibir as demais concentrações cujos círculos se tocam ou ficam
+                    # muito próximos. A proximidade é VISUAL: não altera a formação,
+                    # a numeração nem as contagens das concentrações originais.
+                    raio_feicao = float(raio_concentracao)
+                    tolerancia_vizinhanca_m = 75.0
+                    cidades_atual = {
+                        normalizar_texto(x) for x in grupo_atual["Cidade"].dropna().astype(str)
+                        if str(x).strip()
+                    } if "Cidade" in grupo_atual.columns else set()
+                    concentracoes_visiveis = [c_atual]
+                    for _, candidata in concentracoes.iterrows():
+                        if str(candidata["ID_CONCENTRACAO"]) == selecionada:
+                            continue
+                        # Não aproximar concentrações de municípios distintos.
+                        grupo_candidata = pontos_cluster.loc[
+                            pontos_cluster["_grupo"] == candidata["GRUPO"]
+                        ]
+                        cidades_candidata = {
+                            normalizar_texto(x) for x in grupo_candidata["Cidade"].dropna().astype(str)
+                            if str(x).strip()
+                        } if "Cidade" in grupo_candidata.columns else set()
+                        if cidades_atual and cidades_candidata and not (cidades_atual & cidades_candidata):
+                            continue
+                        distancia = distancia_metros(lat_c, lon_c, candidata["LATITUDE"], candidata["LONGITUDE"])
+                        if distancia is not None and distancia <= 2 * raio_feicao + tolerancia_vizinhanca_m:
+                            concentracoes_visiveis.append(candidata)
+
+                    concentracoes_detalhe = pd.DataFrame(concentracoes_visiveis)
+                    ids_detalhe = set(concentracoes_detalhe["ID_CONCENTRACAO"].astype(str))
+                    vizinhas = [str(c["ID_CONCENTRACAO"]) for c in concentracoes_visiveis[1:]]
+
+                    # Inclui os pontos das concentrações vizinhas e O.S. no entorno,
+                    # sem carregar as O.S. do município inteiro.
+                    raio_visual = max(raio_feicao * 1.5, 650.0)
+                    lat_os = pd.to_numeric(analise["Latitude"], errors="coerce").to_numpy(dtype=float)
+                    lon_os = pd.to_numeric(analise["Longitude"], errors="coerce").to_numpy(dtype=float)
+                    mascara_os = np.zeros(len(analise), dtype=bool)
+                    for c in concentracoes_visiveis:
+                        lat_ref = math.radians(float(c["LATITUDE"]))
+                        lon_ref = math.radians(float(c["LONGITUDE"]))
+                        dlat = np.radians(lat_os) - lat_ref
+                        dlon = np.radians(lon_os) - lon_ref
+                        h = (np.sin(dlat / 2) ** 2
+                             + np.cos(lat_ref) * np.cos(np.radians(lat_os)) * np.sin(dlon / 2) ** 2)
+                        distancias = 2 * 6371000.0 * np.arcsin(np.sqrt(np.clip(h, 0, 1)))
+                        mascara_os |= np.isfinite(distancias) & (distancias <= raio_visual)
+                    pontos_mapa = analise.loc[mascara_os].copy()
+
+                    # Equipamentos próximos de TODAS as feições visíveis, sem mudar
+                    # os equipamentos vinculados ao painel da concentração principal.
+                    proximidades_atuais = proximidades.loc[
+                        proximidades["Concentração"].astype(str).isin(ids_detalhe)
+                    ].copy() if not proximidades.empty else proximidades.copy()
+                    def _ativos_detalhe(base, tipo):
+                        if base.empty or proximidades_atuais.empty:
+                            return base.iloc[0:0].copy()
+                        ids = set(proximidades_atuais.loc[
+                            proximidades_atuais["Tipo"] == tipo, "Identificação"
+                        ].fillna("").astype(str).map(normalizar_texto))
+                        return base.loc[base["IDENTIFICACAO_ATIVO"].fillna("").astype(str).map(normalizar_texto).isin(ids)].copy()
+                    ativos_pocos = _ativos_detalhe(df_pocos, "Poço / Ativo")
+                    ativos_loggers = _ativos_detalhe(df_loggers, "Logger")
+                    # O filtro opcional da cidade acrescenta equipamentos, sem duplicações.
+                    if not ativos_pocos_cidade.empty:
+                        ativos_pocos = df_pocos.loc[df_pocos.index.isin(ativos_pocos.index.union(ativos_pocos_cidade.index))].copy()
+                    if not ativos_loggers_cidade.empty:
+                        ativos_loggers = df_loggers.loc[df_loggers.index.isin(ativos_loggers.index.union(ativos_loggers_cidade.index))].copy()
+                    # Todas as feições dos bairros do município, não apenas as
+                    # próximas ao círculo ou com evento cadastrado.
+                    cidades_detalhe = municipios_por_concentracao.get(selecionada, set())
+                    bairros_detalhe = bairros_dos_municipios(bairros, cidades_detalhe)
+                    eventos_mapeados = [e for e in eventos_mapeados_todos
+                                        if normalizar_municipio(e["bairro"].get("municipio", "")) in cidades_detalhe]
+                    # As concentrações distantes permanecem identificadas com bandeira.
+                    # As vizinhas, cujos círculos se tocam, já são desenhadas completas.
+                    outras_concentracoes = concentracoes.loc[
+                        concentracoes["ID_CONCENTRACAO"].astype(str).map(
+                            lambda cod: cod not in ids_detalhe and bool(
+                                municipios_por_concentracao.get(cod, set()) & cidades_detalhe)
+                        )
+                    ].copy()
+                    mapa = criar_mapa(
+                        bairros_detalhe, pontos_mapa, ativos_pocos, ativos_loggers,
+                        concentracoes_detalhe,
+                        proximidades_atuais, mostrar_bairros=True,
+                        eventos_mapeados=eventos_mapeados,
+                        raio_circulo=raio_concentracao,
+                        outras_concentracoes=outras_concentracoes,
+                        rotulos_equipamentos=True,
+                    )
+                    # Ajusta o enquadramento para mostrar integralmente os círculos
+                    # próximos, com margem para O.S. e equipamentos.
+                    limites = []
+                    for c in concentracoes_visiveis:
+                        lat_ref, lon_ref = float(c["LATITUDE"]), float(c["LONGITUDE"])
+                        delta_lat = raio_visual / 111320.0
+                        delta_lon = raio_visual / (111320.0 * max(.2, math.cos(math.radians(lat_ref))))
+                        limites.extend([[lat_ref - delta_lat, lon_ref - delta_lon],
+                                        [lat_ref + delta_lat, lon_ref + delta_lon]])
+                    mapa.fit_bounds(limites, padding=(25, 25))
+                    estado_mapa = st_folium(
+                        mapa, width=None, height=650,
+                        returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
+                        key="farol_v2_mapa_detalhe",
+                    )
+                    st.caption(f"Mapa detalhado: {len(pontos_mapa)} O.S. na área, "
+                               f"{len(ativos_pocos)} poço(s)/ativo(s) e {len(ativos_loggers)} logger(s).")
+                    if vizinhas:
+                        st.info("Concentração(ões) próxima(s) também visível(is): "
+                                + ", ".join(vizinhas)
+                                + ". Os agrupamentos permanecem independentes; selecione outro registro na lista para analisar seus dados.")
+                else:
+                    # Panorama de consulta: nenhuma ferramenta de desenho ou união.
+                    mapa = criar_mapa_panorama_v2(
+                        concentracoes, raio_m=raio_concentracao,
+                        bairros=bairros_panorama, eventos_mapeados=eventos_panorama,
+                        pontos_os=analise,
+                    )
+                    estado_mapa = st_folium(
+                        mapa, width=None, height=650,
+                        returned_objects=["last_object_clicked", "last_object_clicked_tooltip"],
+                        key=f"farol_v2_mapa_panorama_{st.session_state.get('farol_v2_panorama_versao', 0)}",
+                    )
+                    clique = (estado_mapa or {}).get("last_object_clicked")
+                    tooltip_clique = str((estado_mapa or {}).get("last_object_clicked_tooltip") or "")
+                    if isinstance(clique, dict):
+                        lat_clique = parse_float(clique.get("lat"))
+                        lon_clique = parse_float(clique.get("lng"))
+                        melhor_concentracao, menor_centro = "", float("inf")
+                        if lat_clique is not None and lon_clique is not None and not concentracoes.empty:
+                            for _, centro in concentracoes.iterrows():
+                                d = distancia_metros(lat_clique, lon_clique,
+                                                     centro["LATITUDE"], centro["LONGITUDE"])
+                                if d is not None and d < menor_centro:
+                                    menor_centro, melhor_concentracao = d, str(centro["ID_CONCENTRACAO"])
+                        # O tooltip diferencia o centro da concentração de uma O.S.
+                        # espacialmente coincidente, se a versão do componente informar.
+                        if melhor_concentracao and menor_centro <= 4 and not tooltip_clique.startswith("O.S. "):
+                            st.session_state["farol_v2_concentracao"] = melhor_concentracao
+                            st.session_state["farol_v2_detalhe_aberto"] = melhor_concentracao
+                            st.session_state["farol_concentracao_expandida"] = melhor_concentracao
+                            st.session_state.pop("farol_v2_os_selecionada", None)
+                            st.rerun()
+                        os_clicada = localizar_os_clicada_panorama(estado_mapa, analise)
+                        if os_clicada is not None:
+                            st.session_state["farol_v2_os_selecionada"] = chave_ponto(os_clicada)
+
+                    os_selecionada = localizar_os_por_chave(
+                        analise, st.session_state.get("farol_v2_os_selecionada", "")
+                    )
+                    if os_selecionada is not None:
+                        numero_selecionado = str(os_selecionada.get("Nº da O.S", "") or "—")
+                        cidade_selecionada = str(os_selecionada.get("Cidade", "") or "—")
+                        bairro_selecionado = str(os_selecionada.get("Bairro", "") or "—")
+                        st.info(f"**O.S. selecionada:** {numero_selecionado} · "
+                                f"{cidade_selecionada} · {bairro_selecionado}")
+                        if PODE_EDITAR_FAROL and st.button(
+                            "✏️ Corrigir localização desta O.S.",
+                            key="farol_v2_editar_coordenada_os",
+                        ):
+                            chave_os = chave_ponto(os_selecionada)
+                            ponto_original = localizar_os_por_chave(
+                                df_pontos_importados, chave_os
+                            )
+                            modal_corrigir_localizacao_os(
+                                os_selecionada, ponto_original or os_selecionada,
+                                correcoes_coordenadas_os.get(chave_os),
+                            )
+                        if st.button(
+                            f"📍 Abrir raio operacional de {int(raio_operacional)} m desta O.S.",
+                            key="farol_v2_abrir_raio_os", type="primary",
+                        ):
+                            st.session_state["farol_v2_os_raio_aberto"] = chave_ponto(os_selecionada)
+                            st.session_state["farol_v2_concentracao"] = ""
+                            st.session_state["farol_v2_detalhe_aberto"] = ""
+                            st.session_state["farol_concentracao_expandida"] = ""
+                            st.rerun()
+                    # A lista tradicional de concentrações permanece abaixo do mapa.
+                exibir_atualizacoes_abaixo_mapa()
+                if sincronizar_mapa_pdf and estado_mapa and selecionada:
+                    if estado_mapa.get("center") is not None:
+                        st.session_state["farol_ultimo_centro_mapa"] = estado_mapa["center"]
+                    if estado_mapa.get("zoom") is not None:
+                        st.session_state["farol_ultimo_zoom_mapa"] = estado_mapa["zoom"]
 
         _inicio_painel_acionamentos = tempo_execucao.perf_counter()
         with col_acionamentos_farol:
