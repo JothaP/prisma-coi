@@ -41,9 +41,26 @@ class TesteMapaUnificado(unittest.TestCase):
         self.assertIn('"farol_pydeck_lab_foco_icone_concentracao"', bloco)
         self.assertIn('st.session_state.pop(\n                                "farol_pydeck_lab_ultima_selecao_mapa", None', bloco)
         self.assertIn("st.rerun()", bloco)
-        # O botão das fichas não solicita a câmera: só o ícone o faz.
+        # Tanto o ícone quanto o botão das fichas solicitam o mesmo foco.
         detalhe = fonte[fonte.index('"📌 Selecionar concentração no mapa contínuo"'):]
-        self.assertNotIn('"farol_pydeck_lab_foco_icone_versao"', detalhe)
+        trecho_botao = detalhe[:detalhe.index("# Evita criar vários st.dataframe")]
+        self.assertIn('"📌 Reenquadrar concentração no mapa"', trecho_botao)
+        self.assertIn("if focar_concentracao(", trecho_botao)
+        self.assertIn("mapa, concentracoes, codigo_texto, zoom=15", trecho_botao)
+        self.assertIn(
+            'st.session_state["farol_pydeck_lab_foco_icone_concentracao"] = codigo_texto',
+            trecho_botao,
+        )
+        self.assertIn(
+            'st.session_state["farol_pydeck_lab_foco_icone_versao"] = (',
+            trecho_botao,
+        )
+        self.assertNotIn("disabled=mapa_ativo", trecho_botao)
+        # A ficha de acompanhamento não reposiciona a câmera.
+        self.assertNotIn("focar_concentracao(", fonte[
+            fonte.index("popup_acompanhamento_farol(\n                                    contexto_popup"): 
+            fonte.index('"📌 Selecionar concentração no mapa contínuo"')
+        ])
         ast.parse(fonte)
 
     def test_dados_do_modulo_3_continuam_independentes(self):
