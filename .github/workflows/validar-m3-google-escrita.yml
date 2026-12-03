@@ -5,11 +5,13 @@ on:
     paths:
       - 'pages/3_Farol_Operacional.py'
       - 'tests/test_m3_google_escrita_oauth.py'
+      - 'tests/test_farol_responsavel_atualizacao.py'
       - '.github/workflows/validar-m3-google-escrita.yml'
   pull_request:
     paths:
       - 'pages/3_Farol_Operacional.py'
       - 'tests/test_m3_google_escrita_oauth.py'
+      - 'tests/test_farol_responsavel_atualizacao.py'
       - '.github/workflows/validar-m3-google-escrita.yml'
   workflow_dispatch:
 
@@ -31,5 +33,5 @@ jobs:
         run: python -m py_compile pages/3_Farol_Operacional.py tests/test_m3_google_escrita_oauth.py
       - name: Verificar credenciais e substituição sem limpeza antecipada
         run: python -m unittest discover -s tests -p 'test_m3_google_escrita_oauth.py' -v
-      - name: Regressão do histórico operacional
-        run: python -m unittest discover -s tests -p 'test_farol_historico.py' -v
+      - name: Regressão do registro de atualização de PONTOS e EVENTOS
+        run: python -m unittest discover -s tests -p 'test_farol_responsavel_atualizacao.py' -v
