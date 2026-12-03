@@ -472,21 +472,43 @@ def extrair_bairros_evento(valor, municipio="", bairros_geograficos=None):
 # GOOGLE SHEETS
 # ============================================================
 
-@st.cache_resource(show_spinner=False)
-def obter_cliente_google():
+# Leitura e escrita usam explicitamente a credencial de serviço com
+# escopo de edição. A credencial de leitura exclusiva do laboratório V3
+# nunca deve ser reutilizada nas mutações do Módulo 3.
+ESCOPO_SHEETS_EDICAO = "https://www.googleapis.com/auth/spreadsheets"
+ESCOPO_DRIVE_EDICAO = "https://www.googleapis.com/auth/drive"
+ESCOPOS_GOOGLE_EDICAO_FAROL = (ESCOPO_SHEETS_EDICAO, ESCOPO_DRIVE_EDICAO)
+
+
+def _credenciais_google_farol_edicao():
+    """Constrói credenciais novas, sem reutilizar clientes read-only em cache."""
     dados = st.secrets["gcp_json"]
     if isinstance(dados, str):
         dados = json.loads(dados)
     else:
         dados = dict(dados)
     credenciais = Credentials.from_service_account_info(
-        dados,
-        scopes=[
-            "https://www.googleapis.com/auth/spreadsheets",
-            "https://www.googleapis.com/auth/drive",
-        ],
+        dados, scopes=list(ESCOPOS_GOOGLE_EDICAO_FAROL),
     )
-    return gspread.authorize(credenciais)
+    if not credenciais.has_scopes([ESCOPO_SHEETS_EDICAO]):
+        raise PermissionError("O cliente Google Sheets não possui escopo de escrita.")
+    return credenciais
+
+
+@st.cache_resource(show_spinner=False)
+def obter_cliente_google():
+    """Cliente compartilhado apenas para leitura/consulta e metadados."""
+    return gspread.authorize(_credenciais_google_farol_edicao())
+
+
+def obter_planilha_para_escrita(spreadsheet_id):
+    """Cliente de escrita independente de caches de páginas e da leitura V3.
+
+    Recriar credenciais aqui evita reutilizar inadvertidamente um cliente
+    autenticado com `spreadsheets.readonly` no processo Streamlit.
+    """
+    cliente = gspread.authorize(_credenciais_google_farol_edicao())
+    return cliente.open_by_key(spreadsheet_id)
 
 
 @st.cache_data(ttl=300, max_entries=2, show_spinner=False)
@@ -515,8 +537,8 @@ def obter_planilha(spreadsheet_id):
     return planilha
 
 
-def obter_aba(nome, cabecalho):
-    planilha = obter_planilha(SPREADSHEET_ID)
+def obter_aba(nome, cabecalho, *, planilha_escrita=None):
+    planilha = planilha_escrita or obter_planilha(SPREADSHEET_ID)
     if planilha.id != SPREADSHEET_ID:
         st.error("Conexão bloqueada: planilha diferente da configurada para o Farol.")
         st.stop()
@@ -724,7 +746,7 @@ def registrar_atualizacao_base(tipo):
     if tipo not in {"PONTOS", "EVENTOS"}:
         raise ValueError("Tipo de base desconhecido.")
     autor = responsavel_importacao_farol()
-    planilha = obter_planilha(SPREADSHEET_ID)
+    planilha = obter_planilha_para_escrita(SPREADSHEET_ID)
     try:
         aba = planilha.worksheet(NOME_ABA_ATUALIZACOES)
     except gspread.WorksheetNotFound:
@@ -900,8 +922,8 @@ def modal_limpar_dados_operacionais():
                     )
 
 
-def garantir_cabecalho_exato(nome, cabecalho):
-    aba = obter_aba(nome, cabecalho)
+def garantir_cabecalho_exato(nome, cabecalho, *, planilha_escrita=None):
+    aba = obter_aba(nome, cabecalho, planilha_escrita=planilha_escrita)
     valores = aba.get_all_values()
     if not valores:
         if PODE_EDITAR_FAROL:
