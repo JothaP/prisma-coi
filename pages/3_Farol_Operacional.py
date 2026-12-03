@@ -5553,6 +5553,22 @@ with st.sidebar:
                     st.error(f"Não foi possível ativar o histórico: {erro}")
     st.divider()
     st.markdown("### ⚙️ Configuração")
+    # Motor nativo WebGL por padrão; o Folium antigo permanece acessível
+    # imediatamente, sem trocar de página, importar ou alterar bases.
+    if st.session_state.get("farol_m3_motor_mapa", "PyDeck") not in ("PyDeck", "Folium"):
+        st.session_state["farol_m3_motor_mapa"] = "PyDeck"
+    motor_mapa = st.radio(
+        "Motor cartográfico",
+        options=("PyDeck", "Folium"),
+        index=0, horizontal=True,
+        key="farol_m3_motor_mapa",
+        help="PyDeck é o padrão. Use Folium para retornar ao mapa anterior sem perder dados.",
+    )
+    if motor_mapa == "PyDeck":
+        st.caption("⚡ PyDeck ativo · mapa WebGL contínuo.")
+    else:
+        st.caption("↩️ Folium ativo · modo cartográfico anterior.")
+
     raio_operacional = st.number_input(
         "Raio operacional (m)", min_value=50, max_value=5000,
         value=RAIO_OPERACIONAL_PADRAO, step=50,
@@ -5570,14 +5586,20 @@ with st.sidebar:
     # Desativado por padrão: o navegador move o mapa sem enviar centro/zoom
     # ao Python a cada arrasto. Ative apenas para registrar o enquadramento
     # exato que será usado no relatório PDF.
-    sincronizar_mapa_pdf = st.checkbox(
-        "Sincronizar enquadramento para PDF",
-        value=False,
-        key="farol_sincronizar_mapa_pdf",
-        help="Ative antes de ajustar o mapa para o PDF. Enquanto ativo, arrastar/zoom pode recarregar a página.",
-    )
-    if sincronizar_mapa_pdf:
-        st.caption("Modo PDF ativo: centro e zoom serão registrados. Para navegar sem recarregamentos, desmarque esta opção.")
+    if motor_mapa == "Folium":
+        sincronizar_mapa_pdf = st.checkbox(
+            "Sincronizar enquadramento para PDF",
+            value=False,
+            key="farol_sincronizar_mapa_pdf",
+            help="Ative antes de ajustar o mapa para o PDF. Enquanto ativo, arrastar/zoom pode recarregar a página.",
+        )
+        if sincronizar_mapa_pdf:
+            st.caption("Modo PDF ativo: centro e zoom serão registrados. Para navegar sem recarregamentos, desmarque esta opção.")
+    else:
+        # st.pydeck_chart não envia a câmera ao Python. Os PDFs permanecem
+        # no renderizador cartográfico original, centrados na concentração.
+        sincronizar_mapa_pdf = False
+        st.caption("PDF preservado: o PyDeck não sincroniza zoom/arrasto com o relatório. Para enquadramento manual exato, selecione Folium.")
 
     mensagem_limpeza = st.session_state.pop("farol_mensagem_limpeza", None)
     if mensagem_limpeza:
@@ -5629,7 +5651,10 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
     )
     _tempo_resumo_acionamentos = tempo_execucao.perf_counter() - _inicio_resumo_acionamentos
     eventos_mapeados, eventos_sem_geometria = [], []  # V2: eventos geográficos somente no detalhe
-    st.subheader("🗺️ Farol V2 — Panorama e concentrações")
+    st.subheader(
+        "🗺️ Farol Operacional — PyDeck" if motor_mapa == "PyDeck"
+        else "🗺️ Farol V2 — Panorama e concentrações"
+    )
 
     st.caption("Eventos: vermelho = em andamento · amarelo = programado · verde = finalizado · cinza = outro status. "
                "As áreas destacadas representam os bairros inteiros dos arquivos geográficos, inclusive quando o evento informa impacto parcial.")
