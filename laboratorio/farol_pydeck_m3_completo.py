@@ -5575,7 +5575,7 @@ def renderizar_painel_acionamentos_farol(municipios, bairros, total_os):
 from farol_pydeck_nativo import (
     criar_mapa as criar_mapa_nativo_pydeck,
     criar_mapa_panorama_v2 as criar_panorama_nativo_pydeck,
-    COR_RAIO_OS, FUNDO_RAIO_OS,
+    COR_RAIO_OS, FUNDO_RAIO_OS, focar_concentracao,
 )
 criar_mapa = criar_mapa_nativo_pydeck
 criar_mapa_panorama_v2 = criar_panorama_nativo_pydeck
@@ -6065,6 +6065,17 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                 rotulos_equipamentos=True,
             )
 
+            # Somente o clique na bandeira da concentração agenda um novo
+            # enquadramento. Abrir fichas, detalhes, camadas ou selecionar O.S.
+            # não modifica a câmera por iniciativa do backend.
+            codigo_foco_icone = st.session_state.get(
+                "farol_pydeck_lab_foco_icone_concentracao", ""
+            )
+            if codigo_foco_icone and not focar_concentracao(
+                mapa, concentracoes, codigo_foco_icone, zoom=15
+            ):
+                st.session_state.pop("farol_pydeck_lab_foco_icone_concentracao", None)
+
             if os_aberta is not None:
                 # Destaca o raio sem substituir o mapa completo e, sobretudo,
                 # sem fit_bounds/zoom automático que tiraria o usuário do local.
@@ -6093,6 +6104,9 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                 mapa, width=None, height=650,
                 returned_objects=["last_object_clicked", "last_object_clicked_tooltip"],
                 key="farol_pydeck_lab_mapa_unificado",
+                versao_foco=st.session_state.get(
+                    "farol_pydeck_lab_foco_icone_versao", 0
+                ),
             )
             objeto = (estado_mapa or {}).get("objeto_selecionado")
             if isinstance(objeto, dict):
@@ -6104,10 +6118,27 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                     st.session_state["farol_pydeck_lab_ultima_selecao_mapa"] = token
                     if camada in {"Concentrações", "Outras concentrações"} and codigo in codigos_validos:
                         st.session_state["farol_pydeck_lab_v2_concentracao"] = codigo
-                        # Apenas selecionar o cartão; detalhes pesados somente
-                        # quando o operador os solicitar, como no M3.
+                        # Mantém o cartão/ficha sem carregar detalhes pesados.
                         st.session_state["farol_pydeck_lab_v2_detalhe_aberto"] = ""
                         st.session_state["farol_pydeck_lab_concentracao_expandida"] = codigo
+                        if focar_concentracao(mapa, concentracoes, codigo, zoom=15):
+                            # Uma nova chave só para o gráfico força a câmera
+                            # focar o centro da concentração. A chave das
+                            # caixas de camadas fica estável.
+                            st.session_state[
+                                "farol_pydeck_lab_foco_icone_concentracao"
+                            ] = codigo
+                            st.session_state["farol_pydeck_lab_foco_icone_versao"] = (
+                                st.session_state.get(
+                                    "farol_pydeck_lab_foco_icone_versao", 0
+                                ) + 1
+                            )
+                            # Permite focar novamente o MESMO ícone após o
+                            # operador mover o mapa para outro local.
+                            st.session_state.pop(
+                                "farol_pydeck_lab_ultima_selecao_mapa", None
+                            )
+                            st.rerun()
                     elif camada == "O.S." and numero:
                         # O protocolo, não a proximidade de quatro metros,
                         # identifica a O.S. clicada; evita colisões nos pontos.
