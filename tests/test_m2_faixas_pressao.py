@@ -97,7 +97,7 @@ class TesteFaixasMCA(unittest.TestCase):
         ast.parse(codigo)
         self.assertIn("from mp_faixas_mca import (", codigo)
         self.assertIn('"Faixa de MCA",\n        FAIXAS_MCA,', codigo)
-        self.assertIn("df_filtrado = mp_filtrar_faixa(df_filtrado, faixa_sel)", codigo)
+        self.assertIn("df_filtrado = mp_filtrar_selecao(", codigo)
         self.assertIn("contagens_mca = mp_contar_faixas(df_filtrado)", codigo)
         self.assertIn("prioridade = mp_prioridade_pressao(mca)", codigo)
         self.assertIn("classificacao, cor = mp_classificar_pressao(mca)", codigo)
@@ -111,9 +111,14 @@ class TesteFaixasMCA(unittest.TestCase):
         self.assertIn("FAIXAS_MCA[3]", codigo)
         self.assertIn("FAIXAS_MCA[4]", codigo)
         self.assertLess(
-            codigo.index('if ponto_sel != "Todos":', codigo.index("# ÁREA PRINCIPAL")),
-            codigo.index("df_filtrado = mp_filtrar_faixa(df_filtrado, faixa_sel)"),
+            codigo.index("df_filtrado = mp_filtrar_selecao("),
+            codigo.index("#### 📥 Exportar Dados"),
         )
+        self.assertLess(
+            codigo.index("df_filtrado = mp_filtrar_selecao("),
+            codigo.index("# ÁREA PRINCIPAL"),
+        )
+        self.assertIn("gerar_kml(df_filtrado)", codigo)
 
 
 if __name__ == "__main__":
