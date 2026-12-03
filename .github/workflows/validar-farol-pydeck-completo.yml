@@ -7,9 +7,11 @@ on:
       - 'laboratorio/farol_pydeck_m3_completo.py'
       - 'farol_pydeck_compat.py'
       - 'farol_pydeck_nativo.py'
+      - 'farol_pydeck_seletor_coordenadas.py'
       - 'farol_pydeck_estilos.py'
       - 'tests/test_farol_pydeck_unificado.py'
       - 'tests/test_farol_pydeck_nativo.py'
+      - 'tests/test_farol_pydeck_seletor.py'
       - 'farol_pydeck_aux.py'
       - 'tests/test_farol_pydeck_completo.py'
       - '.github/workflows/validar-farol-pydeck-completo.yml'
@@ -30,10 +32,12 @@ jobs:
       - name: Instalar dependencias do mapa
         run: python -m pip install 'folium>=0.16,<1' 'pydeck>=0.9,<1' 'streamlit==1.66.1'
       - name: Verificar sintaxe de todos os modulos
-        run: python -m py_compile pages/Ambiente_de_Teste.py laboratorio/farol_pydeck_m3_completo.py farol_pydeck_compat.py farol_pydeck_aux.py farol_pydeck_nativo.py farol_pydeck_estilos.py
+        run: python -m py_compile pages/Ambiente_de_Teste.py laboratorio/farol_pydeck_m3_completo.py farol_pydeck_compat.py farol_pydeck_aux.py farol_pydeck_nativo.py farol_pydeck_estilos.py farol_pydeck_seletor_coordenadas.py
       - name: Testar paridade M3 e conversao PyDeck
         run: python -m unittest discover -s tests -p 'test_farol_pydeck_completo.py' -v
       - name: Testar mapas WebGL nativos
         run: python -m unittest discover -s tests -p 'test_farol_pydeck_nativo.py' -v
+      - name: Testar seletor de coordenadas WebGL e isolamento de escrita
+        run: python -m unittest discover -s tests -p 'test_farol_pydeck_seletor.py' -v
       - name: Testar mapa continuo, graficos e integridade do M3
         run: python -m unittest discover -s tests -p 'test_farol_pydeck_unificado.py' -v
