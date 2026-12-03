@@ -6610,15 +6610,34 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                                     )
                             if st.button(
                                 "📌 Selecionar concentração no mapa contínuo"
-                                if not mapa_ativo else "📌 Concentração selecionada",
+                                if not mapa_ativo else "📌 Reenquadrar concentração no mapa",
                                 key=f"farol_pydeck_lab_v2_foco_{abrangencia}_{codigo}",
-                                disabled=mapa_ativo,
                             ):
-                                st.session_state["farol_pydeck_lab_v2_concentracao"] = codigo_texto
-                                st.session_state["farol_pydeck_lab_v2_detalhe_aberto"] = ""
-                                st.session_state["farol_pydeck_lab_concentracao_expandida"] = codigo_texto
-                                # Não trocar mapa nem definir centro/zoom.
-                                st.rerun()
+                                # Mesmo enquadramento do clique no ícone: foco
+                                # pelo código e aproximação até zoom 15.
+                                # O botão permanece disponível para reenquadrar
+                                # a mesma concentração após zoom/arrasto manual.
+                                if focar_concentracao(
+                                    mapa, concentracoes, codigo_texto, zoom=15
+                                ):
+                                    st.session_state["farol_pydeck_lab_v2_concentracao"] = codigo_texto
+                                    st.session_state["farol_pydeck_lab_v2_detalhe_aberto"] = ""
+                                    st.session_state["farol_pydeck_lab_concentracao_expandida"] = codigo_texto
+                                    st.session_state["farol_pydeck_lab_foco_icone_concentracao"] = codigo_texto
+                                    st.session_state["farol_pydeck_lab_foco_icone_versao"] = (
+                                        st.session_state.get(
+                                            "farol_pydeck_lab_foco_icone_versao", 0
+                                        ) + 1
+                                    )
+                                    st.session_state.pop(
+                                        "farol_pydeck_lab_ultima_selecao_mapa", None
+                                    )
+                                    st.rerun()
+                                else:
+                                    st.warning(
+                                        "Não foi possível enquadrar esta concentração: "
+                                        "coordenadas indisponíveis ou inválidas."
+                                    )
 
                             # Evita criar vários st.dataframe e executar uma consulta aos
                             # gráficos dos loggers para CADA expansor em todo rerun.
