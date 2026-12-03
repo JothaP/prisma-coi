@@ -81,6 +81,20 @@ def mp_filtrar_faixa(df, faixa):
     return df.loc[mascaras[faixa]].copy()
 
 
+def mp_filtrar_selecao(df_periodo, municipio, ponto, faixa):
+    """Aplica município, ponto e MCA à base já filtrada pelo período.
+
+    O resultado é a única fonte para mapa, indicadores, edição e exportações
+    XLSX/KML. Nunca amplia a seleção para o histórico completo.
+    """
+    filtrado = df_periodo
+    if municipio != "Todos":
+        filtrado = filtrado.loc[filtrado["Município"] == municipio]
+    if ponto != "Todos":
+        filtrado = filtrado.loc[filtrado["Pontos"] == ponto]
+    return mp_filtrar_faixa(filtrado, faixa).copy()
+
+
 def mp_contar_faixas(df):
     """Contagem dos registros de cada faixa, sobre os filtros já aplicados."""
     if df is None or df.empty:
