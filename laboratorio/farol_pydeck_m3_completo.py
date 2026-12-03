@@ -2337,6 +2337,150 @@ def modal_corrigir_localizacao_os(ponto, ponto_original, registro_correcao=None)
                     st.error(f"Não foi possível restaurar a localização: {exc}")
 
 
+
+@st.dialog("🧪 Simular correção de coordenadas", width="large")
+def modal_simular_correcao_coordenadas_os(ponto, ponto_original):
+    """Aplica uma correção cartográfica somente nesta sessão do laboratório.
+
+    Nenhuma chamada ao Google Sheets, Supabase ou registrar_correcao ocorre
+    neste fluxo. A importação PONTOS e os registros reais são preservados.
+    """
+    chave = chave_ponto(ponto_original)
+    if not chave.startswith("OS:"):
+        st.error("A simulação exige uma O.S. com número/protocolo válido.")
+        return
+
+    numero = str(ponto.get("Nº da O.S", "") or "").strip()
+    simuladas = st.session_state.get("farol_pydeck_lab_correcoes_simuladas", {})
+    atual = simuladas.get(chave)
+    lat_atual = normalizar_coordenada(ponto.get("Latitude"), "lat")
+    lon_atual = normalizar_coordenada(ponto.get("Longitude"), "lon")
+    lat_original = normalizar_coordenada(ponto_original.get("Latitude"), "lat")
+    lon_original = normalizar_coordenada(ponto_original.get("Longitude"), "lon")
+
+    if st.session_state.get("farol_pydeck_lab_coord_sim_chave") != chave:
+        st.session_state["farol_pydeck_lab_coord_sim_chave"] = chave
+        st.session_state["farol_pydeck_lab_coord_sim_lat"] = (
+            f"{lat_atual:.7f}" if lat_atual is not None else ""
+        )
+        st.session_state["farol_pydeck_lab_coord_sim_lon"] = (
+            f"{lon_atual:.7f}" if lon_atual is not None else ""
+        )
+        st.session_state.pop("farol_pydeck_lab_coord_sim_previa", None)
+
+    st.write(f"**O.S. {numero}** · {ponto.get('Cidade', '')} · {ponto.get('Bairro', '')}")
+    st.info(
+        "Simulação local: nenhuma coordenada será salva no Módulo 3. "
+        "O mapa e os agrupamentos deste Ambiente de Teste serão recalculados."
+    )
+    if lat_original is not None and lon_original is not None:
+        st.caption(f"Coordenadas importadas: {lat_original:.7f}, {lon_original:.7f}")
+    if atual:
+        st.caption("Esta O.S. já possui uma correção simulada nesta sessão.")
+
+    with st.form("farol_pydeck_lab_coord_sim_form"):
+        c_lat, c_lon = st.columns(2)
+        with c_lat:
+            st.text_input("Nova latitude", key="farol_pydeck_lab_coord_sim_lat")
+        with c_lon:
+            st.text_input("Nova longitude", key="farol_pydeck_lab_coord_sim_lon")
+        preparar = st.form_submit_button("Pré-visualizar localização", type="primary")
+
+    if preparar:
+        try:
+            nova_lat = numero_coordenada(
+                st.session_state["farol_pydeck_lab_coord_sim_lat"], "lat"
+            )
+            nova_lon = numero_coordenada(
+                st.session_state["farol_pydeck_lab_coord_sim_lon"], "lon"
+            )
+            st.session_state["farol_pydeck_lab_coord_sim_previa"] = (
+                chave, nova_lat, nova_lon,
+            )
+        except ErroCoordenadasOS as erro:
+            st.session_state.pop("farol_pydeck_lab_coord_sim_previa", None)
+            st.error(f"Coordenadas inválidas: {erro}")
+
+    previa = st.session_state.get("farol_pydeck_lab_coord_sim_previa")
+    if previa and previa[0] == chave:
+        nova_lat, nova_lon = previa[1:]
+        import pydeck as pdk
+        marcadores = [{
+            "latitude": nova_lat, "longitude": nova_lon,
+            "cor": [234, 88, 12, 235], "nome": "Nova posição (simulação)",
+        }]
+        if lat_original is not None and lon_original is not None:
+            marcadores.append({
+                "latitude": lat_original, "longitude": lon_original,
+                "cor": [37, 99, 235, 225], "nome": "Posição importada",
+            })
+        st.pydeck_chart(
+            pdk.Deck(
+                layers=[pdk.Layer(
+                    "ScatterplotLayer", marcadores,
+                    get_position="[longitude, latitude]",
+                    get_fill_color="cor", get_radius=35,
+                    radius_min_pixels=7, radius_max_pixels=13,
+                    pickable=True,
+                )],
+                initial_view_state=pdk.ViewState(
+                    latitude=nova_lat, longitude=nova_lon, zoom=15,
+                ),
+                map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+                tooltip={"text": "{nome}"},
+            ),
+            height=320,
+            key="farol_pydeck_lab_coord_sim_mapa_" + chave.replace(":", "_"),
+        )
+        st.caption(
+            "Laranja: nova localização · Azul: posição importada. "
+            "Nesta etapa, informe as coordenadas nos campos; "
+            "o clique livre no fundo do PyDeck ainda não está habilitado."
+        )
+        distancia = (
+            distancia_metros(lat_original, lon_original, nova_lat, nova_lon)
+            if lat_original is not None and lon_original is not None else None
+        )
+        if distancia is not None:
+            st.caption(f"Deslocamento em relação à importação: {distancia:,.0f} m")
+        confirmar = True
+        if distancia is not None and distancia > 5000:
+            st.warning("Deslocamento superior a 5 km. Confira a localização.")
+            confirmar = st.checkbox(
+                "Confirmo que a nova posição está correta",
+                key="farol_pydeck_lab_coord_sim_confirma_distancia",
+            )
+        if st.button(
+            "Aplicar somente no mapa de teste", type="primary",
+            disabled=not confirmar, key="farol_pydeck_lab_coord_sim_aplicar",
+        ):
+            correcoes = dict(st.session_state.get(
+                "farol_pydeck_lab_correcoes_simuladas", {}
+            ))
+            correcoes[chave] = {
+                "ACAO": "CORRIGIR", "lat": nova_lat, "lon": nova_lon,
+            }
+            st.session_state["farol_pydeck_lab_correcoes_simuladas"] = correcoes
+            st.session_state["farol_pydeck_lab_coord_sim_resultado"] = (
+                f"O.S. {numero}: posição simulada aplicada somente nesta sessão."
+            )
+            st.session_state.pop("farol_pydeck_lab_coord_sim_previa", None)
+            st.session_state.pop("farol_pydeck_lab_coord_sim_chave", None)
+            st.rerun()
+
+    if atual and st.button(
+        "Desfazer correção simulada",
+        key="farol_pydeck_lab_coord_sim_desfazer",
+    ):
+        correcoes = dict(st.session_state.get(
+            "farol_pydeck_lab_correcoes_simuladas", {}
+        ))
+        correcoes.pop(chave, None)
+        st.session_state["farol_pydeck_lab_correcoes_simuladas"] = correcoes
+        st.session_state.pop("farol_pydeck_lab_coord_sim_chave", None)
+        st.rerun()
+
+
 def localizar_os_clicada_panorama(estado, df_pontos, tolerancia_m=8):
     """Identifica um marcador de O.S. clicado, sem confundir pontos distantes.
 
@@ -5497,12 +5641,22 @@ try:
     df_pontos = aplicar_correcoes(
         df_pontos, correcoes_coordenadas_os, chave_ponto
     )
+    # Simulações da sessão são sobrepostas às correções reais apenas no
+    # DataFrame do laboratório; nenhuma mutação é enviada às fontes externas.
+    df_pontos = aplicar_correcoes(
+        df_pontos,
+        st.session_state.get("farol_pydeck_lab_correcoes_simuladas", {}),
+        chave_ponto,
+    )
 except (ErroCoordenadasOS, gspread.exceptions.APIError) as exc:
     st.error(f"Não foi possível aplicar as correções manuais de coordenadas: {exc}")
     st.stop()
 mensagem_corrigida = st.session_state.pop("farol_pydeck_lab_coord_sucesso", None)
 if mensagem_corrigida:
     st.success(mensagem_corrigida)
+mensagem_simulada = st.session_state.pop("farol_pydeck_lab_coord_sim_resultado", None)
+if mensagem_simulada:
+    st.info(mensagem_simulada)
 
 if not df_pocos.empty:
     df_pocos = df_pocos.reindex(columns=CABECALHO_POCOS).fillna("")
@@ -5555,6 +5709,7 @@ with st.sidebar:
                 st.error(f"Não foi possível preparar a base local: {erro_importacao}")
             else:
                 st.session_state["farol_pydeck_lab_pontos_simulados"] = pontos_teste
+                st.session_state.pop("farol_pydeck_lab_correcoes_simuladas", None)
                 st.session_state["farol_pydeck_lab_tela"] = "mapa"
                 st.rerun()
         base_local_ativa = st.session_state.get("farol_pydeck_lab_pontos_simulados")
@@ -5562,6 +5717,7 @@ with st.sidebar:
             st.caption(f"Base local ativa: {len(base_local_ativa):,} O.S. únicas.")
             if st.button("Voltar aos dados originais do M3", key="farol_pydeck_lab_restaurar_pontos"):
                 st.session_state.pop("farol_pydeck_lab_pontos_simulados", None)
+                st.session_state.pop("farol_pydeck_lab_correcoes_simuladas", None)
                 st.rerun()
     if PODE_EDITAR_FAROL:
         if st.button("📥 Importação", width="stretch"):
@@ -5763,6 +5919,58 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
         k3.metric("Concentrações", len(concentracoes))
         k4.metric("Pontos operacionais próximos", len(proximidades))
 
+        with st.expander("🧪 Testar correção de coordenadas da O.S."):
+            st.caption(
+                "Localize pelo protocolo, pré-visualize e aplique uma posição "
+                "temporária no mapa. Nenhuma informação será salva na produção."
+            )
+            with st.form("farol_pydeck_lab_coord_sim_busca_form"):
+                os_para_simular = st.text_input(
+                    "Número da O.S.",
+                    key="farol_pydeck_lab_coord_sim_numero_busca",
+                ).strip()
+                buscar_simulacao = st.form_submit_button("Localizar O.S.")
+            if buscar_simulacao:
+                st.session_state["farol_pydeck_lab_coord_sim_busca_ativa"] = (
+                    normalizar_texto(os_para_simular)
+                )
+            codigo_simulado = st.session_state.get(
+                "farol_pydeck_lab_coord_sim_busca_ativa", ""
+            )
+            if codigo_simulado:
+                encontrados_simulacao = df_pontos.loc[
+                    df_pontos["Nº da O.S"].map(normalizar_texto) == codigo_simulado
+                ]
+                if len(encontrados_simulacao) == 1:
+                    os_simulacao = encontrados_simulacao.iloc[0].to_dict()
+                    if st.button(
+                        "Abrir simulador de coordenadas",
+                        key="farol_pydeck_lab_coord_sim_abrir_busca",
+                    ):
+                        origem = localizar_os_por_chave(
+                            df_pontos_importados, chave_ponto(os_simulacao)
+                        )
+                        modal_simular_correcao_coordenadas_os(
+                            os_simulacao, origem or os_simulacao
+                        )
+                elif encontrados_simulacao.empty:
+                    st.caption("O.S. não encontrada na data consultada.")
+                else:
+                    st.warning("Mais de uma O.S. encontrada com este número.")
+        simuladas_ativas = st.session_state.get(
+            "farol_pydeck_lab_correcoes_simuladas", {}
+        )
+        if simuladas_ativas:
+            st.caption(
+                f"🧪 {len(simuladas_ativas)} correção(ões) simulada(s) na sessão."
+            )
+            if st.button(
+                "Desfazer todas as correções simuladas",
+                key="farol_pydeck_lab_coord_sim_limpar_todas",
+            ):
+                st.session_state.pop("farol_pydeck_lab_correcoes_simuladas", None)
+                st.rerun()
+
         if PODE_EDITAR_FAROL:
             with st.expander("✏️ Corrigir coordenadas pelo número da O.S."):
                 # Formulário evita recalcular o mapa a cada tecla digitada.
@@ -5924,6 +6132,16 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                     f"{os_selecionada.get('Status OS', '—')}"
                 )
                 chave_os = chave_ponto(os_selecionada)
+                if st.button(
+                    "🧪 Simular correção desta O.S.",
+                    key="farol_pydeck_lab_coord_sim_abrir_selecionada",
+                ):
+                    origem_selecionada = localizar_os_por_chave(
+                        df_pontos_importados, chave_os
+                    )
+                    modal_simular_correcao_coordenadas_os(
+                        os_selecionada, origem_selecionada or os_selecionada
+                    )
                 raio_ativo = str(st.session_state.get("farol_pydeck_lab_v2_os_raio_aberto", "")) == chave_os
                 if st.button(
                     "Ocultar raio operacional da O.S." if raio_ativo
