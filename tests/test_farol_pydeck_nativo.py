@@ -92,6 +92,34 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertIn("LOGGER-1", js)
         self.assertIn("Raio operacional", js)
 
+    def test_raios_da_concentracao_e_os_tem_cores_distintas(self):
+        os_df, concent, pocos, loggers, bairros, eventos = dados()
+        mapa = criar_mapa(
+            bairros, os_df, pocos, loggers, concent, pd.DataFrame(),
+            ponto_foco_operacional=os_df.iloc[0].to_dict(),
+            raio_foco_operacional=750,
+        )
+        circulos = {item["grupo"]: item for item in mapa.raios}
+        self.assertEqual(circulos["Concentrações"]["cor"][:3], [124, 58, 237])
+        self.assertEqual(circulos["Raio da O.S."]["cor"][:3], [14, 165, 233])
+        self.assertNotEqual(
+            circulos["Concentrações"]["preenchimento"],
+            circulos["Raio da O.S."]["preenchimento"],
+        )
+        camada = next(
+            x for x in json.loads(mapa.montar(
+                ativas={"O.S.", "Concentrações", "Raio da O.S."}
+            ).to_json())["layers"] if x.get("id") == "farol_nativo_raios"
+        )
+        self.assertEqual(camada["getFillColor"], "@@=preenchimento")
+        self.assertEqual(camada["getLineColor"], "@@=cor")
+        self.assertEqual(len(camada["data"]), 2)
+
+    def test_mapa_continuo_adota_o_mesmo_estilo_do_raio_da_os(self):
+        laboratorio = (ROOT / "laboratorio" / "farol_pydeck_m3_completo.py").read_text("utf-8")
+        self.assertIn('"cor": COR_RAIO_OS, "preenchimento": FUNDO_RAIO_OS', laboratorio)
+        self.assertIn('"grupo": "Raio da O.S."', laboratorio)
+
     def test_rotulos_reduzem_tamanho_em_zoom_distante(self):
         os_df, concent, pocos, loggers, bairros, eventos = dados()
         mapa = criar_mapa(
