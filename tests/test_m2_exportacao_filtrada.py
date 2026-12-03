@@ -101,8 +101,11 @@ class TestarExportacaoFiltrada(unittest.TestCase):
             CODIGO.index("# ÁREA PRINCIPAL"),
         )
         self.assertEqual(CODIGO.count("df_filtrado = mp_filtrar_selecao("), 1)
-        self.assertEqual(CODIGO.count("df_all = carregar_dados()"), 1)
-        self.assertNotIn("\\ndf = carregar_dados()", CODIGO)
+        painel_filtros = CODIGO[
+            CODIGO.index("with st.sidebar:"):CODIGO.index("# ÁREA PRINCIPAL")
+        ]
+        self.assertEqual(painel_filtros.count("df_all = carregar_dados()"), 1)
+        self.assertNotIn("df = carregar_dados()", CODIGO[CODIGO.index("# ÁREA PRINCIPAL"):])
 
     def test_periodo_mais_local_mais_faixa_sem_dados_extras(self):
         recorte = selecionar_periodo(base_teste(), date(2026, 12, 2), date(2026, 12, 3))
