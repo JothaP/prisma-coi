@@ -8,6 +8,7 @@ import pandas as pd
 from farol_pydeck_nativo import (
     MapaDeckFarol, criar_mapa, criar_mapa_panorama_v2,
     _feicoes_bairro, _feicoes_evento, _posicionar_rotulos,
+    focar_concentracao,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -72,6 +73,44 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertIn("farol_nativo_raios", deck_json)
         self.assertIn("farol_nativo_poligonos", deck_json)
         self.assertIn("THE C001", deck_json)
+
+    def test_foco_de_concentracao_altera_apenas_vista_inicial(self):
+        os_df, concent, pocos, loggers, bairros, eventos = dados()
+        mapa = criar_mapa(
+            bairros, os_df, pocos, loggers, concent, pd.DataFrame(),
+        )
+        posicao_original = list(mapa.location)
+        zoom_original = mapa.options.get("zoom")
+        camadas_originais = list(mapa.pontos)
+        self.assertTrue(focar_concentracao(mapa, concent, "THE C001", zoom=15))
+        self.assertEqual(mapa.location, [-5.09, -42.8])
+        self.assertEqual(mapa.options["zoom"], 15)
+        self.assertEqual(mapa.pontos, camadas_originais)
+        view = json.loads(mapa.montar().to_json())["initialViewState"]
+        self.assertEqual(view["latitude"], -5.09)
+        self.assertEqual(view["longitude"], -42.8)
+        self.assertEqual(view["zoom"], 15)
+        self.assertFalse(focar_concentracao(mapa, concent, "THE C999"))
+        self.assertEqual(mapa.location, [-5.09, -42.8])
+        self.assertEqual(mapa.options["zoom"], 15)
+        self.assertFalse(focar_concentracao(mapa, concent, ""))
+        self.assertEqual(mapa.pontos, camadas_originais)
+        self.assertTrue(posicao_original or zoom_original is not None)
+
+    def test_foco_recusa_coordenadas_invalidas(self):
+        os_df, concent, pocos, loggers, bairros, eventos = dados()
+        mapa = criar_mapa(
+            bairros, os_df, pocos, loggers, concent, pd.DataFrame(),
+        )
+        posicao = list(mapa.location)
+        zoom = mapa.options.get("zoom")
+        invalidas = pd.DataFrame([{
+            "ID_CONCENTRACAO": "THE C001",
+            "LATITUDE": float("nan"), "LONGITUDE": -42.8,
+        }])
+        self.assertFalse(focar_concentracao(mapa, invalidas, "THE C001"))
+        self.assertEqual(mapa.location, posicao)
+        self.assertEqual(mapa.options.get("zoom"), zoom)
 
     def test_detalhe_com_pocos_loggers_e_raio_os(self):
         os_df, concent, pocos, loggers, bairros, eventos = dados()
