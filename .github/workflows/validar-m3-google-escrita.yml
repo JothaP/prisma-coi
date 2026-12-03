@@ -1,0 +1,35 @@
+name: Validar Escrita Google Sheets - Farol M3
+
+on:
+  push:
+    paths:
+      - 'pages/3_Farol_Operacional.py'
+      - 'tests/test_m3_google_escrita_oauth.py'
+      - '.github/workflows/validar-m3-google-escrita.yml'
+  pull_request:
+    paths:
+      - 'pages/3_Farol_Operacional.py'
+      - 'tests/test_m3_google_escrita_oauth.py'
+      - '.github/workflows/validar-m3-google-escrita.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Instalar dependências mínimas de teste
+        run: python -m pip install 'pandas>=2.2,<3' 'gspread>=6,<7'
+      - name: Validar sintaxe do módulo em produção
+        run: python -m py_compile pages/3_Farol_Operacional.py tests/test_m3_google_escrita_oauth.py
+      - name: Verificar credenciais e substituição sem limpeza antecipada
+        run: python -m unittest discover -s tests -p 'test_m3_google_escrita_oauth.py' -v
+      - name: Regressão do histórico operacional
+        run: python -m unittest discover -s tests -p 'test_farol_historico.py' -v
