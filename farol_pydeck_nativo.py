@@ -435,7 +435,7 @@ class MapaDeckFarol:
                     # o zoom, evitando caixas gigantes sobre o mapa regional.
                     # Perto do nível urbano (zoom ~15), mantêm 12 px e o
                     # fundo na cor do marcador com letras brancas.
-                    get_size=62, size_units="meters",
+                    get_size=62, size_units=pdk.types.String("meters"),
                     size_min_pixels=0, size_max_pixels=12,
                     font_weight=700, get_color=[255, 255, 255, 255],
                     background=True, get_background_color="cor_rotulo",
