@@ -84,6 +84,7 @@ import sys
 if str(MP_RAIZ) not in sys.path:
     sys.path.insert(0, str(MP_RAIZ))
 from sai_pressao_importacao import converter_bruta, ler_arquivo
+from mp_kpi_pressao import media_pressao_mca
 
 
 # Mesma classificação e mesmas cores dos marcadores do Módulo 1.
@@ -1740,7 +1741,10 @@ if not df_filtrado.empty:
         ]
     )
 
-    k1, k2, k3, k4 = st.columns(4)
+    # Os indicadores utilizam exatamente os mesmos registros do mapa,
+    # respeitando período, município, ponto/bairro e faixa de MCA.
+    media_mca = media_pressao_mca(df_filtrado)
+    k1, k2, k3, k4, k5 = st.columns(5)
 
     k1.metric(
         "Total de Ocorrências",
@@ -1760,6 +1764,16 @@ if not df_filtrado.empty:
     k4.metric(
         "Normais (> 5 MCA)",
         normais
+    )
+
+    k5.metric(
+        "Pressão média (mca)",
+        f"{media_mca:.2f}".replace(".", ",") if media_mca is not None else "—",
+        help=(
+            "Média aritmética das medições válidas exibidas no período e "
+            "nos filtros escolhidos. Leituras de 0 mca são incluídas; "
+            "valores ausentes ou inválidos não entram no cálculo."
+        ),
     )
 
 else:
