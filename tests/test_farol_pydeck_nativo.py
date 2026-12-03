@@ -7,7 +7,7 @@ import pandas as pd
 
 from farol_pydeck_nativo import (
     MapaDeckFarol, criar_mapa, criar_mapa_panorama_v2,
-    _feicoes_bairro, _feicoes_evento,
+    _feicoes_bairro, _feicoes_evento, _posicionar_rotulos,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -104,6 +104,43 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertEqual(camada["sizeUnits"], "meters")
         self.assertEqual(camada["sizeMaxPixels"], 12)
         self.assertEqual(camada["getBackgroundColor"], "@@=cor_rotulo")
+        self.assertEqual(camada["getTextAnchor"], "@@=ancora_rotulo")
+        self.assertEqual(camada["getAlignmentBaseline"], "center")
+
+    def test_rotulos_alinhados_junto_aos_pinos(self):
+        # O primeiro rótulo deve começar 3 px depois da borda do ícone,
+        # e não dezenas de pixels acima ou abaixo do marcador.
+        pontos = [
+            {"latitude": -5.0900, "longitude": -42.8000,
+             "rotulo": "PL-THE-PC0316"},
+            {"latitude": -5.0910, "longitude": -42.8010,
+             "rotulo": "FFDE1A"},
+        ]
+        rotulos = _posicionar_rotulos(pontos)
+        self.assertEqual(len(rotulos), 2)
+        for rotulo in rotulos:
+            self.assertEqual(rotulo["ancora_rotulo"], "start")
+            self.assertEqual(rotulo["offset_rotulo"], [18, -14])
+
+    def test_rotulos_proximos_sem_deslocamento_excessivo(self):
+        # Para equipamentos muito próximos, alternar o lado da etiqueta
+        # ou omitir o excesso, mas não enviar texto para longe do ícone.
+        pontos = [
+            {"latitude": -5.0900, "longitude": -42.8000,
+             "rotulo": "PL-THE-PC0169"},
+            {"latitude": -5.0900, "longitude": -42.80007,
+             "rotulo": "PL-THE-PC0032"},
+            {"latitude": -5.0900, "longitude": -42.80014,
+             "rotulo": "FFDE1A"},
+        ]
+        rotulos = _posicionar_rotulos(pontos)
+        self.assertTrue(rotulos)
+        self.assertLessEqual(len(rotulos), len(pontos))
+        for rotulo in rotulos:
+            dx, dy = rotulo["offset_rotulo"]
+            self.assertLessEqual(abs(dx), 18)
+            self.assertLessEqual(abs(dy), 42)
+            self.assertIn(rotulo["ancora_rotulo"], {"start", "end", "middle"})
 
     def test_coordenada_remota_nao_afasta_enquadramento(self):
         os_df, concent, pocos, loggers, bairros, eventos = dados()
