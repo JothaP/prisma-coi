@@ -4350,16 +4350,43 @@ def modal_importacao():
                     "na aba PONTOS, respeitando a janela móvel de 8 dias se o histórico estiver ativo."
                 )
                 if st.button("Importar O.S. para PONTOS", type="primary", key="btn_importar_os"):
-                    # Valida o lote completo ANTES de executar qualquer escrita.
-                    if ler_controle_historico_v2().get("ativo") == "SIM":
-                        preparados = validar_importacao_diaria_v2(preparados)
-                    inseridas, total = upsert_pontos(preparados)
-                    registrar_atualizacao_base("PONTOS")
-                    st.success(
-                        f"Importação concluída: {inseridas:,} O.S. únicas processadas "
-                        f"de {len(arquivos_os)} arquivo(s). PONTOS contém {total:,} registros."
-                    )
-                    st.rerun()
+                    etapa_importacao_os = "validação do histórico"
+                    try:
+                        # Valida o lote completo ANTES de executar qualquer escrita.
+                        if ler_controle_historico_v2().get("ativo") == "SIM":
+                            preparados = validar_importacao_diaria_v2(preparados)
+                        etapa_importacao_os = "gravação de PONTOS"
+                        inseridas, total = upsert_pontos(preparados)
+                        etapa_importacao_os = "registro da última atualização"
+                        registrar_atualizacao_base("PONTOS")
+                    except gspread.exceptions.APIError as erro_google:
+                        if "insufficient authentication scopes" in str(erro_google).lower():
+                            st.error(
+                                "O Google Sheets recusou uma operação de escrita: "
+                                "HTTP 403 — escopos de autenticação insuficientes."
+                            )
+                            st.info(
+                                "O código já solicita escopos de escrita. Verifique a "
+                                "credencial gcp_json no painel Secrets do Streamlit Cloud, "
+                                "se a conta de serviço continua autorizada na planilha "
+                                "do Farol e reinicie a aplicação após corrigir as "
+                                "credenciais. Não compartilhe o conteúdo de gcp_json."
+                            )
+                        else:
+                            st.error(f"Erro de comunicação com o Google Sheets: {erro_google}")
+                        st.caption(f"Operação interrompida em: {etapa_importacao_os}.")
+                        if etapa_importacao_os != "validação do histórico":
+                            st.warning(
+                                "Antes de repetir a importação, confira a aba PONTOS: "
+                                "a gravação pode ter sido parcial ou concluída antes "
+                                "da falha de uma operação subsequente."
+                            )
+                    else:
+                        st.success(
+                            f"Importação concluída: {inseridas:,} O.S. únicas processadas "
+                            f"de {len(arquivos_os)} arquivo(s). PONTOS contém {total:,} registros."
+                        )
+                        st.rerun()
             except Exception as erro:
                 st.error(f"Erro no lote de O.S.: {erro}")
 
