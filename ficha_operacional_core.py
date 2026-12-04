@@ -295,7 +295,7 @@ def display_localities(r):
     return ', '.join(out)
 
 # 2. PDF vetorial — os mesmos blocos medidos são desenhados -------------------
-BLUE=HexColor('#0027BD'); CYAN=HexColor('#9DEEE7'); TEXT=HexColor('#17223B'); MUTED=HexColor('#5C697D'); LINE=HexColor('#D6DEE8'); SOFT=HexColor('#F3F6F9'); SOFTBLUE=HexColor('#EDF3FE')
+BLUE=HexColor('#0027BD'); CYAN=HexColor('#9DEEE7'); TEXT=HexColor('#17223B'); MUTED=HexColor('#5C697D'); LINE=HexColor('#E0E6EE'); SOFT=HexColor('#F6F8FA'); SOFTBLUE=HexColor('#EDF3FE')
 STATUS_COLORS=[HexColor('#CE3649'),HexColor('#2367D1'),HexColor('#15845E')]
 W,H=landscape(A4); M=33; PW=W-2*M; TOP=H-61; BOTTOM=31; USE=TOP-BOTTOM; GAP=10; SAFETY=3
 REG='Helvetica'; BOLD='Helvetica-Bold'; SIZE=8; LEAD=10; INNER=PW-20
@@ -339,7 +339,7 @@ def box(c,x,y,w,h,fill=white,stroke=LINE,r=5):
 def gradient(c,x,y,w,h,cover=False):
     c.saveState(); p=c.beginPath(); p.rect(x,y,w,h); c.clipPath(p,stroke=0,fill=0)
     c.linearGradient(x,y,x+w,y,[BLUE,CYAN],extend=True)
-    c.setStrokeColor(white); c.setStrokeAlpha(.25 if cover else .4); c.setLineWidth(26 if cover else 12)
+    c.setStrokeColor(white); c.setStrokeAlpha(.13 if cover else .18); c.setLineWidth(22 if cover else 10)
     cx=x+w-6; cy=y+h/2
     for r in ((135,185,235,285) if cover else (44,80,116)):
         c.circle(cx,cy,r,stroke=1,fill=0)
@@ -354,50 +354,75 @@ def header(c,title,subtitle,page,demo):
 def draw_cover(c,p,page=1,emissao=None):
     gradient(c,0,0,W,H,True)
     t(c,58,H-94,'CONTROLE OPERACIONAL',10,BOLD,white)
-    t(c,58,H-145,'ACOMPANHAMENTO DE',27,BOLD,white); t(c,58,H-178,'PONTOS CRÍTICOS',27,BOLD,white)
-    c.setStrokeColor(CYAN); c.setLineWidth(5); c.line(58,H-198,190,H-198)
+    t(c,58,H-145,'ACOMPANHAMENTO DE',27,BOLD,white)
+    t(c,58,H-178,'PONTOS CRÍTICOS',27,BOLD,white)
+    c.setStrokeColor(CYAN); c.setLineWidth(4); c.line(58,H-198,190,H-198)
     t(c,58,H-238,'Abastecimento de Água',15,REG,white)
     t(c,58,H-278,'Panorama consolidado das áreas em acompanhamento',10,REG,white)
     if p['demonstracao']: t(c,58,H-305,'DADOS DE DEMONSTRAÇÃO — NÃO OPERACIONAIS',10,BOLD,white)
-    x=W-253; box(c,x,55,205,75,white,white,11); t(c,x+16,108,'COMPETÊNCIA',8,BOLD,BLUE)
-    value=(emissao or hoje_operacional()).strftime('%d/%m/%Y')
-    t(c,x+16,78,value,18,BOLD,BLUE); t(c,W-M,12,f'Página {page}',7,REG,white,'right')
-    # A marca azul precisa de fundo branco para contraste sobre o gradiente.
-    # A inclusão é exclusiva da capa e mantém a proporção original do PNG.
+    # Uma única faixa neutra, contínua, substitui as duas caixas isoladas.
+    # Preserva o PNG institucional original, com sua transparência e proporção.
+    c.setFillColor(HexColor('#F7FAFC')); c.rect(0,0,W,110,stroke=0,fill=1)
+    c.setFillColor(CYAN); c.rect(0,110,W,2,stroke=0,fill=1)
     logo_path=Path(__file__).resolve().parent/'assets'/'logos'/'logo_aguas_de_teresina.png'
     if logo_path.is_file():
         logo=ImageReader(str(logo_path))
         iw,ih=logo.getSize()
-        scale=min(138/iw,43/ih)
+        scale=min(148/iw,43/ih)
         lw,lh=iw*scale,ih*scale
-        lx,ly=58,40
-        box(c,lx,ly,154,59,white,white,7)
-        c.drawImage(logo,lx+(154-lw)/2,ly+(59-lh)/2,width=lw,height=lh,mask='auto')
+        c.drawImage(logo,58,55-lh/2,width=lw,height=lh,mask='auto')
+    value=(emissao or hoje_operacional()).strftime('%d/%m/%Y')
+    t(c,W-58,76,'COMPETÊNCIA',8,BOLD,MUTED,'right')
+    t(c,W-58,49,value,19,BOLD,BLUE,'right')
+    t(c,W-M,12,f'Página {page}',7,REG,MUTED,'right')
 
-def marker(c,x,y,status,show_text=False):
+def marker(c,x,y,status,show_text=False,radius=6):
+    """Marcadores vetoriais reutilizados em status geral, atividades e legenda."""
     if status not in STATUS_OPTIONS:
-        t(c,x,y-3,'—',9,REG,MUTED,'center'); return
-    idx=STATUS_OPTIONS.index(status); c.saveState(); c.setFillColor(STATUS_COLORS[idx]); c.circle(x,y,6,stroke=0,fill=1)
+        c.saveState(); c.setStrokeColor(MUTED); c.setLineWidth(.8)
+        c.circle(x,y,radius-.5,stroke=1,fill=0); c.restoreState()
+        if show_text:t(c,x+radius+4,y-2.5,'Não informado',8)
+        return
+    idx=STATUS_OPTIONS.index(status)
+    # Escala o símbolo inteiro; evita traços desproporcionais em atividades.
+    c.saveState(); c.translate(x,y); c.scale(radius/6,radius/6)
+    c.setFillColor(STATUS_COLORS[idx]); c.circle(0,0,6,stroke=0,fill=1)
     c.setStrokeColor(white); c.setLineWidth(1.35); c.setLineCap(1)
     if idx==0:
-        c.line(x-2.5,y-2.5,x+2.5,y+2.5); c.line(x-2.5,y+2.5,x+2.5,y-2.5)
+        c.line(-2.5,-2.5,2.5,2.5); c.line(-2.5,2.5,2.5,-2.5)
     elif idx==1:
-        c.arc(x-3.3,y-3.3,x+3.3,y+3.3,30,245); c.line(x,y,x,y+2.1); c.line(x,y,x+2,y)
+        c.arc(-3.3,-3.3,3.3,3.3,30,245); c.line(0,0,0,2.1); c.line(0,0,2,0)
     else:
-        p=c.beginPath(); p.moveTo(x-3,y); p.lineTo(x-1,y-2); p.lineTo(x+3,y+2.5); c.drawPath(p)
+        p=c.beginPath(); p.moveTo(-3,0); p.lineTo(-1,-2); p.lineTo(3,2.5); c.drawPath(p)
     c.restoreState()
-    if show_text: t(c,x+10,y-2.5,status,8)
+    if show_text:t(c,x+radius+4,y-2.5,status,8)
+
+def linhas_atividades_pdf(registro,largura):
+    """Cada atividade tem um marcador só, inclusive em quebras de linha/página."""
+    linhas=[]; marcadores={}
+    for item in atividades_edicao(registro):
+        marcadores[len(linhas)]=item['status']
+        linhas.extend(wrap(item['descricao'],largura-25))
+    return linhas or ['—'],marcadores
 
 def table_header(c,x,top,widths,labels):
     c.setFillColor(BLUE); c.rect(x,top-16,sum(widths),16,fill=1,stroke=0)
     for w,label in zip(widths,labels): t(c,x+7,top-11,label,7,BOLD,white); x+=w
     return top-16
 
-def table_row(c,x,top,widths,columns,height,shade=False,center=(),status=None):
-    c.setFillColor(SOFT if shade else white); c.setStrokeColor(LINE); c.setLineWidth(.45); c.rect(x,top-height,sum(widths),height,fill=1,stroke=1)
+def table_row(c,x,top,widths,columns,height,shade=False,center=(),status=None,activity_markers=None,verification=False):
+    c.setFillColor(SOFT if shade else white); c.setStrokeColor(LINE); c.setLineWidth(.35); c.rect(x,top-height,sum(widths),height,fill=1,stroke=1)
     for j,(w,ls) in enumerate(zip(widths,columns)):
         if j: c.line(x,top-height,x,top)
         if status is not None and j==1: marker(c,x+w/2,top-height/2,status)
+        elif j==2 and activity_markers is not None:
+            lines_draw(c,x+18,top-3,ls)
+            for i,s in activity_markers.items():marker(c,x+10,top-8-i*LEAD,s,radius=3.4)
+        elif verification and j==1 and ls and ls[0] in ('Sim','Não'):
+            # Sim/Não permanece escrito; cor e símbolo são complementares.
+            v=ls[0]; xx=x+w/2
+            marker(c,xx-13,top-8,'Concluído' if v=='Sim' else 'Pendente',radius=3.4)
+            t(c,xx-6,top-11,v,8,REG,TEXT)
         elif j in center: lines_draw(c,x+w/2,top-3,ls,align='center')
         else: lines_draw(c,x+7,top-3,ls,font=BOLD if status is not None and j==0 else REG)
         x+=w
@@ -413,21 +438,25 @@ def draw_summary(c,p,page):
             vals=[len(records)]+[sum(r['resumo']['status']==s for r in records) for s in STATUS_OPTIONS]
             cw=(PW-21)/4
             for i,(label,val,col) in enumerate(zip(['TOTAL','PENDENTES','EM ANDAMENTO','CONCLUÍDOS'],vals,[BLUE]+STATUS_COLORS)):
-                x=M+i*(cw+7); box(c,x,y-30,cw,30,SOFT); c.setFillColor(col); c.rect(x,y-30,4,30,stroke=0,fill=1); t(c,x+12,y-12,label,7,BOLD,col); t(c,x+cw-10,y-23,val,14,BOLD,col,'right')
-            y-=43
+                x=M+i*(cw+7); c.setFillColor(SOFT); c.roundRect(x,y-34,cw,34,4,stroke=0,fill=1); c.setFillColor(col); c.rect(x,y-2,cw,2,stroke=0,fill=1); t(c,x+9,y-14,label,7,BOLD,MUTED); t(c,x+cw-10,y-27,val,18,BOLD,col,'right')
+            y-=47
         y=table_header(c,M,y,widths,['BAIRROS','STATUS','ATIVIDADES','ATUALIZAÇÃO'])
     def finish():
         nonlocal page,first
         t(c,M,BOTTOM+5,'Legenda:',7,REG,MUTED)
-        for i,s in enumerate(STATUS_OPTIONS): marker(c,M+57+125*i,BOTTOM+8,s,True)
+        for i,s in enumerate([*STATUS_OPTIONS,'Não informado']): marker(c,M+57+125*i,BOTTOM+8,s,True)
         c.showPage(); page+=1; first=False
     start()
     if not records: t(c,M+7,y-15,'Nenhum acompanhamento registrado.',9,REG,MUTED)
     for i,r in enumerate(records):
-        s=r['resumo']; a=[]
-        for act in s['atividades']: a.extend(wrap('• '+act,widths[2]-14))
-        a=a or ['—']; n=wrap(r['bairro'],widths[0]-14,BOLD); d=wrap(s['data_atualizacao'],widths[3]-14)
+        s=r['resumo']; a,marcas=linhas_atividades_pdf(r,widths[2])
+        n=wrap(r['bairro'],widths[0]-14,BOLD); d=wrap(s['data_atualizacao'],widths[3]-14)
         columns=[n,[],a,d]; total=max(map(len,columns)); pos=0
+        # Acompanhamentos curtos ficam inteiros se couberem em uma página nova.
+        h_integral=max(19,total*LEAD+7)
+        capacidade_nova=TOP-16-(BOTTOM+24)
+        if h_integral<=capacidade_nova and h_integral>y-(BOTTOM+24):
+            finish(); start()
         while pos<total:
             available=y-(BOTTOM+24); maxlines=int((available-7)//LEAD)
             if maxlines<1: finish(); start(); continue
@@ -435,7 +464,8 @@ def draw_summary(c,p,page):
             if h>available: finish(); start(); continue
             chunk=[ls[pos:pos+take] for ls in columns]
             if pos and not chunk[0]: chunk[0]=wrap('(continuação)',widths[0]-14,BOLD)[:take]
-            y=table_row(c,M,y,widths,chunk,h,i%2==1,center=(3,),status=s['status']); pos+=take
+            marcadores={k-pos:v for k,v in marcas.items() if pos<=k<pos+take}
+            y=table_row(c,M,y,widths,chunk,h,i%2==1,center=(3,),status=s['status'],activity_markers=marcadores); pos+=take
             if pos<total: finish(); start()
     finish(); return page
 
@@ -456,15 +486,19 @@ def label_block(label,values):
         blocks.append(Block(h,draw))
     return blocks
 
-def bands(fields):
-    gap=6; cw=(INNER-3*gap)/4; labels=[wrap(k,cw-12,BOLD,7) for k,v in fields]; vals=[wrap(v,cw-12) for k,v in fields]; lh=max(map(len,labels))*8
+def bands(fields,operational=False):
+    gap=6; cw=(INNER-3*gap)/4; labels=[wrap(k,cw-12,BOLD,7) for k,v in fields]
+    sizes=[11 if operational and j<3 else 8 for j in range(4)]
+    fonts=[BOLD if operational and j<3 else REG for j in range(4)]
+    leads=[13 if operational else LEAD]*4
+    vals=[wrap(v,cw-12,fonts[j],sizes[j]) for j,(k,v) in enumerate(fields)]; lh=max(map(len,labels))*8
     # For unusually long period strings, split across multiple bands instead of reducing fonts.
     blocks=[]; total=max(map(len,vals))
     for off in range(0,total,30):
-        sub=[v[off:off+30] for v in vals]; h=lh+max(map(len,sub))*LEAD+10
+        sub=[v[off:off+30] for v in vals]; h=lh+max(len(ls)*leads[j] for j,ls in enumerate(sub))+13
         def draw(c,x,y,sub=sub,h=h):
             for j,(lab,ls) in enumerate(zip(labels,sub)):
-                xx=x+j*(cw+gap); box(c,xx,y-h+3,cw,h-3,SOFT); lines_draw(c,xx+6,y-4,lab,7,8,BOLD,BLUE); lines_draw(c,xx+6,y-4-lh,ls)
+                xx=x+j*(cw+gap); box(c,xx,y-h+3,cw,h-3,SOFTBLUE if operational else SOFT,LINE,4); lines_draw(c,xx+6,y-5,lab,7,8,BOLD,BLUE if operational else MUTED); lines_draw(c,xx+6,y-7-lh,ls,sizes[j],leads[j],fonts[j],BLUE if operational and j<3 else TEXT)
         blocks.append(Block(h,draw))
     return blocks
 
@@ -478,7 +512,7 @@ def asset_blocks(assets):
         n=max(map(len,cols))
         for off in range(0,n,35):
             chunk=[ls[off:off+35] for ls in cols]; h=max(15,max(map(len,chunk))*LEAD+4)
-            def draw(c,x,y,chunk=chunk,h=h,i=i): table_row(c,x,y,ASSET_WIDTHS,chunk,h,i%2==1,center=(1,2))
+            def draw(c,x,y,chunk=chunk,h=h,i=i,off=off): table_row(c,x,y,ASSET_WIDTHS,chunk,h,i%2==1,center=(1,2),verification=off==0)
             out.append(Block(h,draw,'asset'))
     return out
 
@@ -490,14 +524,14 @@ def title_blocks(r):
             lines_draw(c,x,y-2,sub,12,14,BOLD,BLUE)
             if off==0:
                 for j,(label,val) in enumerate([('RECLAMAÇÕES DO DIA',d['reclamacoes_dia']),('RECLAMAÇÕES MENSAIS',d['reclamacoes_mensais'])]):
-                    xx=x+INNER-196+j*100; box(c,xx,y-25,96,25,white,CYAN); t(c,xx+48,y-9,label,6.1,BOLD,BLUE,'center'); t(c,xx+48,y-20,fmt_num(val),11,BOLD,BLUE,'center')
+                    xx=x+INNER-196+j*100; box(c,xx,y-25,96,25,SOFTBLUE,LINE,4); t(c,xx+48,y-9,label,6.1,BOLD,MUTED,'center'); t(c,xx+48,y-21,fmt_num(val),12,BOLD,BLUE,'center')
         out.append(Block(h,draw))
     return out
 
 def detail_blocks(r):
     d=r['detalhes']; out=title_blocks(r)
     out+=bands([('ÁREA DE ABRANGÊNCIA',d['area_abrangencia']),('ECONOMIAS ATIVAS (APROXIMADO)',fmt_num(d['economias_ativas'])),('TIPO DE ABASTECIMENTO',d['tipo_abastecimento']),('ATUALIZAÇÃO',d['data_atualizacao'])])
-    out+=bands([('PRESSÃO MÉDIA',pressure(d['pressao_media'])),('MENOR PRESSÃO',pressure(d['pressao_minima'])),('MAIOR PRESSÃO',pressure(d['pressao_maxima'])),('PERÍODO DAS AFERIÇÕES',d['periodo_afericoes'])])
+    out+=bands([('PRESSÃO MÉDIA',pressure(d['pressao_media'])),('MENOR PRESSÃO',pressure(d['pressao_minima'])),('MAIOR PRESSÃO',pressure(d['pressao_maxima'])),('PERÍODO DAS AFERIÇÕES',d['periodo_afericoes'])],operational=True)
     loc=display_localities(r)
     if loc: out+=label_block('LOCALIDADES ABRANGIDAS',loc)
     out+=asset_blocks(d['ativos']) if d['ativos'] else label_block('ATIVOS NA REGIÃO','—')

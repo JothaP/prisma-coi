@@ -124,7 +124,7 @@ def test_logo_institucional_exclusiva_da_capa(tmp_path):
         rect=fitz.Rect(images[0]["bbox"])
         assert rect.x0>=58 and rect.x1<=212
         assert rect.y0>=doc[0].rect.height-99
-        assert rect.y1<=doc[0].rect.height-40
+        assert rect.y1<=doc[0].rect.height-30
         assert abs(rect.width/rect.height-iw/ih)<0.01
         assert all(not logos(page) for page in doc[1:])
         # Renderização de todas as páginas para detectar falhas no PDF.
@@ -147,9 +147,54 @@ def test_status_individual_preserva_pdf_e_legado(tmp_path):
     assert normalize_project(q)==q and q["fichas"]==p["fichas"]
     h=historico_registro([{"revisao":1,"dados":p},{"revisao":2,"dados":q}],sid,"resumos")
     assert h[0]["campos"]==["atividades_detalhes"]
-    # Mesmo conteúdo e pixels renderizados em todas as páginas.
+    # Metadados mudam somente os marcadores da página de resumo.
     with fitz.open(generate_pdf(p,tmp_path/"antes.pdf",emissao=date(2026,12,4))) as a, fitz.open(generate_pdf(q,tmp_path/"depois.pdf",emissao=date(2026,12,4))) as b:
         assert len(a)==len(b)
-        for pa,pb in zip(a,b):
+        for i,(pa,pb) in enumerate(zip(a,b)):
             assert pa.get_text()==pb.get_text()
-            assert pa.get_pixmap().samples==pb.get_pixmap().samples
+            if i==1:
+                assert pa.get_pixmap().samples!=pb.get_pixmap().samples
+                assert "Não informado" in pb.get_text()
+            else:
+                assert pa.get_pixmap().samples==pb.get_pixmap().samples
+
+
+def test_pdf_marcadores_e_paginacao_extensa(tmp_path):
+    from datetime import date
+    from ficha_operacional_core import atividades_edicao,linhas_atividades_pdf,PW,LEAD,BOTTOM,STATUS_COLORS
+    p=new_project()
+    descricoes=["ATIVIDADE_%03d "%i+("verificação operacional detalhada "*8) for i in range(65)]
+    p,sid=upsert_record(p,resumo(["AREA_EXTENSA"],atividades=descricoes),collection="resumos")
+    r=find_record(p,sid,"resumos"); itens=atividades_edicao(r)
+    for i,item in enumerate(itens):item["status"]=["Pendente","Em andamento","Concluído","Não informado"][i%4]
+    p,_=upsert_record(p,{**r,"resumo":{**r["resumo"],"atividades_detalhes":itens}},sid,collection="resumos")
+    linhas,marcas=linhas_atividades_pdf(find_record(p,sid,"resumos"),PW*.5)
+    assert len(marcas)==65 and len(linhas)>65
+    assert list(marcas.values())==[a["status"] for a in itens]
+    ativos=[{"ativo":"ATIVO_%03d"%i+" descrição extensa "*8,"verificado":"Sim" if i%2==0 else "Não","data_verificacao":"04/12/2026" if i%2==0 else ""} for i in range(32)]
+    p,_=upsert_record(p,detalhe(["AREA_DETALHADA"],ativos=ativos,pressao_minima=0,pressao_media=5,pressao_maxima=12,periodo_afericoes="28/11/2026 a 04/12/2026",observacoes="OBS_LONGA "+"registro operacional "*500))
+    with fitz.open(generate_pdf(p,tmp_path/"extenso.pdf",emissao=date(2026,12,4))) as doc:
+        assert len(doc)>5
+        resumo_paginas=[pg for pg in doc if "RESUMO GERAL" in pg.get_text()]
+        assert len(resumo_paginas)>1
+        all_text="\n".join(pg.get_text() for pg in doc)
+        for i in range(65):assert all_text.count("ATIVIDADE_%03d"%i)==1
+        for i in range(32):assert all_text.count("ATIVO_%03d"%i)==1
+        for pg in resumo_paginas:assert "Não informado" in pg.get_text()
+        for pg in doc:
+            assert pg.get_pixmap().width>0
+            for x0,y0,x1,y1,*_ in pg.get_text("words"):
+                assert 0<=x0<x1<=pg.rect.width+.1
+                assert 0<=y0<y1<=pg.rect.height+.1
+
+def test_pdf_nao_divide_acompanhamento_curto(tmp_path):
+    from ficha_operacional_core import atividades_edicao
+    p=new_project()
+    # Vários acompanhamentos de tamanho intermediário exercitam a quebra.
+    for i in range(12):
+        p,_=upsert_record(p,resumo(["REGIAO_%02d"%i],atividades=["TAREFA_%02d_%02d"%(i,j) for j in range(9)]),collection="resumos")
+    with fitz.open(generate_pdf(p,tmp_path/"curtos.pdf")) as doc:
+        for i in range(12):
+            paginas=[pg for pg in doc if "REGIAO_%02d"%i in pg.get_text()]
+            assert len(paginas)==1
+            assert all("TAREFA_%02d_%02d"%(i,j) in paginas[0].get_text() for j in range(9))
