@@ -56,3 +56,36 @@ def test_base_geografica_real():
     with (root/"dados/pocos.csv").open(encoding="utf-8-sig") as f:
         idx=indexar_ativos(geo,csv.DictReader(f))
     assert len(idx)>10 and sum(map(len,idx.values()))>0
+
+
+def test_prefixos_numericos_catalogo_m5():
+    from ficha_operacional_territorio import chave_equivalencia
+    assert chave_equivalencia("48. ITARARE")==chave_equivalencia("Itararé")=="itarare"
+    assert chave_equivalencia("12) AROEIRAS")==chave_equivalencia("AROEIRA")
+    assert chave_equivalencia("7 de Setembro")=="7 de setembro"
+    assert chave_equivalencia("48. ITARARÉ II")=="itarare ii"
+    assert chave_equivalencia("ITARARÉ 2")=="itarare 2"
+    assert resolver(["48. ITARARE II"],["ITARARE"],"geografia")=={"48. ITARARE II":[]}
+    for fonte in ("matriculas","pressao","farol","geografia"):
+        assert resolver(["48. ITARARE"],["itarare"],fonte)=={"48. ITARARE":["itarare"]}
+    assert consultar_grupos({("itarare",):12,("itarare ii",):3},["48. ITARARE"])["total"]==12
+    hoje=date(2026,12,4)
+    grupos,inv=preparar_pressao([["ID","Data","Municipio","Bairro","Pressao_MCA"],
+        ["a","04/12/2026","TERESINA","ITARARE","5"]],[],hoje)
+    assert resumir_pressao(grupos,["48. ITARARE"])["valores"]["_med"]==5
+    base=preparar_farol([["Nº da O.S","Cidade","Bairro","Dt. Emissão"],
+        ["1","Teresina","ITARARE","04/12/2026"]],[["BASE","ATUALIZADO_EM"],
+        ["PONTOS","04/12/2026 08:00:00"]],hoje)
+    assert resumir_farol(base,["48. ITARARE"])["aplicavel"]
+    assert resumir_farol(base,["48. ITARARE"])["total"]==1
+
+def test_itarare_base_real():
+    from ficha_operacional_economias import ler_base
+    root=Path(__file__).resolve().parents[1]
+    grupos=ler_base(root/"dados/matriculas.xlsx")
+    economias=consultar_grupos(grupos,["48. ITARARE"])
+    assert not economias["ausentes"] and economias["total"]>0
+    ativos=consultar_ativos(["48. ITARARE"],[])
+    assert not ativos["sem"], "O polígono de Itararé precisa corresponder ao catálogo"
+    print("ITARARE_VALIDACAO: matriculas_distintas="+str(economias["total"])+
+          "; ativos_no_poligono="+str(len(ativos["ativos"])))

@@ -112,6 +112,7 @@ def seletor_ativos(bairros,eq,k,can,anteriores):
                 if st.button("Adicionar ativos selecionados",key=k+"_ativos_add",disabled=not escolhidos):
                     S[base_key]=mesclar_ativos(S.get(k+"_ativos_rascunho",S[base_key]),escolhidos)
                     S[versao_key]+=1
-            else: st.caption("Nenhum ativo localizado nos polígonos disponíveis. Inclusão manual continua disponível.")
+            elif not result["sem"]: st.caption("Nenhum ativo localizado nos polígonos selecionados. Inclusão manual continua disponível.")
+            else: st.caption("Não foi possível confirmar os ativos dos bairros sem polígono correspondente. Inclusão manual continua disponível.")
         except Exception:st.warning("Cadastro geográfico de ativos indisponível. Use a inclusão manual.")
     return S[base_key],k+"_assets_"+str(S[versao_key])

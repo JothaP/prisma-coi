@@ -16,7 +16,12 @@ ALIASES={"aroeiras":"aroeira","joquei":"jockey","joquei clube":"jockey",
          "por enquanto":"porenquanto","zoo botanico":"zoobotanico","pro morar":"promorar","saci":"sacy"}
 
 def chave_equivalencia(valor):
-    nome=re.sub(r"[^a-z0-9]+"," ",normalizar_bairro(valor)).strip()
+    # O catálogo do M5 numera bairros (ex.: "48. ITARARE").
+    # Remover somente prefixo de enumeração explícito, antes de retirar
+    # pontuação. Preservar números de subáreas e nomes como "7 de Setembro".
+    nome=normalizar_bairro(valor)
+    nome=re.sub(r"^\d{1,4}\s*[.)]\s+","",nome)
+    nome=re.sub(r"[^a-z0-9]+"," ",nome).strip()
     nome=re.sub(r"^bairro\s+","",nome)
     nome=re.sub(r"\s+teresina(?:\s+pi)?$","",nome)
     nome=re.sub(r"^(?:n\s+sra|nossa\s+sra|n\s+senhora)\s+","nossa senhora ",nome)
