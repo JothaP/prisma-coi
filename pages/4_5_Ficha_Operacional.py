@@ -243,20 +243,23 @@ def selecionar_bairros(registro, chave, pode, descricao, catalogo, disponivel):
         if legados: st.caption("Nomes existentes fora do cadastro atual foram preservados.")
     return selecionados if disponivel else anteriores
 
+# Não trocar de projeto ou abandonar a página com editor aberto.
+prefixo_ativo="fo_"+actor+"_"+str(S.get("fo_projeto_atual",""))+"_"+str(S.get("fo_load_serial",0))
+bloquear_navegacao=any(prefixo_ativo+s in S for s in ("_resumos_editor","_fichas_editor","_territorio_dialog"))
 with st.sidebar:
     st.markdown("### Ficha operacional")
-    if st.button("Voltar às Ferramentas Operacionais",use_container_width=True):
+    if st.button("Voltar às Ferramentas Operacionais",use_container_width=True,disabled=bloquear_navegacao):
         st.switch_page("pages/4_Ferramentas_Operacionais.py")
-    if st.button("Retornar ao Menu Principal",use_container_width=True):
+    if st.button("Retornar ao Menu Principal",use_container_width=True,disabled=bloquear_navegacao):
         st.switch_page("app.py")
     st.divider()
-    if st.button("Novo projeto",disabled=not allowed("criar"),use_container_width=True):
+    if st.button("Novo projeto",disabled=bloquear_navegacao or not allowed("criar"),use_container_width=True):
         save(new_project(),"criar")
     with st.expander("Carregar rascunho JSON"):
         upload=st.file_uploader("Arquivo JSON",type=["json"],key="fo_import_file",
-                               disabled=not (allowed("importar") and allowed("criar")))
+                               disabled=bloquear_navegacao or not (allowed("importar") and allowed("criar")))
         st.caption("Cria um projeto independente. Nenhum projeto existente será substituído.")
-        if st.button("Importar como novo projeto",disabled=upload is None or not (allowed("importar") and allowed("criar"))):
+        if st.button("Importar como novo projeto",disabled=bloquear_navegacao or upload is None or not (allowed("importar") and allowed("criar"))):
             try:
                 if upload.size>10*1024*1024:
                     raise ValidationError("Arquivo superior a 10 MB.")
@@ -423,8 +426,9 @@ def editar_resumo(rid):
         if c.button("✕",key=k+"_remove",disabled=not can_summary,help="Remover atividade"):
             S[lista_key]=[x for x in S[lista_key] if x["id"]!=ident]
             st.rerun()
-        mudou=desc.strip()!=item["descricao"] or sit!=item["status"]
-        itens.append({"id":ident,"descricao":desc.strip(),"status":sit,
+        desc=desc.lstrip("• ").strip()
+        mudou=desc!=item["descricao"] or sit!=item["status"]
+        itens.append({"id":ident,"descricao":desc,"status":sit,
             "data_atualizacao":data_str(hoje_operacional()) if mudou else item["data_atualizacao"]})
     if st.button("＋ Adicionar atividade",key=sk+"_add",disabled=not can_summary):
         S[lista_key].append({"id":str(uuid.uuid4()),"descricao":"","status":"Pendente","data_atualizacao":""})
@@ -667,15 +671,18 @@ with tab_detail:
                 salvar_topo=b.button("Salvar ficha",key=dk+"_save_top",type="primary",disabled=not can or not selecionados or (not rid and not catalogo_ok),use_container_width=True)
                 voltar=c.button("Voltar à lista",key=dk+"_back",use_container_width=True,disabled=sujo and can,help="Salve ou descarte o rascunho antes de voltar.")
                 if voltar:fechar_editor(detail_editor,dk)
-            a,b,c=st.columns([2,2,2])
+            a,b,c,e=st.columns([2,2,2,2])
             salvar_rodape=a.button("Salvar alterações da ficha" if rid else "Salvar nova ficha",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save",type="primary",use_container_width=True)
             salvar_voltar=b.button("Salvar e voltar",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save_back",use_container_width=True)
-            descartar=c.button("Descartar e voltar" if sujo and can else "Fechar",key=dk+"_discard_back",use_container_width=True)
+            ordem=[x["id"] for x in sorted(records,key=lambda x:bairro_key(x["bairro"]))]
+            proxima=ordem[ordem.index(rid)+1] if rid in ordem and ordem.index(rid)+1<len(ordem) else None
+            salvar_proxima=c.button("Salvar e próxima",key=dk+"_save_next",disabled=not can or not selecionados or not proxima,use_container_width=True)
+            descartar=e.button("Descartar e voltar" if sujo and can else "Fechar",key=dk+"_discard_back",use_container_width=True)
             if descartar:fechar_editor(detail_editor,dk)
-            if salvar_topo or salvar_rodape or salvar_voltar:
+            if salvar_topo or salvar_rodape or salvar_voltar or salvar_proxima:
                 try:
                     updated,saved_id=upsert_record(p,modified,rid or None)
-                    save(updated,"editar" if rid else "criar",row,focus=None if salvar_voltar else ("fichas",saved_id),
+                    save(updated,"editar" if rid else "criar",row,focus=None if salvar_voltar else ("fichas",proxima if salvar_proxima else saved_id),
                         fechar=detail_editor if salvar_voltar else None)
                 except ValidationError as e:notice(e)
         mostrar_historico_registro(row,rid,"fichas",dk)

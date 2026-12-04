@@ -175,3 +175,13 @@ def test_status_individuais_e_pdf_textual(monkeypatch):
     assert [x["status"] for x in r["atividades_detalhes"]]==["Concluído","Pendente"]
     abrir(at,"resumos",sid)
     assert [x.value for x in at.selectbox if x.label=="Status da atividade"]==["Concluído","Pendente"]
+
+
+def test_salvar_e_proxima_ficha(monkeypatch):
+    p,a=upsert_record(new_project(),{"bairros":["A"],"detalhes":{"observacoes":"antes"}})
+    p,b=upsert_record(p,{"bairros":["B"],"detalhes":{"observacoes":"segunda"}})
+    at,mem=instalar(monkeypatch,p);rodar(at);abrir(at,"fichas",a)
+    widget(at.text_area,"Observações operacionais").set_value("primeira atualizada");rodar(at)
+    widget(at.button,"Salvar e próxima").click();rodar(at)
+    assert mem["dados"]["fichas"][0]["detalhes"]["observacoes"]=="primeira atualizada"
+    assert widget(at.text_area,"Observações operacionais").value=="segunda"

@@ -130,7 +130,7 @@ def normalize_summary(data):
         normalizados=[]; ids=set()
         for item in itens:
             if not isinstance(item,dict):raise ValidationError('Atividade inválida.')
-            desc=text(item.get('descricao'))
+            desc=text(item.get('descricao')).lstrip('• ').strip()
             ident=text(item.get('id'))
             if not desc or not ident or ident in ids:raise ValidationError('Descrição ou identificador de atividade inválido.')
             ids.add(ident)

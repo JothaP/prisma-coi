@@ -49,8 +49,8 @@ def indicadores(bairros,eq,hoje,k,can,automatico=False):
         S.pop(k+"_integracao_resultado",None)
         st.caption("Indicadores automáticos da seleção anterior foram limpos. Consulte os novos bairros.")
     auto=bool(automatico and can and bairros and S.get(k+"_auto_assinatura")!=assinatura)
-    with st.expander("Integração de dados operacionais",expanded=True):
-        st.caption("Pressões dos últimos 7 dias (Módulo 1) e O.S. emitidas hoje (Farol). Os valores continuam editáveis.")
+    with st.container(border=True):
+        st.caption("Módulo 1: últimos 7 dias · Farol: O.S. de hoje")
         atualizar=st.button("Atualizar dados integrados",key=k+"_integrar",disabled=not can or not bairros)
         if atualizar or auto:
             S[k+"_auto_assinatura"]=assinatura
