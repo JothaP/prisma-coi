@@ -38,7 +38,16 @@ def cadastro_equivalencias(catalogo,can,k):
 def indicadores(bairros,eq,hoje,k,can):
     """Consulta explícita; resultados só alteram os widgets do rascunho."""
     S=st.session_state
-    assinatura=(tuple(sorted(normalizar_bairro(b) for b in bairros)),hoje.isoformat())
+    assinatura=(tuple(sorted(normalizar_bairro(b) for b in bairros)),hoje.isoformat(),tuple(sorted((e["fonte"],e["bairro_chave"],e["alternativa_chave"]) for e in eq)))
+    anterior=S.get(k+"_integracao_resultado")
+    if anterior and anterior[0][0]!=assinatura[0]:
+        valores=anterior[1].get("pressao",{}).get("valores") or {}
+        f=anterior[1].get("farol",{})
+        if f.get("aplicavel"):valores={**valores,"_dia":f["total"]}
+        for campo,v in valores.items():
+            if S.get(k+campo)==v:S[k+campo]="" if campo=="_per" else None
+        S.pop(k+"_integracao_resultado",None)
+        st.caption("Indicadores automáticos da seleção anterior foram limpos. Consulte os novos bairros.")
     with st.expander("Integração de dados operacionais",expanded=True):
         st.caption("Pressões dos últimos 7 dias (Módulo 1) e O.S. emitidas hoje (Farol). Os valores continuam editáveis.")
         if st.button("Atualizar dados integrados",key=k+"_integrar",disabled=not can or not bairros):

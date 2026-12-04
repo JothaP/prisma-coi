@@ -203,8 +203,11 @@ def _poligonos(caminho):
                 g=wkb.loads(bruto[8+tamanho:])
                 if conv:g=transform(conv.transform,g)
                 if not g.is_valid:g=make_valid(g)
-                if not g.is_empty and g.geom_type in ("Polygon","MultiPolygon"):
+                if g.is_empty:continue
+                if g.geom_type in ("Polygon","MultiPolygon"):
                     out.append((normalizar_bairro(n),g))
+                elif g.geom_type=="GeometryCollection":
+                    out.extend((normalizar_bairro(n),part) for part in g.geoms if part.geom_type in ("Polygon","MultiPolygon") and not part.is_empty)
     if not out:raise ValueError("Nenhum polígono de bairro disponível.")
     return out
 

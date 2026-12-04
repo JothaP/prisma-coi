@@ -17,6 +17,7 @@ from ficha_operacional_core import (
 from ficha_operacional_bairros import listar_bairros_teresina
 from ficha_operacional_economias import consultar_economias, normalizar_bairro
 from ficha_operacional_integracoes_ui import cadastro_equivalencias, indicadores, seletor_ativos
+from ficha_operacional_territorio import salvar_equivalencia
 from ficha_operacional_backend import (
     listar_projetos, abrir_projeto, listar_historico, abrir_revisao, gravar_projeto, listar_snapshots,
 )
@@ -426,7 +427,16 @@ with tab_detail:
                                 ordenadas=sugestoes+[n for n in opcoes if n not in sugestoes]
                                 escolhidos=st.multiselect("Correspondência de "+nome,ordenadas,
                                     key=chave_widget,format_func=str.upper,placeholder="Selecionar nome na base")
-                                if escolhidos: mapa[chave]=escolhidos
+                                if escolhidos:
+                                    mapa[chave]=escolhidos
+                                    if len(escolhidos)==1 and allowed("editar"):
+                                        confirmar_alias=st.checkbox("Mesmo território, sem relação de subdivisão",key=chave_widget+"_confirmar")
+                                        if st.button("Gravar equivalência de "+nome,key=chave_widget+"_persistir",disabled=not confirmar_alias):
+                                            try:
+                                                salvar_equivalencia("matriculas",nome,escolhidos[0])
+                                                st.success("Equivalência permanente registrada.")
+                                            except (ValueError,PermissionError) as exc: st.warning(str(exc))
+                                            except Exception: st.warning("Não foi possível gravar a equivalência. Confira se já existe.")
                         if mapa:
                             resultado=consultar_economias(selecionados,mapa,equivalencias=equivalencias)
                     estimativa,ausentes=resultado["total"],resultado["ausentes"]

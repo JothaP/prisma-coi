@@ -8,13 +8,13 @@ from ficha_operacional_integracoes import preparar_pressao,resumir_pressao,prepa
 from ficha_operacional_economias import consultar_grupos
 
 def test_equivalencias():
-    e=validar_equivalencia("pressao","Bairro X","X antigo",["Bairro X","Itararé"])
-    assert resolver(["Bairro X"],["x antigo"],"pressao",[e])=={"Bairro X":["x antigo"]}
-    assert resolver(["Bairro X"],["x antigo"],"farol",[e])=={"Bairro X":[]}
+    e=validar_equivalencia("pressao","Bairro X","Vila Antiga",["Bairro X","Itararé"])
+    assert resolver(["Bairro X"],["vila antiga"],"pressao",[e])=={"Bairro X":["vila antiga"]}
+    assert resolver(["Bairro X"],["vila antiga"],"farol",[e])=={"Bairro X":[]}
     assert resolver(["Santa Maria da Codipi"],["STA MARIA DA CODIPI"],"farol")=={"Santa Maria da Codipi":["STA MARIA DA CODIPI"]}
     with pytest.raises(ValueError):validar_equivalencia("matriculas","Itararé II","Itararé",["Itararé II","Itararé"])
     with pytest.raises(ValueError):validar_equivalencia("matriculas","Itararé II","Itararé",["Itararé II"])
-    assert consultar_grupos({("x antigo",):3},["Bairro X"],equivalencias=[{**e,"fonte":"matriculas"}])["total"]==3
+    assert consultar_grupos({("vila antiga",):3},["Bairro X"],equivalencias=[{**e,"fonte":"matriculas"}])["total"]==3
 
 def test_pressao():
     h=["ID","Data","Municipio","Bairro","Pressao_MCA"]
