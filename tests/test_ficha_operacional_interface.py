@@ -67,101 +67,81 @@ def rodar(at):
     at.run()
     assert not at.exception, [x.message for x in at.exception]
 
+def abrir(at,colecao,rid=None):
+    if rid:
+        w=next(x for x in at.button if x.key and x.key.endswith("_"+colecao+"_editor_open_"+rid))
+    else:
+        w=widget(at.button,"＋ Novo acompanhamento" if colecao=="resumos" else "＋ Nova ficha")
+    w.click();rodar(at)
+
 def test_edicao_e_calendarios(monkeypatch):
     p,sid=upsert_record(new_project(),{"bairros":["A"],"resumo":{"status":"Pendente","data_atualizacao":"15/11/2026"}},collection="resumos")
     p,did=upsert_record(p,{"bairros":["B"],"detalhes":{"observacoes":"antes","ativos":[{"ativo":"POÇO","verificado":"Sim","data_verificacao":"15/11/2026"}]}})
-    at,mem=instalar(monkeypatch,p)
-    rodar(at)
-    assert widget(at.selectbox,"Editar acompanhamento").value==sid
-    assert widget(at.selectbox,"Editar ficha detalhada").value==did
-    assert widget(at.date_input,"Data de atualização do resumo").value==date(2026,11,15)
+    at,mem=instalar(monkeypatch,p);rodar(at)
+    abrir(at,"fichas",did)
     widget(at.text_area,"Observações operacionais").set_value("rascunho técnico")
-    widget(at.selectbox,"Status").set_value("Concluído")
+    rodar(at)
+    abrir(at,"resumos",sid)
+    assert widget(at.date_input,"Data de atualização do resumo").value==date(2026,11,15)
+    widget(at.radio,"Status geral").set_value("Concluído")
     widget(at.date_input,"Data de atualização do resumo").set_value(date(2026,11,30))
     rodar(at)
-    widget(at.button,"Salvar alterações do acompanhamento").click()
-    rodar(at)
+    widget(at.button,"Salvar alterações do acompanhamento").click();rodar(at)
     assert mem["dados"]["resumos"][0]["id"]==sid
     assert mem["dados"]["resumos"][0]["resumo"]["status"]=="Concluído"
     assert mem["dados"]["resumos"][0]["resumo"]["data_atualizacao"]=="30/11/2026"
-    assert widget(at.selectbox,"Editar acompanhamento").value==sid
     assert widget(at.text_area,"Observações operacionais").value=="rascunho técnico"
-    widget(at.date_input,"Atualização da ficha").set_value(date(2026,11,29))
-    rodar(at)
-    widget(at.button,"Salvar alterações da ficha").click()
-    rodar(at)
-    assert mem["dados"]["fichas"][0]["id"]==did
-    assert mem["dados"]["fichas"][0]["detalhes"]["observacoes"]=="rascunho técnico"
-    assert mem["dados"]["fichas"][0]["detalhes"]["ativos"][0]["data_verificacao"]=="15/11/2026"
-    assert widget(at.selectbox,"Editar ficha detalhada").value==did
+    widget(at.date_input,"Atualização da ficha").set_value(date(2026,11,29));rodar(at)
+    widget(at.button,"Salvar alterações da ficha").click();rodar(at)
+    d=mem["dados"]["fichas"][0]
+    assert d["id"]==did and d["detalhes"]["observacoes"]=="rascunho técnico"
+    assert d["detalhes"]["ativos"][0]["data_verificacao"]=="15/11/2026"
 
 def test_criar_com_datas_e_foco(monkeypatch):
-    at,mem=instalar(monkeypatch,new_project())
-    rodar(at)
+    at,mem=instalar(monkeypatch,new_project());rodar(at)
+    abrir(at,"resumos")
     assert widget(at.date_input,"Data de atualização do resumo").value==hoje_operacional()
-    assert widget(at.date_input,"Atualização da ficha").value==hoje_operacional()
-    selectors=[x for x in at.multiselect if x.label=="Bairros (Obrigatório)"]
-    selectors[0].set_value(["A"])
-    selectors[1].set_value(["B"])
-    rodar(at)
-    widget(at.button,"Salvar novo acompanhamento").click()
-    rodar(at)
+    widget(at.multiselect,"Bairros (Obrigatório)").set_value(["A"]);rodar(at)
+    widget(at.button,"Salvar novo acompanhamento").click();rodar(at)
     assert len(mem["dados"]["resumos"])==1 and not mem["dados"]["fichas"]
-    assert widget(at.selectbox,"Editar acompanhamento").value==mem["dados"]["resumos"][0]["id"]
-    selectors=[x for x in at.multiselect if x.label=="Bairros (Obrigatório)"]
-    assert selectors[1].value==["B"]
-    widget(at.button,"Salvar nova ficha").click()
-    rodar(at)
+    abrir(at,"fichas")
+    assert widget(at.date_input,"Atualização da ficha").value==hoje_operacional()
+    widget(at.multiselect,"Bairros (Obrigatório)").set_value(["B"]);rodar(at)
+    assert widget(at.number_input,"Reclamações do Dia").value==12
+    widget(at.button,"Salvar e voltar").click();rodar(at)
     assert len(mem["dados"]["fichas"])==1
-    assert widget(at.selectbox,"Editar ficha detalhada").value==mem["dados"]["fichas"][0]["id"]
+    assert not any(x.label=="Observações operacionais" for x in at.text_area)
 
 def test_economias_automaticas_e_edicao(monkeypatch):
     p,did=upsert_record(new_project(),{"bairros":["A"],"detalhes":{"economias_ativas":99}})
-    at,mem=instalar(monkeypatch,p)
-    rodar(at)
+    at,mem=instalar(monkeypatch,p);rodar(at);abrir(at,"fichas",did)
     campo="Economias Ativas (aproximado)"
     assert widget(at.number_input,campo).value==99
-    widget(at.button,"Usar valor da base").click()
-    rodar(at)
+    widget(at.button,"Usar valor da base").click();rodar(at)
     assert widget(at.number_input,campo).value==100
-    selectors=[x for x in at.multiselect if x.label=="Bairros (Obrigatório)"]
-    selectors[1].set_value(["A","B"])
-    rodar(at)
+    widget(at.multiselect,"Bairros (Obrigatório)").set_value(["A","B"]);rodar(at)
     assert widget(at.number_input,campo).value==300
-    widget(at.number_input,campo).set_value(310)
-    rodar(at)
-    widget(at.text_area,"Observações operacionais").set_value("teste")
-    rodar(at)
+    widget(at.number_input,campo).set_value(310);rodar(at)
+    widget(at.text_area,"Observações operacionais").set_value("teste");rodar(at)
     assert widget(at.number_input,campo).value==310
-    widget(at.button,"Salvar alterações da ficha").click()
-    rodar(at)
+    widget(at.button,"Salvar alterações da ficha").click();rodar(at)
     assert mem["dados"]["fichas"][0]["id"]==did
     assert mem["dados"]["fichas"][0]["detalhes"]["economias_ativas"]==310
-    selectors=[x for x in at.multiselect if x.label=="Bairros (Obrigatório)"]
-    selectors[1].set_value(["C"])
-    rodar(at)
+    widget(at.multiselect,"Bairros (Obrigatório)").set_value(["C"]);rodar(at)
     assert widget(at.number_input,campo).value is None
-
-    widget(at.multiselect,"Correspondência de C").set_value(["a"])
-    rodar(at)
+    widget(at.multiselect,"Correspondência de C").set_value(["a"]);rodar(at)
     assert widget(at.number_input,campo).value==100
 
 def test_integracao_e_ativos(monkeypatch):
     p,did=upsert_record(new_project(),{"bairros":["A"],"detalhes":{"ativos":[{"ativo":"POÇO","verificado":"Sim","data_verificacao":"15/11/2026"}]}})
-    at,mem=instalar(monkeypatch,p)
-    rodar(at)
-    widget(at.button,"Atualizar dados integrados").click()
-    rodar(at)
+    at,mem=instalar(monkeypatch,p);rodar(at);abrir(at,"fichas",did)
+    widget(at.button,"Atualizar dados integrados").click();rodar(at)
     assert widget(at.number_input,"Reclamações do Dia").value==12
     assert widget(at.number_input,"Menor").value==0.0
     assert widget(at.number_input,"Média").value==5.0
     assert widget(at.number_input,"Maior").value==10.0
-    widget(at.multiselect,"Selecionar ativos dos bairros").set_value(["PL-THE-PCO0004 — THE-148"])
-    rodar(at)
-    widget(at.button,"Adicionar ativos selecionados").click()
-    rodar(at)
-    widget(at.button,"Salvar alterações da ficha").click()
-    rodar(at)
+    widget(at.multiselect,"Selecionar ativos dos bairros").set_value(["PL-THE-PCO0004 — THE-148"]);rodar(at)
+    widget(at.button,"Salvar ficha").click();rodar(at)
     d=mem["dados"]["fichas"][0]["detalhes"]
     assert d["reclamacoes_dia"]==12 and d["pressao_media"]==5
     assert d["ativos"][0]["verificado"]=="Sim" and len(d["ativos"])==2
@@ -174,12 +154,24 @@ def test_reclamacoes_com_aviso_de_cobertura(monkeypatch):
     monkeypatch.setattr(iu,"consultar_farol",lambda bairros,eq,hoje:{
         "aplicavel":True,"total":18,"atualizado":"04/12/2026 08:00:00",
         "cobertura_incerta":True,"sem_id":1,"sem_bairro":1,"sem_data":0})
-    rodar(at)
-    widget(at.button,"Atualizar dados integrados").click()
-    rodar(at)
+    rodar(at);abrir(at,"fichas",did)
+    widget(at.button,"Atualizar dados integrados").click();rodar(at)
     assert widget(at.number_input,"Reclamações do Dia").value==18
     assert any("Quantidade localizada preenchida" in w.value for w in at.warning)
     assert mem["dados"]["fichas"][0]["detalhes"]["reclamacoes_dia"]==99
-    widget(at.button,"Salvar alterações da ficha").click()
-    rodar(at)
+    widget(at.button,"Salvar alterações da ficha").click();rodar(at)
     assert mem["dados"]["fichas"][0]["detalhes"]["reclamacoes_dia"]==18
+
+def test_status_individuais_e_pdf_textual(monkeypatch):
+    p,sid=upsert_record(new_project(),{"bairros":["A"],"resumo":{"status":"Em andamento","atividades":["Mapeamento","Validar ativo"]}},collection="resumos")
+    at,mem=instalar(monkeypatch,p);rodar(at);abrir(at,"resumos",sid)
+    sts=[x for x in at.selectbox if x.label=="Status da atividade"]
+    assert [x.value for x in sts]==["Não informado","Não informado"]
+    sts[0].set_value("Concluído");sts[1].set_value("Pendente");rodar(at)
+    widget(at.button,"Salvar alterações do acompanhamento").click();rodar(at)
+    r=mem["dados"]["resumos"][0]["resumo"]
+    assert r["status"]=="Em andamento"
+    assert r["atividades"]==["Mapeamento","Validar ativo"]
+    assert [x["status"] for x in r["atividades_detalhes"]]==["Concluído","Pendente"]
+    abrir(at,"resumos",sid)
+    assert [x.value for x in at.selectbox if x.label=="Status da atividade"]==["Concluído","Pendente"]

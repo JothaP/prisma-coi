@@ -130,3 +130,26 @@ def test_logo_institucional_exclusiva_da_capa(tmp_path):
         # Renderização de todas as páginas para detectar falhas no PDF.
         for page in doc:
             assert page.get_pixmap().width>0
+
+
+def test_status_individual_preserva_pdf_e_legado(tmp_path):
+    from ficha_operacional_core import atividades_edicao,sugerir_status_atividades,historico_registro
+    from datetime import date
+    p,sid=upsert_record(new_project(),resumo(["A"],atividades=["Mapeamento","Validar ativo"]),collection="resumos")
+    old=find_record(p,sid,"resumos")
+    itens=atividades_edicao(old)
+    assert all(x["status"]=="Não informado" and not x["data_atualizacao"] for x in itens)
+    assert itens==atividades_edicao(old)
+    itens[0]["status"]="Concluído";itens[1]["status"]="Pendente"
+    assert sugerir_status_atividades(itens)=="Em andamento"
+    r={**old,"resumo":{**old["resumo"],"atividades_detalhes":itens}}
+    q,_=upsert_record(p,r,sid,collection="resumos")
+    assert normalize_project(q)==q and q["fichas"]==p["fichas"]
+    h=historico_registro([{"revisao":1,"dados":p},{"revisao":2,"dados":q}],sid,"resumos")
+    assert h[0]["campos"]==["atividades_detalhes"]
+    # Mesmo conteúdo e pixels renderizados em todas as páginas.
+    with fitz.open(generate_pdf(p,tmp_path/"antes.pdf",emissao=date(2026,12,4))) as a, fitz.open(generate_pdf(q,tmp_path/"depois.pdf",emissao=date(2026,12,4))) as b:
+        assert len(a)==len(b)
+        for pa,pb in zip(a,b):
+            assert pa.get_text()==pb.get_text()
+            assert pa.get_pixmap().samples==pb.get_pixmap().samples

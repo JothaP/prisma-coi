@@ -118,10 +118,44 @@ def normalize_summary(data):
     identity=normalize_identity(data)
     r=data.get('resumo',data)
     if not isinstance(r,dict): raise ValidationError('Resumo inválido.')
-    return {**identity,'resumo':{
+    resumo={
         'status':choice(pick(r,'status','situacao','situação'),STATUS_OPTIONS,'Status',{'finalizado':'Concluído','finalizada':'Concluído'}),
         'atividades':activities(pick(r,'atividades','atividade','acoes','ações',default=[])),
-        'data_atualizacao':date_value(pick(r,'data_atualizacao','atualizacao','data_atualização'),'Atualização do resumo')}}
+        'data_atualizacao':date_value(pick(r,'data_atualizacao','atualizacao','data_atualização'),'Atualização do resumo')}
+    # Campo opcional e aditivo no JSON v3. O PDF continua lendo a lista textual.
+    # Não inventar situação ou data para atividades históricas.
+    if 'atividades_detalhes' in r:
+        itens=r['atividades_detalhes']
+        if not isinstance(itens,list): raise ValidationError('Detalhes de atividades inválidos.')
+        normalizados=[]; ids=set()
+        for item in itens:
+            if not isinstance(item,dict):raise ValidationError('Atividade inválida.')
+            desc=text(item.get('descricao'))
+            ident=text(item.get('id'))
+            if not desc or not ident or ident in ids:raise ValidationError('Descrição ou identificador de atividade inválido.')
+            ids.add(ident)
+            normalizados.append({'id':ident,'descricao':desc,
+                'status':choice(item.get('status'),['Não informado',*STATUS_OPTIONS],'Status da atividade') or 'Não informado',
+                'data_atualizacao':date_value(item.get('data_atualizacao'),'Atualização da atividade')})
+        if [a['descricao'] for a in normalizados]!=resumo['atividades']:
+            raise ValidationError('Descrições das atividades e seus detalhes não correspondem.')
+        resumo['atividades_detalhes']=normalizados
+    return {**identity,'resumo':resumo}
+
+def atividades_edicao(registro):
+    """Identidades estáveis para atividades legadas, sem alterar o snapshot salvo."""
+    r=registro['resumo']
+    if 'atividades_detalhes' in r:return copy.deepcopy(r['atividades_detalhes'])
+    return [{'id':str(uuid.uuid5(uuid.NAMESPACE_URL,'prisma-ficha/'+str(registro.get('id','novo'))+'/'+str(i))),
+        'descricao':a,'status':'Não informado','data_atualizacao':''}
+        for i,a in enumerate(r['atividades'])]
+
+def sugerir_status_atividades(itens):
+    if not itens or any(a['status']=='Não informado' for a in itens):return None
+    if all(a['status']=='Concluído' for a in itens):return 'Concluído'
+    if all(a['status']=='Pendente' for a in itens):return 'Pendente'
+    return 'Em andamento'
+
 
 def normalize_detail(data):
     identity=normalize_identity(data)

@@ -35,7 +35,7 @@ def cadastro_equivalencias(catalogo,can,k):
                 except Exception:st.warning("Não foi possível remover a equivalência.")
     return eq
 
-def indicadores(bairros,eq,hoje,k,can):
+def indicadores(bairros,eq,hoje,k,can,automatico=False):
     """Consulta explícita; resultados só alteram os widgets do rascunho."""
     S=st.session_state
     assinatura=(tuple(sorted(normalizar_bairro(b) for b in bairros)),hoje.isoformat(),tuple(sorted((e["fonte"],e["bairro_chave"],e["alternativa_chave"]) for e in eq)))
@@ -48,9 +48,12 @@ def indicadores(bairros,eq,hoje,k,can):
             if S.get(k+campo)==v:S[k+campo]="" if campo=="_per" else None
         S.pop(k+"_integracao_resultado",None)
         st.caption("Indicadores automáticos da seleção anterior foram limpos. Consulte os novos bairros.")
+    auto=bool(automatico and can and bairros and S.get(k+"_auto_assinatura")!=assinatura)
     with st.expander("Integração de dados operacionais",expanded=True):
         st.caption("Pressões dos últimos 7 dias (Módulo 1) e O.S. emitidas hoje (Farol). Os valores continuam editáveis.")
-        if st.button("Atualizar dados integrados",key=k+"_integrar",disabled=not can or not bairros):
+        atualizar=st.button("Atualizar dados integrados",key=k+"_integrar",disabled=not can or not bairros)
+        if atualizar or auto:
+            S[k+"_auto_assinatura"]=assinatura
             retorno={}
             with st.spinner("Consultando as bases operacionais..."):
                 try:
@@ -114,11 +117,19 @@ def seletor_ativos(bairros,eq,k,can,anteriores):
                 # A chave depende dos bairros/opções: não mantém sugestões de outro território.
                 import hashlib
                 token=hashlib.sha256(repr(opcoes).encode()).hexdigest()[:12]
-                escolhidos=st.multiselect("Selecionar ativos dos bairros",opcoes,key=k+"_ativos_sug_"+token,
-                    placeholder="Pesquisar nome ou código da planta")
-                if st.button("Adicionar ativos selecionados",key=k+"_ativos_add",disabled=not escolhidos):
-                    S[base_key]=mesclar_ativos(S.get(k+"_ativos_rascunho",S[base_key]),escolhidos)
-                    S[versao_key]+=1
+                sug_key=k+"_ativos_sug_"+token
+                def adicionar():
+                    escolhidos=S.get(sug_key,[])
+                    if escolhidos:
+                        anteriores=S.get(k+"_ativos_rascunho",S[base_key])
+                        novos=mesclar_ativos(anteriores,escolhidos)
+                        if novos!=anteriores:
+                            S[base_key]=novos
+                            S[versao_key]+=1
+                        S[sug_key]=[]
+                st.multiselect("Selecionar ativos dos bairros",opcoes,key=sug_key,
+                    placeholder="Pesquisar nome ou código da planta",on_change=adicionar)
+                st.caption("A seleção inclui diretamente na tabela. Remova pela própria tabela.")
             elif not result["sem"]: st.caption("Nenhum ativo localizado nos polígonos selecionados. Inclusão manual continua disponível.")
             else: st.caption("Não foi possível confirmar os ativos dos bairros sem polígono correspondente. Inclusão manual continua disponível.")
         except Exception:st.warning("Cadastro geográfico de ativos indisponível. Use a inclusão manual.")
