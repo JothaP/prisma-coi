@@ -16,6 +16,7 @@ from ficha_operacional_core import (
 )
 from ficha_operacional_bairros import listar_bairros_teresina
 from ficha_operacional_economias import consultar_economias, normalizar_bairro
+from ficha_operacional_integracoes_ui import cadastro_equivalencias, indicadores, seletor_ativos
 from ficha_operacional_backend import (
     listar_projetos, abrir_projeto, listar_historico, abrir_revisao, gravar_projeto, listar_snapshots,
 )
@@ -387,11 +388,13 @@ with tab_detail:
     d=r["detalhes"]
     dk=record_key(prefix,"fichas",r,rid)
     can=allowed("editar" if rid else "criar")
+    equivalencias=cadastro_equivalencias(catalogo,allowed("editar"),prefix+"_equiv")
     with st.container(border=True):
         st.markdown("**Editando: "+r["bairro"]+"**" if rid else "**Nova ficha detalhada**")
         selecionados=selecionar_bairros(r,dk,can,"Bairros desta ficha técnica, independentes dos acompanhamentos do Resumo Geral.",catalogo,catalogo_ok)
         if len(selecionados)>1:
             st.caption("As informações técnicas abaixo serão compartilhadas pelos bairros selecionados.")
+        indicadores(selecionados,equivalencias,hoje_operacional(),dk,can)
         localidades=st.text_area("Localidades abrangidas",d.get("localidades",""),key=dk+"_loc")
         c1,c2,c3,c4=st.columns(4)
         with c1: area=choose("Área de abrangência",AREA_OPTIONS,d.get("area_abrangencia"),dk+"_area")
@@ -410,7 +413,7 @@ with tab_detail:
             mapa_assinatura=()
             if selecionados and can:
                 try:
-                    resultado=consultar_economias(selecionados)
+                    resultado=consultar_economias(selecionados,equivalencias=equivalencias)
                     if resultado["ausentes"]:
                         # As associações são escolhas explícitas, nunca aproximações automáticas.
                         with st.expander("Relacionar bairros com nomes diferentes na base"):
@@ -425,7 +428,7 @@ with tab_detail:
                                     key=chave_widget,format_func=str.upper,placeholder="Selecionar nome na base")
                                 if escolhidos: mapa[chave]=escolhidos
                         if mapa:
-                            resultado=consultar_economias(selecionados,mapa)
+                            resultado=consultar_economias(selecionados,mapa,equivalencias=equivalencias)
                     estimativa,ausentes=resultado["total"],resultado["ausentes"]
                     mapa_assinatura=tuple(sorted((k,tuple(sorted(v))) for k,v in mapa.items()))
                 except Exception: erro_base=True
@@ -462,16 +465,18 @@ with tab_detail:
                         ". Não foi usado como total completo.")
         with c3: tipo=choose("Tipo de abastecimento",SUPPLY_OPTIONS,d.get("tipo_abastecimento"),dk+"_tipo")
         with c4: dt=calendario("Atualização da ficha",d.get("data_atualizacao",""),dk+"_dt",novo=not rid,disabled=not can)
+        for sufixo,campo in (("_dia","reclamacoes_dia"),("_med","pressao_media"),("_min","pressao_minima"),("_max","pressao_maxima"),("_per","periodo_afericoes")):
+            if dk+sufixo not in S:S[dk+sufixo]=d.get(campo,"" if sufixo=="_per" else None)
         a,b=st.columns(2)
-        with a: dia=st.number_input("Reclamações do Dia",min_value=0,value=d.get("reclamacoes_dia"),step=1,key=dk+"_dia")
+        with a: dia=st.number_input("Reclamações do Dia",min_value=0,value=None,step=1,key=dk+"_dia",disabled=not can)
         with b: mes=st.number_input("Reclamações Mensais",min_value=0,value=d.get("reclamacoes_mensais"),step=1,key=dk+"_mes")
         st.markdown("**Pressões (mca)**")
         a,b,c,e=st.columns(4)
-        with a: media=st.number_input("Média",value=d.get("pressao_media"),step=0.1,format="%.2f",key=dk+"_med")
-        with b: minima=st.number_input("Menor",value=d.get("pressao_minima"),step=0.1,format="%.2f",key=dk+"_min")
-        with c: maxima=st.number_input("Maior",value=d.get("pressao_maxima"),step=0.1,format="%.2f",key=dk+"_max")
+        with a: media=st.number_input("Média",value=None,step=0.1,format="%.2f",key=dk+"_med",disabled=not can)
+        with b: minima=st.number_input("Menor",value=None,step=0.1,format="%.2f",key=dk+"_min",disabled=not can)
+        with c: maxima=st.number_input("Maior",value=None,step=0.1,format="%.2f",key=dk+"_max",disabled=not can)
         with e:
-            periodo=st.text_input("Período das aferições",d.get("periodo_afericoes",""),key=dk+"_per")
+            periodo=st.text_input("Período das aferições",key=dk+"_per",disabled=not can)
         with st.expander("Selecionar período das aferições no calendário"):
             intervalo=st.date_input("Início e fim",value=(),format="DD/MM/YYYY",key=dk+"_intervalo",disabled=not can)
             def aplicar_periodo():
@@ -481,15 +486,17 @@ with tab_detail:
         st.markdown("**Ativos na região**")
         st.caption("Use + para adicionar e selecione linhas para removê-las. Informe a data apenas quando a verificação for realizada.")
         cols=["ativo","verificado","data_verificacao"]
-        tabela_ativos=pd.DataFrame(d.get("ativos",[]),columns=cols)
+        base_ativos,editor_key=seletor_ativos(selecionados,equivalencias,dk,can,d.get("ativos",[]))
+        tabela_ativos=pd.DataFrame(base_ativos,columns=cols)
         tabela_ativos["ativo"]=tabela_ativos["ativo"].astype("string")
         tabela_ativos["verificado"]=tabela_ativos["verificado"].astype("string")
         tabela_ativos["data_verificacao"]=pd.Series([data_obj(v) for v in tabela_ativos["data_verificacao"]],dtype=pd.ArrowDtype(pa.date32()))
         ativos=st.data_editor(tabela_ativos,
-            num_rows="dynamic",hide_index=True,use_container_width=True,key=dk+"_assets",disabled=not can,
+            num_rows="dynamic",hide_index=True,use_container_width=True,key=editor_key,disabled=not can,
             column_config={"ativo":st.column_config.TextColumn("Ativo / identificação",width="large"),
                 "verificado":st.column_config.SelectboxColumn("Verificação realizada?",options=["Sim","Não"]),
                 "data_verificacao":st.column_config.DateColumn("Data da verificação",format="DD/MM/YYYY")})
+        S[dk+"_ativos_rascunho"]=[{k:("" if pd.isna(v) else (data_str(v) if k=="data_verificacao" else str(v))) for k,v in a.items()} for a in ativos.to_dict("records")]
         obs=st.text_area("Observações operacionais",d.get("observacoes",""),height=200,key=dk+"_obs")
         if st.button("Salvar alterações da ficha" if rid else "Salvar nova ficha",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save",type="primary"):
             try:

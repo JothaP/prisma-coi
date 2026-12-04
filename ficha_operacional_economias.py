@@ -5,43 +5,11 @@ Não pressupõe situação ativa nem equivalência cadastral de economia e liga�
 """
 from collections import Counter
 from difflib import SequenceMatcher
+from ficha_operacional_territorio import normalizar_bairro, chave_equivalencia, resolver
 from pathlib import Path
 import re
 import unicodedata
 import streamlit as st
-
-def normalizar_bairro(valor):
-    if valor is None: return ""
-    s=unicodedata.normalize("NFKD",str(valor).casefold())
-    return " ".join("".join(c for c in s if not unicodedata.combining(c)).split())
-
-# Equivalências explícitas e conservadoras, com rótulos encontrados no cadastro.
-# Não confundir subdivisões (Dirceu I/II, Itararé I/II) com a área inteira.
-ALIASES={
-    "aroeiras":"aroeira",
-    "joquei":"jockey", "joquei clube":"jockey", "jockey clube":"jockey",
-    "poti velho":"poti velho", "poty velho":"poti velho",
-    "parque poty":"parque poti",
-    "por enquanto":"porenquanto",
-    "zoo botanico":"zoobotanico",
-    "pro morar":"promorar",
-    "saci":"sacy",
-    "ceramica cil":"ceramica cil",
-}
-
-def chave_equivalencia(valor):
-    nome=normalizar_bairro(valor)
-    nome=re.sub(r"[^a-z0-9]+"," ",nome).strip()
-    nome=re.sub(r"^bairro\s+","",nome)
-    nome=re.sub(r"\s+teresina(?:\s+pi)?$","",nome)
-    nome=re.sub(r"^(?:n\s+sra|nossa\s+sra|n\s+senhora)\s+","nossa senhora ",nome)
-    nome=re.sub(r"^sta\s+","santa ",nome)
-    nome=re.sub(r"^sto\s+","santo ",nome)
-    nome=re.sub(r"^s\s+","sao ",nome)
-    nome=re.sub(r"^(?:pq|parq)\s+","parque ",nome)
-    nome=re.sub(r"^pov\s+","povoado ",nome)
-    nome=re.sub(r"^cj\s+|^conj\s+","conjunto ",nome)
-    return ALIASES.get(nome,nome)
 
 def _cabecalho(v):
     return re.sub(r"[^a-z0-9]","",normalizar_bairro(v))
@@ -95,22 +63,20 @@ def ler_base(caminho):
 def _indice(caminho,tamanho,modificado_ns):
     return ler_base(caminho)
 
-def consultar_grupos(grupos,bairros,associacoes=None):
+def consultar_grupos(grupos,bairros,associacoes=None,equivalencias=()):
     """Resolve equivalências textuais seguras e conta a união das ligações.
     Associações explícitas do usuário só são aceitas se existirem na fonte.
     """
     associacoes=associacoes or {}
     conhecidos={b for grupo in grupos for b in grupo}
-    indice={}
-    for b in conhecidos:
-        indice.setdefault(chave_equivalencia(b),set()).add(b)
+    mapa=resolver(bairros,conhecidos,"matriculas",equivalencias)
     correspondencias={}
     ausentes=[]
     sugestoes={}
     uniao=set()
     for original in bairros:
         chave=normalizar_bairro(original)
-        automaticos=indice.get(chave_equivalencia(chave),set())
+        automaticos=set(mapa.get(original,()))
         manuais=associacoes.get(chave,[])
         encontrados=({normalizar_bairro(n) for n in manuais}&conhecidos) if manuais else automaticos
         if encontrados:
@@ -130,12 +96,12 @@ def totalizar(grupos,bairros):
     r=consultar_grupos(grupos,bairros)
     return r["total"],r["ausentes"]
 
-def consultar_economias(bairros,associacoes=None):
+def consultar_economias(bairros,associacoes=None,equivalencias=()):
     if not bairros:
         return {"total":None,"parcial":None,"ausentes":(),"correspondencias":{},"opcoes":[],"sugestoes":{}}
     caminho=Path(__file__).resolve().parent/"dados"/"matriculas.xlsx"
     stat=caminho.stat()
-    return consultar_grupos(_indice(str(caminho),stat.st_size,stat.st_mtime_ns),bairros,associacoes)
+    return consultar_grupos(_indice(str(caminho),stat.st_size,stat.st_mtime_ns),bairros,associacoes,equivalencias)
 
 def estimar_economias(bairros):
     r=consultar_economias(bairros)

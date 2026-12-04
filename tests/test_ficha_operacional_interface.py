@@ -22,7 +22,7 @@ def instalar(monkeypatch, projeto):
     cat.listar_bairros_teresina=lambda:["A","B","C"]
     eco=types.ModuleType("ficha_operacional_economias")
     eco.normalizar_bairro=lambda v:v.strip().casefold()
-    def consulta(bairros,associacoes=None):
+    def consulta(bairros,associacoes=None,equivalencias=()):
         associa=associacoes or {}
         fontes=set()
         ausentes=[]
@@ -50,6 +50,11 @@ def instalar(monkeypatch, projeto):
             snapshots.append({"revisao":memoria["revisao"],"dados":copy.deepcopy(novo),"registrado_em":memoria["atualizado_em"],"acao":acao})
         return copy.deepcopy(memoria),""
     be.gravar_projeto=gravar
+    import ficha_operacional_integracoes_ui as iu
+    monkeypatch.setattr(iu,"listar_equivalencias",lambda:[])
+    monkeypatch.setattr(iu,"consultar_pressao",lambda bairros,eq,hoje:{"n":2,"sem":[],"invalidas":0,"valores":{"_min":0.0,"_med":5.0,"_max":10.0,"_per":"01/12/2026"}})
+    monkeypatch.setattr(iu,"consultar_farol",lambda bairros,eq,hoje:{"aplicavel":True,"total":12,"atualizado":"04/12/2026 08:00:00"})
+    monkeypatch.setattr(iu,"consultar_ativos",lambda bairros,eq:{"ativos":["PL-THE-PCO0004 — THE-148"],"sem":[]})
     for x in [mod,auth,cat,eco,be]: monkeypatch.setitem(sys.modules,x.__name__,x)
     at=AppTest.from_file(str(ROOT/"pages/4_5_Ficha_Operacional.py"),default_timeout=20)
     at.session_state["prisma_usuario_id"]="ator-teste"
@@ -140,3 +145,24 @@ def test_economias_automaticas_e_edicao(monkeypatch):
     widget(at.multiselect,"Correspondência de C").set_value(["a"])
     rodar(at)
     assert widget(at.number_input,campo).value==100
+
+def test_integracao_e_ativos(monkeypatch):
+    p,did=upsert_record(new_project(),{"bairros":["A"],"detalhes":{"ativos":[{"ativo":"POÇO","verificado":"Sim","data_verificacao":"15/11/2026"}]}})
+    at,mem=instalar(monkeypatch,p)
+    rodar(at)
+    widget(at.button,"Atualizar dados integrados").click()
+    rodar(at)
+    assert widget(at.number_input,"Reclamações do Dia").value==12
+    assert widget(at.number_input,"Menor").value==0.0
+    assert widget(at.number_input,"Média").value==5.0
+    assert widget(at.number_input,"Maior").value==10.0
+    widget(at.multiselect,"Selecionar ativos dos bairros").set_value(["PL-THE-PCO0004 — THE-148"])
+    rodar(at)
+    widget(at.button,"Adicionar ativos selecionados").click()
+    rodar(at)
+    widget(at.button,"Salvar alterações da ficha").click()
+    rodar(at)
+    d=mem["dados"]["fichas"][0]["detalhes"]
+    assert d["reclamacoes_dia"]==12 and d["pressao_media"]==5
+    assert d["ativos"][0]["verificado"]=="Sim" and len(d["ativos"])==2
+    assert d["ativos"][1]["verificado"]=="Não"

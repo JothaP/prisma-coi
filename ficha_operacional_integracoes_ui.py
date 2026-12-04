@@ -1,0 +1,108 @@
+"""Widgets das integrações — separados da edição principal."""
+import streamlit as st
+from ficha_operacional_territorio import FONTES,listar_equivalencias,salvar_equivalencia,excluir_equivalencia,normalizar_bairro
+from ficha_operacional_integracoes import consultar_pressao,consultar_farol,consultar_ativos,mesclar_ativos
+
+def cadastro_equivalencias(catalogo,can,k):
+    try: eq=listar_equivalencias()
+    except Exception:
+        st.warning("Cadastro permanente de equivalências indisponível. As grafias padrão continuam reconhecidas.")
+        return []
+    with st.expander("Equivalências territoriais"):
+        st.caption("Cadastro permanente por fonte. Somente nomes do mesmo território; não associe bairro inteiro a uma subárea.")
+        if eq:
+            st.dataframe([{"Fonte":FONTES[e["fonte"]],"Bairro":e["bairro"],"Nome alternativo":e["nome_alternativo"]} for e in eq],
+                hide_index=True,use_container_width=True)
+        if can and catalogo:
+            fonte=st.selectbox("Fonte da equivalência",list(FONTES),format_func=lambda f:FONTES[f],key=k+"_fonte")
+            bairro=st.selectbox("Bairro principal",catalogo,key=k+"_principal")
+            alias=st.text_input("Nome alternativo na fonte",key=k+"_alternativo")
+            confirma=st.checkbox("Confirmo que os nomes representam exatamente a mesma área, não uma subárea.",key=k+"_confirma")
+            if st.button("Salvar equivalência permanente",key=k+"_gravar",disabled=not alias.strip() or not confirma):
+                try:
+                    salvar_equivalencia(fonte,bairro,alias)
+                    st.success("Equivalência cadastrada.")
+                    eq=listar_equivalencias()
+                except (ValueError,PermissionError) as e: st.warning(str(e))
+                except Exception: st.warning("Não foi possível salvar. Verifique se a equivalência já existe.")
+        if can and eq:
+            i=st.selectbox("Equivalência a remover",range(len(eq)),format_func=lambda i:FONTES[eq[i]["fonte"]]+" · "+eq[i]["nome_alternativo"]+" → "+eq[i]["bairro"],key=k+"_remover")
+            confirma_ex=st.checkbox("Confirmar remoção da equivalência",key=k+"_confirma_ex")
+            if st.button("Remover equivalência",key=k+"_excluir",disabled=not confirma_ex):
+                try:
+                    excluir_equivalencia(eq[i]["fonte"],eq[i]["alternativa_chave"])
+                    st.success("Equivalência removida.");eq=listar_equivalencias()
+                except Exception:st.warning("Não foi possível remover a equivalência.")
+    return eq
+
+def indicadores(bairros,eq,hoje,k,can):
+    """Consulta explícita; resultados só alteram os widgets do rascunho."""
+    S=st.session_state
+    assinatura=(tuple(sorted(normalizar_bairro(b) for b in bairros)),hoje.isoformat())
+    with st.expander("Integração de dados operacionais",expanded=True):
+        st.caption("Pressões dos últimos 7 dias (Módulo 1) e O.S. emitidas hoje (Farol). Os valores continuam editáveis.")
+        if st.button("Atualizar dados integrados",key=k+"_integrar",disabled=not can or not bairros):
+            retorno={}
+            with st.spinner("Consultando as bases operacionais..."):
+                try:
+                    p=consultar_pressao(bairros,eq,hoje)
+                    retorno["pressao"]=p
+                    if p["valores"] is not None:
+                        for campo,v in p["valores"].items():S[k+campo]=v
+                except PermissionError: retorno["pressao_erro"]="Sem acesso ao Módulo 1."
+                except Exception: retorno["pressao_erro"]="Fonte de pressão indisponível; valores anteriores preservados."
+                try:
+                    f=consultar_farol(bairros,eq,hoje)
+                    retorno["farol"]=f
+                    if f["aplicavel"]:S[k+"_dia"]=f["total"]
+                except PermissionError: retorno["farol_erro"]="Sem acesso ao Módulo 3."
+                except Exception: retorno["farol_erro"]="Farol indisponível; valor anterior preservado."
+            S[k+"_integracao_resultado"]=(assinatura,retorno)
+        salvo=S.get(k+"_integracao_resultado")
+        if salvo and salvo[0]!=assinatura:
+            st.warning("A seleção ou a data mudou. Atualize os indicadores antes de salvar.")
+        elif salvo:
+            r=salvo[1]
+            for fonte in ("pressao","farol"):
+                if fonte+"_erro" in r: st.warning(r[fonte+"_erro"])
+            if "pressao" in r:
+                p=r["pressao"]
+                if p["n"]:
+                    st.caption(f"Módulo 1: {p['n']} aferição(ões) válidas · {p['valores']['_per']}")
+                else: st.warning("Sem aferições válidas nos últimos sete dias. Valores anteriores não substituídos.")
+                if p["sem"]:st.caption("Sem aferição localizada: "+", ".join(p["sem"]))
+                if p["invalidas"]:st.caption(f"{p['invalidas']} medições inválidas descartadas na janela de Teresina.")
+            if "farol" in r:
+                f=r["farol"]
+                st.caption("Farol: última importação "+(f["atualizado"] or "não informada"))
+                if f["aplicavel"]:st.caption(f"{f['total']} O.S. distintas do dia localizadas na base.")
+                else:
+                    st.warning(f"{f['total']} O.S. localizadas (total não confirmado). Valor anterior preservado.")
+                    if not f["fresco"]:st.caption("Não há confirmação de importação no dia.")
+                    if f["sem"]:st.caption("Bairros não encontrados na base disponível: "+", ".join(f["sem"]))
+                    if f["sem_id"] or f["sem_bairro"]:st.caption("Há O.S. sem identificação ou bairro. Confira a cobertura.")
+
+def seletor_ativos(bairros,eq,k,can,anteriores):
+    S=st.session_state
+    base_key=k+"_ativos_base"
+    versao_key=k+"_ativos_versao"
+    if base_key not in S:S[base_key]=anteriores
+    if versao_key not in S:S[versao_key]=0
+    if bairros and can:
+        try:
+            result=consultar_ativos(bairros,eq)
+            if result["sem"]:st.caption("Sem polígono correspondente: "+", ".join(result["sem"]))
+            opcoes=result["ativos"]
+            if opcoes:
+                st.caption(f"{len(opcoes)} ativo(s) localizado(s) nos polígonos selecionados.")
+                # A chave depende dos bairros/opções: não mantém sugestões de outro território.
+                import hashlib
+                token=hashlib.sha256(repr(opcoes).encode()).hexdigest()[:12]
+                escolhidos=st.multiselect("Selecionar ativos dos bairros",opcoes,key=k+"_ativos_sug_"+token,
+                    placeholder="Pesquisar nome ou código da planta")
+                if st.button("Adicionar ativos selecionados",key=k+"_ativos_add",disabled=not escolhidos):
+                    S[base_key]=mesclar_ativos(S.get(k+"_ativos_rascunho",S[base_key]),escolhidos)
+                    S[versao_key]+=1
+            else: st.caption("Nenhum ativo localizado nos polígonos disponíveis. Inclusão manual continua disponível.")
+        except Exception:st.warning("Cadastro geográfico de ativos indisponível. Use a inclusão manual.")
+    return S[base_key],k+"_assets_"+str(S[versao_key])
