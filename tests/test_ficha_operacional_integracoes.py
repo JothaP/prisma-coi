@@ -89,3 +89,41 @@ def test_itarare_base_real():
     assert not ativos["sem"], "O polígono de Itararé precisa corresponder ao catálogo"
     print("ITARARE_VALIDACAO: matriculas_distintas="+str(economias["total"])+
           "; ativos_no_poligono="+str(len(ativos["ativos"])))
+
+
+def test_farol_registros_incompletos_nao_bloqueiam_contagem_positiva():
+    h=["Nº da O.S","Cidade","Bairro","Dt. Emissão","Status OS","Latitude","Longitude"]
+    hoje=date(2026,12,4)
+    meta=[["BASE","ATUALIZADO_EM"],["PONTOS","04/12/2026 08:00:00"]]
+    rows=[h,["1","Teresina","ITARARE","04/12/2026","PEND","",""],
+        ["1","Teresina","ITARARE","04/12/2026","EXEC","",""],
+        ["2","Teresina","ITARARE","2026-12-04T09:15:20.123","CANC","",""],
+        ["3","Teresina","ITARARE","04/12/2026 09:15:20.123","EXOC","",""],
+        ["","Teresina","Primavera","04/12/2026","PEND","",""],
+        ["4","Teresina","","04/12/2026","PEND","",""],
+        ["NaN","Teresina","ITARARE","04/12/2026","PEND","",""],
+        ["5","Teresina","ITARARE","sem data","PEND","",""],
+        ["6","Teresina","ITARARE","03/12/2026","PEND","",""],
+        ["7","Timon","ITARARE","04/12/2026","PEND","",""],
+        ["8","Teresina","ITARARE II","04/12/2026","PEND","",""]]
+    base=preparar_farol(rows,meta,hoje)
+    r=resumir_farol(base,["48. ITARARE"])
+    assert r["total"]==3 and r["aplicavel"]
+    assert r["sem_id"]==2 and r["sem_id_local"]==1
+    assert r["sem_bairro"]==1 and r["sem_data"]==1 and r["cobertura_incerta"]
+    assert not resumir_farol(base,["48. ITARARE","Bairro desconhecido"])["aplicavel"]
+    assert not resumir_farol(preparar_farol(rows,[],hoje),["48. ITARARE"])["aplicavel"]
+    assert not resumir_farol(base,["Primavera"])["aplicavel"]
+
+def test_farol_zero_e_inconsistencia_em_outro_bairro():
+    h=["Nº da O.S","Cidade","Bairro","Dt. Emissão"]
+    hoje=date(2026,12,4)
+    meta=[["BASE","ATUALIZADO_EM"],["PONTOS","04/12/2026 08:00:00"]]
+    rows=[h,["1","Teresina","ITARARE","03/12/2026"],
+        ["","Teresina","Primavera","04/12/2026"],
+        ["2","Teresina","Primavera","data inválida"]]
+    r=resumir_farol(preparar_farol(rows,meta,hoje),["48. ITARARE"])
+    assert r["total"]==0 and r["aplicavel"] and not r["cobertura_incerta"]
+    rows.append(["3","Teresina","Não informado","04/12/2026"])
+    r=resumir_farol(preparar_farol(rows,meta,hoje),["48. ITARARE"])
+    assert r["total"]==0 and not r["aplicavel"] and r["cobertura_incerta"]

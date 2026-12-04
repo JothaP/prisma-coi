@@ -85,42 +85,73 @@ def resumir_pressao(grupos,bairros,equivalencias=()):
     return {"n":len(ps),"sem":sem,"valores":{"_min":round(min(ps),2),"_med":round(mean(ps),2),
         "_max":round(max(ps),2),"_per":periodo}}
 
+def _dia_farol(valor):
+    """Compatível com data_os_historico do M3, mantendo suporte a serial Sheets."""
+    dia=_dia(valor)
+    if dia is not None:return dia
+    texto=_texto(valor)
+    if not texto or texto.lower() in {"nan","none","nat","-","null"}:return None
+    # Não interpretar números isolados ou textos relativos como datas.
+    if not re.search(r"\d",texto) or re.fullmatch(r"[\d.,+-]+",texto):return None
+    import pandas as pd
+    try:
+        dt=pd.to_datetime(texto,dayfirst=True,errors="coerce")
+        return dt.date() if pd.notna(dt) else None
+    except (ValueError,TypeError,OverflowError):return None
+
+def _vazio_farol(valor):
+    return normalizar_bairro(valor) in {"","nan","none","null","nat","-","--","n/a","nao informado","sem informacao"}
+
 def preparar_farol(valores,metadados,hoje):
-    campos=("ndaos","cidade","bairro","dtemissao")
-    # Cabeçalho normalizado de "Nº da O.S" é "nodaos" em NFKD?
-    # Aceitar explicitamente as grafias normalizadas observadas.
     header={_campo(h) for h in valores[0]} if valores else set()
     os_col=next((k for k in ("nodaos","ndaos","numerodaos","nos","numeroos","os") if k in header),None)
     if not os_col:raise ValueError("Coluna de O.S. ausente.")
-    conhecidos=set(); vinculos=defaultdict(set); sem_id=0; sem_bairro=0
+    conhecidos=set(); vinculos=defaultdict(set)
+    sem_id_bairros=Counter(); sem_data_bairros=Counter(); sem_bairro=0
     for r in registros(valores,(os_col,"cidade","bairro","dtemissao")):
         if _campo(r["cidade"])!="teresina":continue
-        bairro=normalizar_bairro(r["bairro"])
+        bairro="" if _vazio_farol(r["bairro"]) else normalizar_bairro(r["bairro"])
         if bairro:conhecidos.add(bairro)
-        if _dia(r["dtemissao"])!=hoje:continue
+        dia=_dia_farol(r["dtemissao"])
+        if dia is None:
+            sem_data_bairros[bairro]+=1
+            continue
+        if dia!=hoje:continue
         if not bairro:
             sem_bairro+=1;continue
-        os_id=_texto(r[os_col]).upper()
+        os_id="" if _vazio_farol(r[os_col]) else normalizar_bairro(r[os_col]).upper()
         if re.fullmatch(r"\d+\.0+",os_id):os_id=os_id.split(".")[0]
-        if not os_id:sem_id+=1;continue
+        if not os_id:
+            sem_id_bairros[bairro]+=1;continue
         vinculos[os_id].add(bairro)
     atualizado=""
     if metadados and [_campo(x) for x in metadados[0]][:2]==["base","atualizadoem"]:
         for linha in metadados[1:]:
             if len(linha)>=2 and _campo(linha[0])=="pontos":atualizado=_texto(linha[1])
     return {"grupos":dict(Counter(tuple(sorted(v)) for v in vinculos.values())),
-        "conhecidos":sorted(conhecidos),"atualizado":atualizado,"fresco":_dia(atualizado)==hoje,
-        "sem_id":sem_id,"sem_bairro":sem_bairro}
+        "conhecidos":sorted(conhecidos),"atualizado":atualizado,"fresco":_dia_farol(atualizado)==hoje,
+        "sem_id":sum(sem_id_bairros.values()),"sem_bairro":sem_bairro,
+        "sem_id_bairros":dict(sem_id_bairros),"sem_data_bairros":dict(sem_data_bairros)}
 
 def resumir_farol(base,bairros,equivalencias=()):
     mapa=resolver(bairros,base["conhecidos"],"farol",equivalencias)
     nomes={n for ns in mapa.values() for n in ns}
     total=sum(q for ns,q in base["grupos"].items() if nomes.intersection(ns))
     sem=[b for b,ns in mapa.items() if not ns]
-    # Zero só se atualização do dia e todos os nomes reconhecidos.
-    aplicavel=base["fresco"] and not sem and not base["sem_id"] and not base["sem_bairro"]
+    sem_id_local=sum(n for bairro,n in base.get("sem_id_bairros",{}).items() if bairro in nomes)
+    sem_data_local=sum(n for bairro,n in base.get("sem_data_bairros",{}).items() if not bairro or bairro in nomes)
+    sem_data=sum(base.get("sem_data_bairros",{}).values())
+    cobertura_incerta=bool(base["sem_bairro"] or sem_id_local or sem_data_local)
+    # Contagens positivas identificadas não são bloqueadas por registros
+    # incompletos. O aviso permanece visível inclusive após o preenchimento.
+    # Zero exige correspondência de todos os bairros, importação no dia
+    # e nenhuma linha incompleta potencialmente pertencente à seleção.
+    # Uma seleção territorial parcialmente resolvida nunca vira total completo.
+    aplicavel=bool(bairros) and base["fresco"] and not sem and (total>0 or not cobertura_incerta)
     return {**{k:base[k] for k in ("fresco","atualizado","sem_id","sem_bairro")},
-        "total":total,"sem":sem,"aplicavel":aplicavel}
+        "total":total,"sem":sem,"aplicavel":aplicavel,
+        "sem_data":sem_data,"sem_id_local":sem_id_local,"sem_data_local":sem_data_local,
+        "cobertura_incerta":cobertura_incerta}
 
 def _permissao(modulo):
     from auth import tem_acesso_modulo

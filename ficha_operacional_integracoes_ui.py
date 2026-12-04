@@ -84,12 +84,19 @@ def indicadores(bairros,eq,hoje,k,can):
             if "farol" in r:
                 f=r["farol"]
                 st.caption("Farol: última importação "+(f["atualizado"] or "não informada"))
-                if f["aplicavel"]:st.caption(f"{f['total']} O.S. distintas do dia localizadas na base.")
+                if f["aplicavel"]:
+                    st.caption(f"{f['total']} O.S. distintas do dia localizadas na base.")
+                    if f.get("cobertura_incerta"):
+                        st.warning("Quantidade localizada preenchida; registros incompletos podem afetar a cobertura. Revise o total antes de salvar.")
                 else:
                     st.warning(f"{f['total']} O.S. localizadas (total não confirmado). Valor anterior preservado.")
                     if not f["fresco"]:st.caption("Não há confirmação de importação no dia.")
                     if f["sem"]:st.caption("Bairros não encontrados na base disponível: "+", ".join(f["sem"]))
-                    if f["sem_id"] or f["sem_bairro"]:st.caption("Há O.S. sem identificação ou bairro. Confira a cobertura.")
+                    if f.get("cobertura_incerta") and not f["total"]:st.caption("Zero não confirmado: há registros incompletos que podem pertencer à região.")
+                if f.get("sem_id") or f.get("sem_bairro") or f.get("sem_data"):
+                    st.caption(f"Qualidade da base de Teresina: {f.get('sem_id',0)} registro(s) do dia sem O.S., "
+                        f"{f.get('sem_bairro',0)} sem bairro e {f.get('sem_data',0)} com data inválida. "
+                        "Registros não identificáveis foram desconsiderados.")
 
 def seletor_ativos(bairros,eq,k,can,anteriores):
     S=st.session_state

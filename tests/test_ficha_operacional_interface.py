@@ -166,3 +166,20 @@ def test_integracao_e_ativos(monkeypatch):
     assert d["reclamacoes_dia"]==12 and d["pressao_media"]==5
     assert d["ativos"][0]["verificado"]=="Sim" and len(d["ativos"])==2
     assert d["ativos"][1]["verificado"]=="Não"
+
+def test_reclamacoes_com_aviso_de_cobertura(monkeypatch):
+    p,did=upsert_record(new_project(),{"bairros":["A"],"detalhes":{"reclamacoes_dia":99}})
+    at,mem=instalar(monkeypatch,p)
+    import ficha_operacional_integracoes_ui as iu
+    monkeypatch.setattr(iu,"consultar_farol",lambda bairros,eq,hoje:{
+        "aplicavel":True,"total":18,"atualizado":"04/12/2026 08:00:00",
+        "cobertura_incerta":True,"sem_id":1,"sem_bairro":1,"sem_data":0})
+    rodar(at)
+    widget(at.button,"Atualizar dados integrados").click()
+    rodar(at)
+    assert widget(at.number_input,"Reclamações do Dia").value==18
+    assert any("Quantidade localizada preenchida" in w.value for w in at.warning)
+    assert mem["dados"]["fichas"][0]["detalhes"]["reclamacoes_dia"]==99
+    widget(at.button,"Salvar alterações da ficha").click()
+    rodar(at)
+    assert mem["dados"]["fichas"][0]["detalhes"]["reclamacoes_dia"]==18
