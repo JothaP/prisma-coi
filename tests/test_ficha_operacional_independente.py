@@ -115,14 +115,18 @@ def test_logo_institucional_exclusiva_da_capa(tmp_path):
     p,_=upsert_record(p,detalhe(["B"]))
     with fitz.open(generate_pdf(p,tmp_path/"logo_capa.pdf")) as doc:
         assert len(doc)>=3
-        images=doc[0].get_image_info()
+        # PyMuPDF também pode apresentar o gradiente rasterizado como imagem.
+        # Identifica a logo pelas dimensões reais do PNG, não pelo total de imagens.
+        def logos(page):
+            return [im for im in page.get_image_info() if (im["width"],im["height"])==(iw,ih)]
+        images=logos(doc[0])
         assert len(images)==1
         rect=fitz.Rect(images[0]["bbox"])
         assert rect.x0>=58 and rect.x1<=212
         assert rect.y0>=doc[0].rect.height-99
         assert rect.y1<=doc[0].rect.height-40
         assert abs(rect.width/rect.height-iw/ih)<0.01
-        assert all(not page.get_image_info() for page in doc[1:])
+        assert all(not logos(page) for page in doc[1:])
         # Renderização de todas as páginas para detectar falhas no PDF.
         for page in doc:
             assert page.get_pixmap().width>0
