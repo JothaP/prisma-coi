@@ -1,22 +1,43 @@
-"""PRISMA — autorização centralizada, sem senhas compartilhadas nem cookies HMAC.
+"""PRISMA — autorização centralizada, sem armazenamento persistente de tokens.
 
-Sessões vivem somente no estado do servidor Streamlit. Ao atualizar o navegador
-pode ser necessário entrar novamente. Um acesso revogado deixa de funcionar
-na próxima consulta de perfil (máx. 30 segundos).
+Os tokens permanecem somente na sessão Streamlit ligada à aba aberta.
+Revalidações negadas revogam o acesso; quedas transitórias preservam os
+tokens em memória, mas BLOQUEIAM toda ação até a próxima validação.
+Fechar/recarregar a aba não recupera o login; não usamos cookies persistentes.
 """
 from datetime import datetime, timedelta, timezone
 import streamlit as st
-from prisma_backend import (ErroPRISMA, MODULOS, auditar, permissoes_efetivas,
+from prisma_backend import (ErroPRISMA, ErroPRISMAIndisponivel, MODULOS, auditar, permissoes_efetivas,
                            permissoes_usuario, permissoes_por_perfil, perfil_de_usuario, bootstrap_admin,
                            renovar, usuario_autenticado)
 
 _REVALIDAR_SEGUNDOS=25
+_PULSO_SESSAO="120s"
+
 
 def _limpar():
-    for k in ("prisma_tokens","prisma_ultima_validacao","prisma_usuario_id","prisma_permissoes"):
-        st.session_state.pop(k,None)
-    for k in ("autenticado","perfil","modulos","usuario_logado"):
-        st.session_state.pop(k,None)
+    for k in (
+        "prisma_tokens", "prisma_ultima_validacao", "prisma_usuario_id",
+        "prisma_permissoes", "prisma_erro_temporario",
+    ):
+        st.session_state.pop(k, None)
+    for k in ("autenticado", "perfil", "modulos", "usuario_logado"):
+        st.session_state.pop(k, None)
+
+
+def sessao_temporariamente_indisponivel():
+    """Falha de infraestrutura em sessão já validada, sem autorizar ações."""
+    return bool(st.session_state.get("prisma_erro_temporario"))
+
+
+def _bloquear_temporariamente():
+    """Não apaga refresh token, mas nunca mantém acesso durante a falha."""
+    if not (st.session_state.get("autenticado")
+            and st.session_state.get("prisma_usuario_id")
+            and isinstance(st.session_state.get("prisma_tokens"), dict)):
+        _limpar()
+        return
+    st.session_state["prisma_erro_temporario"] = True
 
 def iniciar_sessao(tokens):
     """Valida uma nova sessão e registra um único login autorizado.
@@ -30,6 +51,7 @@ def iniciar_sessao(tokens):
         return False
     st.session_state["prisma_tokens"]=tokens
     if not verificar_autenticacao(forcar=True):
+        _limpar()  # Nunca guardar token de login que não foi validado.
         return False
     try:
         auditar(st.session_state["prisma_usuario_id"], "login", detalhes="Login autorizado no PRISMA",
@@ -41,41 +63,107 @@ def iniciar_sessao(tokens):
     return True
 
 def verificar_autenticacao(forcar=False):
-    tokens=st.session_state.get("prisma_tokens")
-    if not isinstance(tokens,dict):return False
-    agora=datetime.now(timezone.utc)
-    ult=st.session_state.get("prisma_ultima_validacao")
-    if not forcar and st.session_state.get("autenticado") and isinstance(ult,datetime) and (agora-ult).total_seconds()<_REVALIDAR_SEGUNDOS:
+    tokens = st.session_state.get("prisma_tokens")
+    if not isinstance(tokens, dict):
+        return False
+    agora = datetime.now(timezone.utc)
+    ultima = st.session_state.get("prisma_ultima_validacao")
+    if (
+        not forcar
+        and not sessao_temporariamente_indisponivel()
+        and st.session_state.get("autenticado")
+        and isinstance(ultima, datetime)
+        and (agora - ultima).total_seconds() < _REVALIDAR_SEGUNDOS
+    ):
         return True
+
     try:
-        valido_ate=float(tokens.get("prisma_expira_em",0))
+        valido_ate = float(tokens.get("prisma_expira_em", 0))
         if not valido_ate:
-            valido_ate=agora.timestamp()+float(tokens.get("expires_in",300))
-            tokens["prisma_expira_em"]=valido_ate
-        if agora.timestamp()>valido_ate-75:
-            novo=renovar(tokens["refresh_token"])
-            if not novo or not novo.get("access_token"):raise ErroPRISMA("Sessão expirada")
-            novo["prisma_expira_em"]=agora.timestamp()+float(novo.get("expires_in",300))
-            st.session_state["prisma_tokens"]=tokens=novo
-        user=usuario_autenticado(tokens["access_token"])
+            valido_ate = agora.timestamp() + float(tokens.get("expires_in", 300))
+            tokens["prisma_expira_em"] = valido_ate
+
+        if agora.timestamp() > valido_ate - 75:
+            novo = renovar(tokens["refresh_token"])
+            if (
+                not isinstance(novo, dict)
+                or not novo.get("access_token")
+                or not novo.get("refresh_token")
+            ):
+                raise ErroPRISMA("Sessão expirada")
+            novo["prisma_expira_em"] = (
+                agora.timestamp() + float(novo.get("expires_in", 300))
+            )
+            st.session_state["prisma_tokens"] = tokens = novo
+
+        user = usuario_autenticado(tokens["access_token"])
         if not user or not user.get("id") or not user.get("email_confirmed_at"):
             raise ErroPRISMA("E-mail não confirmado")
+
         bootstrap_admin(user)
-        perfil=perfil_de_usuario(user["id"])
-        if not perfil or perfil.get("status")!="ativo":raise ErroPRISMA("Acesso pendente ou bloqueado")
-        if str(perfil.get("email","")).lower()!=str(user.get("email","")).lower():
+        perfil = perfil_de_usuario(user["id"])
+        if not perfil or perfil.get("status") != "ativo":
+            raise ErroPRISMA("Acesso pendente ou bloqueado")
+        if str(perfil.get("email", "")).lower() != str(user.get("email", "")).lower():
             raise ErroPRISMA("Conta divergente")
-        permissoes=permissoes_efetivas(
-            perfil["perfil"], permissoes_usuario(user["id"]), permissoes_por_perfil()
+
+        permissoes = permissoes_efetivas(
+            perfil["perfil"], permissoes_usuario(user["id"]),
+            permissoes_por_perfil()
         )
-        st.session_state.update({"autenticado":True,"usuario_logado":perfil.get("nome") or user["email"],
-            "prisma_usuario_id":user["id"],"perfil":perfil["perfil"],
-            "modulos":[m for m in MODULOS if permissoes.get((m,"visualizar"),False)],
-            "prisma_permissoes":permissoes,"prisma_ultima_validacao":agora})
+        st.session_state.update({
+            "autenticado": True,
+            "usuario_logado": perfil.get("nome") or user["email"],
+            "prisma_usuario_id": user["id"],
+            "perfil": perfil["perfil"],
+            "modulos": [
+                m for m in MODULOS if permissoes.get((m, "visualizar"), False)
+            ],
+            "prisma_permissoes": permissoes,
+            "prisma_ultima_validacao": agora,
+            "prisma_erro_temporario": False,
+        })
         return True
-    except (ErroPRISMA,KeyError,TypeError,ValueError):
+
+    except ErroPRISMAIndisponivel:
+        # Falha transitória não equivale a revogação. Preserva os tokens
+        # apenas em memória; consultas e ações permanecem BLOQUEADAS.
+        _bloquear_temporariamente()
+        return False
+    except (ErroPRISMA, KeyError, TypeError, ValueError):
+        # Credencial rejeitada, perfil revogado ou resposta inválida.
         _limpar()
         return False
+
+
+@st.fragment(run_every=_PULSO_SESSAO)
+def monitorar_sessao_autenticada():
+    """Mantém a renovação/validação em abas abertas sem rerun do módulo."""
+    if not verificar_autenticacao():
+        st.rerun(scope="app")
+
+
+@st.fragment(run_every=_PULSO_SESSAO)
+def monitorar_recuperacao_sessao():
+    """Retoma a página após a volta do Supabase, sem pedir a senha."""
+    if sessao_temporariamente_indisponivel():
+        if verificar_autenticacao(forcar=True):
+            st.rerun(scope="app")
+        elif not sessao_temporariamente_indisponivel():
+            st.rerun(scope="app")
+
+
+def exibir_sessao_indisponivel():
+    """Interrompe o acesso sem descartar tokens em falhas recuperáveis."""
+    st.warning(
+        "O serviço de autenticação está temporariamente indisponível. "
+        "Seu login não foi descartado. O acesso fica suspenso até uma "
+        "nova validação segura; a página tentará recuperá-lo automaticamente."
+    )
+    monitorar_recuperacao_sessao()
+    if st.button("Tentar reconectar", key="prisma_tentar_reconectar"):
+        st.rerun()
+    st.stop()
 
 def tem_acesso_modulo(modulo):
     return bool(
@@ -104,6 +192,8 @@ def pode_executar_acao(modulo,acao):
 
 def exigir_acesso_modulo(modulo):
     if not verificar_autenticacao():
+        if sessao_temporariamente_indisponivel():
+            exibir_sessao_indisponivel()
         st.error("Sessão não iniciada ou expirada. Entre pelo PRISMA.")
         if st.button("Ir para login",key="prisma_ir_login_"+str(modulo)):
             st.switch_page("app.py")
@@ -112,8 +202,11 @@ def exigir_acesso_modulo(modulo):
     verificar_manutencao(modulo)
     monitorar_manutencao(modulo)
     if not tem_acesso_modulo(modulo):
+        if sessao_temporariamente_indisponivel():
+            exibir_sessao_indisponivel()
         st.error("Você não possui autorização para acessar este módulo.")
         st.stop()
+    monitorar_sessao_autenticada()
 
 def exigir_acao(modulo,acao):
     if not pode_executar_acao(modulo,acao):
