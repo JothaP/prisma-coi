@@ -169,7 +169,7 @@ class KPIsServicosTeste(unittest.TestCase):
         self.assertIn("overflow-wrap: anywhere", codigo)
         self.assertIn("min-height: 126px", codigo)
         self.assertIn("align-items: stretch", codigo)
-        self.assertEqual(codigo.count('    + _caixa_kpi('), 3)
+        self.assertEqual(codigo.count('    + _caixa_kpi('), 4)
         self.assertEqual(codigo.count('    + _caixa_kpi("Total de Serviços"'), 1)
         self.assertLess(codigo.index("vs-kpis-grid"), codigo.index("**Códigos de serviços únicos:**"))
         arvore = ast.parse(codigo, filename=str(PAGINA))
