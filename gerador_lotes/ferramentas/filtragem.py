@@ -21,6 +21,7 @@ from ..zonas import (
 from .componentes import (
     selecionar_modo_api_the,
 )
+from .filtragem_vinculada import render_filtragem_vinculada
 
 
 # ============================================================
@@ -1751,6 +1752,14 @@ def render_filtragem():
     )
 
     if modo is None or df_base is None:
+        return
+
+    # Fluxo originado em Eventos. A filtragem manual permanece intacta.
+    vinculo = st.session_state.get("filtragem_evento_vinculado")
+    if vinculo is not None:
+        render_filtragem_vinculada(
+            modo, df_base, vinculo, gerar_lote_cancelamento
+        )
         return
 
     # ========================================================
