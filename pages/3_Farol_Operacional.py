@@ -60,6 +60,7 @@ from integracao_acompanhamento_producao import (
     contar_vinculos_ativos_por_ficha,
 )
 from farol_acomp_supabase_backend import fonte_supabase
+from farol_recipientes_identidade import reconhecer_recipientes
 from farol_limpeza_acompanhamentos import excluir_fichas_acompanhamento_admin
 from farol_ocorrencias_persistentes import resumir_eventos_concentracoes
 from farol_vinculos_os_manuais import (
@@ -6481,6 +6482,36 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                         # apenas a leitura desta execução (sem duplicar ficha).
                         vinculos_acomp_visiveis[chave_nova] = vinculo_novo
 
+            # A ficha é a ETIQUETA do recipiente operacional. A mudança das
+            # O.S. não deve fazê-la parecer vazia. Recuperamos somente
+            # correspondências territoriais exclusivas e confiáveis, sem
+            # alterar um único registro de ficha, vínculo ou histórico.
+            recipientes_reconhecidos, recipientes_em_revisao = (
+                reconhecer_recipientes(
+                    contextos_ativos_acomp,
+                    list(vinculos_acomp_visiveis.values()),
+                    fichas_acomp_visiveis,
+                )
+                if erro_acomp_visivel is None else ({}, {})
+            )
+            for codigo_rec, prova in recipientes_reconhecidos.items():
+                contexto_rec = contextos_ativos_acomp[codigo_rec]
+                chave_rec = str(contexto_rec["chave"])
+                if chave_rec in vinculos_acomp_visiveis:
+                    continue
+                antigo = vinculos_acomp_visiveis.get(prova["chave_anterior"])
+                if not antigo:
+                    continue
+                # Vínculo virtual somente desta renderização. O ID salvo da
+                # ficha é mantido; não reescreve histórico nem duplica ficha.
+                vinculos_acomp_visiveis[chave_rec] = dict(
+                    antigo, chave=chave_rec,
+                    evento_id=prova["evento_id"],
+                    _recipiente_reconhecido=True,
+                    _prova_continuidade=prova["motivo"],
+                )
+                continuidades_pendentes.pop(codigo_rec, None)
+
             # Uma mesma ficha pode ter várias chaves HISTÓRICAS de O.S.,
             # mas só é compartilhada se pertencer a duas concentrações ativas.
             total_vinculos_por_ficha = contar_vinculos_ativos_por_ficha(
@@ -6558,6 +6589,20 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                         concentracoes.loc[concentracoes["ID_CONCENTRACAO"] == codigo, "CHAVE_ACOMPANHAMENTO"] = chave_acomp
                         resumo_pdf.loc[resumo_pdf["ID_CONCENTRACAO"] == codigo, "CHAVE_ACOMPANHAMENTO"] = chave_acomp
                         vinculo_acomp = vinculos_acomp_visiveis.get(chave_acomp)
+                        if vinculo_acomp and vinculo_acomp.get("_recipiente_reconhecido"):
+                            st.caption("🔖 Etiqueta da ficha preservada após alteração das O.S.")
+                        # PDF e relatório usam o mesmo ID da ficha já identificado,
+                        # mesmo se a chave dinâmica ainda não existe no banco.
+                        if vinculo_acomp:
+                            id_recipiente = str(vinculo_acomp.get("evento_id", ""))
+                            concentracoes.loc[
+                                concentracoes["ID_CONCENTRACAO"] == codigo,
+                                "FICHA_ACOMPANHAMENTO_ID",
+                            ] = id_recipiente
+                            resumo_pdf.loc[
+                                resumo_pdf["ID_CONCENTRACAO"] == codigo,
+                                "FICHA_ACOMPANHAMENTO_ID",
+                            ] = id_recipiente
                         resumo_pdf.loc[resumo_pdf["ID_CONCENTRACAO"] == codigo, "EVENTOS_RELACIONADOS"] = total_eventos
                         ficha_acomp = fichas_acomp_visiveis.get(str(vinculo_acomp.get("evento_id", ""))) if vinculo_acomp else None
                         compartilhada_antiga = bool(
@@ -6576,6 +6621,8 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                             indicador_nota = f"🔄 Em andamento — Ficha #{ficha_acomp['id']}"
                         elif vinculo_acomp:
                             indicador_nota = "Acompanhamento vinculado — ficha indisponível"
+                        elif str(codigo) in recipientes_em_revisao:
+                            indicador_nota = "⚠️ Identidade do recipiente requer revisão"
                         elif str(codigo) in continuidades_pendentes:
                             indicador_nota = "🔎 Ficha anterior identificada — continuidade pendente"
                         else:
@@ -6605,6 +6652,13 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                                     st.info(indicador_nota)
                                 else:
                                     st.success(indicador_nota)
+                            elif str(codigo) in recipientes_em_revisao:
+                                st.warning(
+                                    "Há mais de uma correspondência possível para a etiqueta "
+                                    "deste recipiente. As fichas antigas foram preservadas. "
+                                    "Não inicie outra ficha antes de revisar os vínculos: "
+                                    + recipientes_em_revisao[str(codigo)]
+                                )
                             elif str(codigo) in continuidades_pendentes:
                                 st.warning(
                                     "Foi identificada uma possível continuidade de ficha já existente. "
@@ -6650,13 +6704,16 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                             ) if PODE_EDITAR_FAROL else "📋 Consultar Acompanhamento"
                             if st.button(
                                 rotulo_acomp, key=f"farol_acomp_{abrangencia}_{codigo}",
-                                disabled=bool(erro_acomp_visivel) or str(codigo) in continuidades_pendentes,
+                                disabled=(bool(erro_acomp_visivel)
+                                          or str(codigo) in continuidades_pendentes
+                                          or str(codigo) in recipientes_em_revisao),
                             ):
                                 popup_acompanhamento_farol(
                                     contexto_popup, pode_editar=PODE_EDITAR_FAROL
                                 )
                             if (fontes_copia and PODE_EDITAR_FAROL
-                                    and str(codigo) not in continuidades_pendentes):
+                                    and str(codigo) not in continuidades_pendentes
+                                    and str(codigo) not in recipientes_em_revisao):
                                 if st.button(
                                     "📋 Copiar dados de outra concentração",
                                     key=f"farol_copiar_ficha_{abrangencia}_{codigo}",
