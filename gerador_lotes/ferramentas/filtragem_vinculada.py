@@ -9,7 +9,7 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 
-from ..estado import limpar_resultado
+from ..estado import limpar_resultado, obter_base
 from ..exportacao import dataframe_para_excel
 from .eventos import REGRAS_JANELA, filtrar_os_por_chaves
 
@@ -56,6 +56,7 @@ def render_filtragem_vinculada(modo, df_base, vinculo, gerar_lote_cancelamento):
 
     st.markdown(f'**Município:** {vinculo["cidade"]}')
     st.markdown(f'**Bairros relacionados:** {vinculo["bairros"]}')
+    st.markdown(f'**Evento/Ativo:** {vinculo["observacao"] or "Não informado"}')
     st.markdown(
         "**Período do evento:** "
         + vinculo["inicio"].strftime("%d/%m/%Y %H:%M")
@@ -71,13 +72,14 @@ def render_filtragem_vinculada(modo, df_base, vinculo, gerar_lote_cancelamento):
         "matrícula e protocolo usadas em Eventos."
     )
 
-    assinatura_atual = st.session_state.get(
-        "assinaturas_upload", {}
-    ).get(vinculo["modo"].lower())
+    assinaturas = st.session_state.get("assinaturas_upload", {})
+    assinatura_atual = assinaturas.get(vinculo["modo"].lower())
     if (
         modo != vinculo["modo"]
         or assinatura_atual != vinculo["assinatura_base"]
         or id(df_base) != vinculo["id_base"]
+        or assinaturas.get("eventos") != vinculo["assinatura_eventos"]
+        or id(obter_base("eventos")) != vinculo["id_eventos"]
     ):
         st.error(
             "A base ou o modo API/THE mudou desde a análise de Eventos. "
