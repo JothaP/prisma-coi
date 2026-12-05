@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import unicodedata
 import unittest
+from types import SimpleNamespace
 
 import pandas as pd
 
@@ -462,6 +463,55 @@ class TesteLotesEventosConsolidados(unittest.TestCase):
         )
         self.assertIn('def aplicar_filtros(', codigo_filtragem)
         self.assertIn('def aplicar_filtros_arquivo_eventos(', codigo_filtragem)
+
+    def test_importacao_eventos_na_filtragem_nao_substitui_base_do_hub(self):
+        fonte_filtragem = FONTE.with_name("filtragem.py")
+        codigo = fonte_filtragem.read_text("utf-8")
+        self.assertNotIn('st.session_state.df_eventos =', codigo)
+        self.assertNotIn('st.session_state.get("df_eventos")', codigo)
+        self.assertNotIn('st.session_state.pop(\n                    "df_eventos"', codigo)
+        self.assertIn("df_eventos_importados_filtragem", codigo)
+
+        ast_filtragem = ast.parse(codigo, filename=str(fonte_filtragem))
+        funcoes = [
+            funcao for funcao in ast_filtragem.body
+            if isinstance(funcao, ast.FunctionDef)
+            and funcao.name == "limpar_filtros_tela"
+        ]
+        self.assertEqual(len(funcoes), 1)
+        fonte_eventos = object()
+        estado = {
+            "df_eventos": fonte_eventos,
+            "df_eventos_importados_filtragem": object(),
+            "filtragem_eventos_upload_versao": 3,
+        }
+        contexto = {
+            "st": SimpleNamespace(session_state=estado),
+            "limpar_resultado": lambda: None,
+        }
+        exec(
+            compile(
+                ast.Module(body=funcoes, type_ignores=[]),
+                str(fonte_filtragem), "exec",
+            ),
+            contexto,
+        )
+        contexto["limpar_filtros_tela"]()
+        self.assertIs(estado["df_eventos"], fonte_eventos)
+        self.assertNotIn("df_eventos_importados_filtragem", estado)
+        self.assertEqual(estado["filtragem_eventos_upload_versao"], 4)
+
+    def test_vinculo_bloqueia_fontes_obsoletas_e_prefere_observacao_do_evento(self):
+        fonte_eventos = FONTE.read_text("utf-8")
+        fonte_vinculada = FONTE.with_name("filtragem_vinculada.py").read_text("utf-8")
+        self.assertIn("eventos_fonte_assinatura", fonte_eventos)
+        self.assertIn("eventos_fonte_id", fonte_eventos)
+        self.assertIn('st.session_state["filtragem_vinculo_observacao"]', fonte_eventos)
+        self.assertIn('assinaturas.get("eventos") != vinculo["assinatura_eventos"]',
+                      fonte_vinculada)
+        self.assertIn('id(obter_base("eventos")) != vinculo["id_eventos"]',
+                      fonte_vinculada)
+        self.assertIn('id(df_base) != vinculo["id_base"]', fonte_vinculada)
 
     def test_resultado_sem_eventos_compatibilidade(self):
         cols = COLUNAS_LOTE
