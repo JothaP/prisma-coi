@@ -3576,6 +3576,31 @@ def mapa_exclusivo_concentracao(concentracao, os_grupo, ativos):
     return mapa
 
 
+def vinculo_recipiente_para_relatorio(concentracao):
+    """Resolve a etiqueta persistente para PDF, inclusive após troca de O.S.
+
+    A referência da ficha só é passada após reconciliação exclusiva na
+    montagem do Farol. Nunca grava ou atribui uma ficha nova.
+    """
+    chave = str(concentracao.get("CHAVE_ACOMPANHAMENTO", "") or "")
+    vinculos = listar_vinculos()
+    exato = next(
+        (v for v in vinculos if str(v.get("chave", "")) == chave), None
+    ) if chave else None
+    if exato:
+        return exato
+    id_etiqueta = str(
+        concentracao.get("FICHA_ACOMPANHAMENTO_ID", "") or ""
+    ).strip()
+    if not id_etiqueta or id_etiqueta.casefold() in {"nan", "none"}:
+        return None
+    anterior = next(
+        (v for v in vinculos
+         if str(v.get("evento_id", "")) == id_etiqueta), None
+    )
+    return dict(anterior, chave=chave) if anterior else None
+
+
 def secao_pdf_acompanhamento(concentracao, largura=26.6*cm):
     """Acompanhamento compacto abaixo da ficha com mapa, sem alterar a cartografia.
 
@@ -3583,8 +3608,7 @@ def secao_pdf_acompanhamento(concentracao, largura=26.6*cm):
     Histórico de movimentações não é incluído no PDF, liberando espaço
     para a descrição e para as evidências dos loggers.
     """
-    chave = str(concentracao.get("CHAVE_ACOMPANHAMENTO", "") or "")
-    vinculo = next((v for v in listar_vinculos() if v["chave"] == chave), None) if chave else None
+    vinculo = vinculo_recipiente_para_relatorio(concentracao)
     dados = dados_acompanhamento().get(str(vinculo["evento_id"])) if vinculo else None
 
     azul = colors.HexColor("#193C65")
@@ -3676,10 +3700,7 @@ def secao_pdf_acompanhamento(concentracao, largura=26.6*cm):
 
 def texto_acompanhamento_relatorio(concentracao):
     """Consulta em tempo de geração, sem reutilizar dados de sessão obsoletos."""
-    chave = str(concentracao.get("CHAVE_ACOMPANHAMENTO", "") or "")
-    if not chave:
-        return "Acompanhamento operacional: não iniciado."
-    vinculo = next((v for v in listar_vinculos() if v["chave"] == chave), None)
+    vinculo = vinculo_recipiente_para_relatorio(concentracao)
     if not vinculo:
         return "Acompanhamento operacional: não iniciado."
     dados = dados_acompanhamento().get(str(vinculo["evento_id"]))
