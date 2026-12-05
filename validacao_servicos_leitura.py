@@ -25,6 +25,7 @@ COLUNAS_INTERESSE = {
     "setor", "numero da quadra", "codigo descricao", "data",
     "status da atividade", "cidade", "bairro", "numero da os",
     "servico", "codigo", "status", "descricao",
+    "dias restantes", "dias em aberto", "prazo dias",
 }
 
 
@@ -180,6 +181,10 @@ COLUNAS_PLANILHA = {
     "servico": ("servico", "descricao do servico"),
     "codigo": ("codigo", "codigo do servico"),
     "status": ("status", "situacao"),
+    # Dados adicionais usados apenas nos KPIs do acompanhamento.
+    "dias_restantes": ("dias restantes",),
+    "dias_em_aberto": ("dias em aberto",),
+    "prazo_dias": ("prazo dias",),
 }
 
 COLUNAS_BASE = {
@@ -201,7 +206,7 @@ def _padronizar_colunas(quadro, aliases, nome, *, tipo):
                             if x in disponiveis), None)
         if nome_coluna is not None:
             renomear[nome_coluna] = destino
-        elif destino != "codigo":
+        elif destino not in {"codigo", "dias_restantes", "dias_em_aberto", "prazo_dias"}:
             faltantes.append(destino)
     if faltantes:
         raise ErroValidacaoServicos(
@@ -211,8 +216,10 @@ def _padronizar_colunas(quadro, aliases, nome, *, tipo):
     tabela = quadro.rename(columns=renomear).loc[:, campos].copy()
     if "codigo" not in tabela.columns:
         tabela["codigo"] = ""
-    for col in ("matricula", "os", "servico", "codigo", "status"):
-        tabela[col] = tabela[col].fillna("").astype(str).str.strip()
+    for col in ("matricula", "os", "servico", "codigo", "status",
+                "dias_restantes", "dias_em_aberto", "prazo_dias"):
+        if col in tabela.columns:
+            tabela[col] = tabela[col].fillna("").astype(str).str.strip()
     tabela["_arquivo"] = nome
     return tabela
 
