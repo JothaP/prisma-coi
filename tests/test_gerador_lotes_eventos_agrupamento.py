@@ -23,7 +23,7 @@ FUNCOES = {
     "tokenizar_area", "areas_evento_correspondem", "preparar_eventos",
     "formatar_periodo_evento", "limpar_texto_observacao", "montar_observacao",
     "limpar_bairro_lote_eventos", "consolidar_linhas_lote_eventos",
-    "cruzar_eventos_com_backlog",
+    "cruzar_eventos_com_backlog", "filtrar_os_por_chaves",
 }
 CONSTANTES = {
     "REGRA_PADRAO", "REGRAS_JANELA", "PADROES_TODO_MUNICIPIO",
@@ -205,6 +205,144 @@ class TesteLotesEventosConsolidados(unittest.TestCase):
         self.assertEqual(f("VALE QUEM TEM PARCIALMENTE"), "VALE QUEM TEM")
         self.assertEqual(f("MORROS - PARCIAL"), "MORROS")
         self.assertEqual(f("MORROS"), "MORROS")
+
+    def test_vinculo_transfere_exatamente_seis_os_quatro_bairros(self):
+        eventos = [
+            evento("MORROS"), evento("NOVO URUGUAI"),
+            evento("SATELITE PARCIAL"), evento("VALE QUEM TEM"),
+        ]
+        ordens = [
+            ordem(5101, "Morros"), ordem(5102, "Morros"),
+            ordem(5103, "Novo Uruguai"), ordem(5104, "Satélite"),
+            ordem(5105, "Vale Quem Tem"), ordem(5106, "Vale Quem Tem"),
+        ]
+        preparados, _, _ = ambiente["preparar_eventos"](pd.DataFrame(eventos))
+        lote, _, _, quantidade, _, vinculos = ambiente[
+            "cruzar_eventos_com_backlog"
+        ](preparados, pd.DataFrame(ordens), "THE", retornar_vinculos=True)
+
+        self.assertEqual(len(lote), 1)
+        self.assertEqual(quantidade, 6)
+        self.assertEqual(len(vinculos), 1)
+        self.assertEqual(vinculos[0]["quantidade"], 6)
+        self.assertEqual(len(vinculos[0]["chaves_os"]), 6)
+        selecionadas, faltantes, repetidos = ambiente[
+            "filtrar_os_por_chaves"
+        ](pd.DataFrame(ordens), vinculos[0]["chaves_os"])
+        self.assertEqual(len(selecionadas), 6)
+        self.assertEqual(faltantes, set())
+        self.assertEqual(repetidos, 0)
+        self.assertEqual(
+            set(selecionadas["COD. PROTOCOLO ORIGEM"]),
+            {str(i) for i in range(5101, 5107)},
+        )
+        self.assertEqual(lote.columns.tolist(), COLUNAS_LOTE)
+        self.assertNotIn("chaves_os", lote.columns)
+
+    def test_vinculo_respeita_janela_que_atravessa_meia_noite(self):
+        eventos = [
+            evento("MORROS", inicio="13/11/2026 23:30",
+                   fim="14/11/2026 00:40"),
+        ]
+        ordens = [
+            ordem(6101, "Morros", inicio_sla="13/11/2026 22:45"),
+            ordem(6102, "Morros", inicio_sla="14/11/2026 02:30"),
+            ordem(6103, "Morros", inicio_sla="13/11/2026 20:00"),
+            ordem(6104, "Morros", inicio_sla="14/11/2026 04:00"),
+        ]
+        preparados, _, _ = ambiente["preparar_eventos"](pd.DataFrame(eventos))
+        resultado = ambiente["cruzar_eventos_com_backlog"](
+            preparados, pd.DataFrame(ordens), "THE", retornar_vinculos=True
+        )
+        lote, _, _, total, _, vinculos = resultado
+        self.assertEqual(total, 2)
+        self.assertEqual(int(lote.iloc[0]["Quant. de O.S"]), 2)
+        selecionadas, ausentes, _ = ambiente["filtrar_os_por_chaves"](
+            pd.DataFrame(ordens), vinculos[0]["chaves_os"]
+        )
+        self.assertEqual(ausentes, set())
+        self.assertEqual(set(selecionadas["COD. PROTOCOLO ORIGEM"]),
+                         {"6101", "6102"})
+
+    def test_vinculo_respeita_dia_inteiro_entre_meses(self):
+        eventos = [
+            evento("MORROS", inicio="30/11/2026 23:30",
+                   fim="01/12/2026 02:00"),
+        ]
+        ordens = [
+            ordem(6201, "Morros", inicio_sla="30/11/2026 00:01"),
+            ordem(6202, "Morros", inicio_sla="01/12/2026 23:59"),
+            ordem(6203, "Morros", inicio_sla="02/12/2026 00:00"),
+        ]
+        preparados, _, _ = ambiente["preparar_eventos"](
+            pd.DataFrame(eventos), regra_janela="dia_inteiro"
+        )
+        resultado = ambiente["cruzar_eventos_com_backlog"](
+            preparados, pd.DataFrame(ordens), "THE", retornar_vinculos=True
+        )
+        self.assertEqual(resultado[3], 2)
+        _, vinculos = resultado[0], resultado[5]
+        selecionadas, ausentes, repetidos = ambiente["filtrar_os_por_chaves"](
+            pd.DataFrame(ordens), vinculos[0]["chaves_os"]
+        )
+        self.assertEqual(ausentes, set())
+        self.assertEqual(repetidos, 0)
+        self.assertEqual(set(selecionadas["COD. PROTOCOLO ORIGEM"]),
+                         {"6201", "6202"})
+
+    def test_vinculo_contabiliza_os_unica_com_duplicatas_no_backlog(self):
+        eventos = [evento("MORROS")]
+        ordens = [
+            ordem(7101, "Morros"), ordem(7101, "Morros"),
+            ordem(7102, "Morros"),
+        ]
+        preparados, _, _ = ambiente["preparar_eventos"](pd.DataFrame(eventos))
+        resultado = ambiente["cruzar_eventos_com_backlog"](
+            preparados, pd.DataFrame(ordens), "THE", retornar_vinculos=True
+        )
+        self.assertEqual(resultado[3], 2)
+        selecionadas, ausentes, repetidos = ambiente["filtrar_os_por_chaves"](
+            pd.DataFrame(ordens), resultado[5][0]["chaves_os"]
+        )
+        self.assertEqual(len(selecionadas), 2)
+        self.assertEqual(len(ausentes), 0)
+        self.assertEqual(repetidos, 1)
+
+    def test_vinculo_revela_os_ausente_sem_substituir_por_similar(self):
+        eventos = [evento("MORROS")]
+        ordens = [ordem(7201, "Morros"), ordem(7202, "Morros")]
+        preparados, _, _ = ambiente["preparar_eventos"](pd.DataFrame(eventos))
+        resultado = ambiente["cruzar_eventos_com_backlog"](
+            preparados, pd.DataFrame(ordens), "THE", retornar_vinculos=True
+        )
+        selecionadas, ausentes, _ = ambiente["filtrar_os_por_chaves"](
+            pd.DataFrame(ordens[:1]), resultado[5][0]["chaves_os"]
+        )
+        self.assertEqual(len(selecionadas), 1)
+        self.assertEqual(ausentes, {("7202", "7202")})
+
+    def test_vinculo_isola_eventos_distintos_com_os_sobrepostas(self):
+        eventos = [
+            evento("MORROS", inicio="13/11/2026 18:00",
+                   fim="14/11/2026 09:08"),
+            evento("MORROS", inicio="13/11/2026 19:00",
+                   fim="14/11/2026 10:00"),
+        ]
+        ordens = [ordem(7301, "Morros"), ordem(7302, "Morros")]
+        preparados, _, _ = ambiente["preparar_eventos"](pd.DataFrame(eventos))
+        resultado = ambiente["cruzar_eventos_com_backlog"](
+            preparados, pd.DataFrame(ordens), "THE", retornar_vinculos=True
+        )
+        self.assertEqual(len(resultado[0]), 2)
+        self.assertEqual(len(resultado[5]), 2)
+        self.assertEqual(resultado[3], 4)  # vínculo em dois eventos
+        for vinculo in resultado[5]:
+            self.assertEqual(vinculo["quantidade"], 2)
+            selecionadas, ausentes, _ = ambiente["filtrar_os_por_chaves"](
+                pd.DataFrame(ordens), vinculo["chaves_os"]
+            )
+            self.assertEqual(len(selecionadas), 2)
+            self.assertFalse(ausentes)
 
     def test_resultado_sem_eventos_compatibilidade(self):
         cols = COLUNAS_LOTE
