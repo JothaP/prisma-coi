@@ -89,8 +89,7 @@ def _request(method,path,*, admin=False,bearer=None,payload=None,params=None):
                 f"(HTTP {response.status_code})."
             )
         # Não divulgar URLs, chaves ou detalhes de bancos. Erros de API de autenticação são genéricos.
-        if response.status_code==429: msg="Muitas solicitações. Tente novamente mais tarde."
-        elif response.status_code in (401,403): msg="Credenciais inválidas ou operação não autorizada."
+        if response.status_code in (401,403): msg="Credenciais inválidas ou operação não autorizada."
         elif response.status_code==404: msg="Serviço ou tabelas do PRISMA não configurados."
         else:
             corpo=response.json() if "json" in response.headers.get("content-type","") else {}
