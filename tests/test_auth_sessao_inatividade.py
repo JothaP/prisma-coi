@@ -138,7 +138,7 @@ class TesteSessaoInativa(unittest.TestCase):
 
     def test_falha_no_refresh_nao_apaga_login_validado(self):
         self.login()
-        self.state["prisma_tokens"]["prisma_expira_em"] = 0
+        self.state["prisma_tokens"]["prisma_expira_em"] = datetime.now(timezone.utc).timestamp() - 60
         def nao_renovar(_):
             raise self.offline("HTTP 503")
         self.amb["renovar"] = nao_renovar
