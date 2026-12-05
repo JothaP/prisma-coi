@@ -13,6 +13,9 @@ from auth import (
     verificar_autenticacao,
     fazer_logout,
     tem_acesso_modulo,
+    sessao_temporariamente_indisponivel,
+    exibir_sessao_indisponivel,
+    monitorar_sessao_autenticada,
 )
 from prisma_manutencao import (
     aviso_login, monitorar_avisos_login, verificar_manutencao,
@@ -447,6 +450,8 @@ def definir_etapa_login(etapa: str):
 
 
 if not verificar_autenticacao():
+    if sessao_temporariamente_indisponivel():
+        exibir_sessao_indisponivel()
     aplicar_estilo_sai()
     aplicar_layout_login_prisma()
     aviso_login()
@@ -623,6 +628,8 @@ if not verificar_autenticacao():
 # ============================================================
 # HUB CENTRAL — SOMENTE APRESENTAÇÃO RENOVADA
 # ============================================================
+# Pulso leve enquanto a aba está aberta; não cria cookie persistente.
+monitorar_sessao_autenticada()
 # Bloqueio global precede cards e ações. Para sessões já abertas, o pulso
 # verifica a janela mesmo sem clique ou recarga manual.
 verificar_manutencao(None)
