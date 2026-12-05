@@ -4,6 +4,7 @@ Analisa uma planilha de acompanhamento e uma ou mais bases de O.S.,
 sem alterar dados originais, e gera lote XLSX somente com divergências.
 """
 from datetime import datetime
+from html import escape as html_escape
 
 import streamlit as st
 
@@ -158,27 +159,96 @@ indicadores_servicos = resultado["indicadores_servicos"]
 
 st.divider()
 st.subheader("Panorama da planilha de serviços")
-k_total, k_critico, k_prazo, k_tipos = st.columns(4)
 
-with k_total:
-    st.metric("Total de Serviços", indicadores_servicos["total_servicos"])
+# Grade compacta: quatro cartões sempre na mesma linha no desktop.
+# Valores longos quebram dentro da caixa, aumentando somente a altura.
+st.markdown(
+    """
+    <style>
+    .vs-kpis-grid {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 10px;
+        align-items: stretch;
+        width: 100%;
+        margin: 4px 0 14px;
+    }
+    .vs-kpi {
+        min-width: 0;
+        box-sizing: border-box;
+        padding: 12px 12px 14px;
+        min-height: 126px;
+        border: 1px solid rgba(120, 145, 175, .24);
+        border-radius: 12px;
+        background: var(--secondary-background-color, #f5f8fb);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+    }
+    .vs-kpi-label {
+        font-size: 11px;
+        font-weight: 650;
+        line-height: 1.35;
+        opacity: .77;
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+    .vs-kpi-value {
+        font-size: clamp(16px, 1.65vw, 23px);
+        font-weight: 750;
+        line-height: 1.25;
+        overflow-wrap: anywhere;
+        word-break: normal;
+    }
+    .vs-kpi-detail {
+        font-size: 11px;
+        line-height: 1.4;
+        opacity: .74;
+        overflow-wrap: anywhere;
+        margin-top: auto;
+    }
+    @media (max-width: 640px) {
+        .vs-kpis-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-with k_critico:
-    servico_critico = indicadores_servicos["servico_critico"]
-    st.metric("Serviço Crítico", servico_critico["descricao"])
-    st.caption(f'{servico_critico["quantidade"]:,} registro(s)'.replace(",", "."))
 
-with k_prazo:
-    prazo_critico = indicadores_servicos["maior_prazo_excedido"]
-    if prazo_critico:
-        st.metric("Maior Prazo Excedido", f'{prazo_critico["dias"]} dias')
-        st.caption(f'O.S. {prazo_critico["os"]}')
-    else:
-        st.metric("Maior Prazo Excedido", "—")
-        st.caption("Sem prazo excedido identificado.")
+def _caixa_kpi(titulo, valor, detalhe=""):
+    return (
+        '<div class="vs-kpi">'
+        f'<div class="vs-kpi-label">{html_escape(str(titulo))}</div>'
+        f'<div class="vs-kpi-value">{html_escape(str(valor))}</div>'
+        f'<div class="vs-kpi-detail">{html_escape(str(detalhe))}</div>'
+        '</div>'
+    )
 
-with k_tipos:
-    st.metric("Tipos de Desdobramento", indicadores_servicos["tipos_desdobramento"])
+
+servico_critico = indicadores_servicos["servico_critico"]
+prazo_critico = indicadores_servicos["maior_prazo_excedido"]
+st.markdown(
+    '<div class="vs-kpis-grid">'
+    + _caixa_kpi("Total de Serviços", indicadores_servicos["total_servicos"])
+    + _caixa_kpi(
+        "Serviço Crítico",
+        servico_critico["descricao"],
+        f'{servico_critico["quantidade"]:,} registro(s)'.replace(",", "."),
+    )
+    + _caixa_kpi(
+        "Maior Prazo Excedido",
+        f'{prazo_critico["dias"]} dias' if prazo_critico else "—",
+        f'O.S. {prazo_critico["os"]}'
+        if prazo_critico else "Sem prazo excedido identificado.",
+    )
+    + _caixa_kpi(
+        "Tipos de Desdobramento",
+        indicadores_servicos["tipos_desdobramento"],
+    )
+    + '</div>',
+    unsafe_allow_html=True,
+)
 
 codigos_unicos = indicadores_servicos["codigos_unicos"]
 st.markdown(
