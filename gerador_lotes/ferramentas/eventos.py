@@ -998,7 +998,7 @@ def limpar_bairro_lote_eventos(valor):
     return " ".join(partes)
 
 
-def consolidar_linhas_lote_eventos(linhas):
+def consolidar_linhas_lote_eventos(linhas, retornar_vinculos=False):
     """Reúne bairros do mesmo evento em uma linha e evita contar O.S. repetida.
 
     Um grupo exige município, observação, início e término iguais (datas
@@ -1028,12 +1028,69 @@ def consolidar_linhas_lote_eventos(linhas):
         grupo["chaves_os"].update(origem["_chaves_os"])
 
     resultado = []
-    for grupo in agrupados.values():
+    vinculos = []
+    for chave, grupo in agrupados.items():
         linha = grupo["linha"]
         linha["Bairro"] = ", ".join(grupo["bairros"])
         linha["Quant. de O.S"] = len(grupo["chaves_os"])
         resultado.append(linha)
-    return pd.DataFrame(resultado, columns=COLUNAS_LOTE)
+        # Metadados para a navegação interna. NÃO vão para o Excel.
+        vinculos.append({
+            "cidade": linha["Cidade"],
+            "bairros": linha["Bairro"],
+            "inicio": chave[1],
+            "fim": chave[2],
+            "observacao": linha["Observação"],
+            "quantidade": len(grupo["chaves_os"]),
+            "chaves_os": sorted(grupo["chaves_os"]),
+        })
+    quadro = pd.DataFrame(resultado, columns=COLUNAS_LOTE)
+    return (quadro, vinculos) if retornar_vinculos else quadro
+
+
+def filtrar_os_por_chaves(df_backlog, chaves_os):
+    """Localiza na mesma base as O.S. únicas já aprovadas em Eventos.
+
+    Não refaz o recorte aproximado de bairros/dias: usa as chaves exatas
+    (matrícula normalizada, protocolo) obtidas pelo cruzamento oficial.
+    Retorna (linhas, chaves_ausentes, registros_repetidos).
+    """
+    if df_backlog is None or df_backlog.empty:
+        raise ValueError("Base de O.S. indisponível para a filtragem vinculada.")
+
+    coluna_matricula = encontrar_coluna(
+        df_backlog, "MATRICULA", "Matrícula"
+    )
+    coluna_protocolo = encontrar_coluna(
+        df_backlog, "COD. PROTOCOLO ORIGEM", "Cod. Protocolo Origem",
+        "Código Protocolo Origem", "Codigo Protocolo Origem"
+    )
+    if coluna_matricula is None or coluna_protocolo is None:
+        raise ValueError(
+            "Colunas de matrícula e protocolo ausentes na base vinculada."
+        )
+
+    chaves_procuradas = {tuple(chave) for chave in chaves_os}
+    indices = []
+    chaves_encontradas = set()
+    repetidos = 0
+    for indice, (matricula, protocolo) in enumerate(
+        zip(df_backlog[coluna_matricula], df_backlog[coluna_protocolo])
+    ):
+        chave = (
+            normalizar_matricula(matricula),
+            str(protocolo).strip() if pd.notna(protocolo) else "",
+        )
+        if chave not in chaves_procuradas:
+            continue
+        if chave in chaves_encontradas:
+            repetidos += 1
+            continue
+        chaves_encontradas.add(chave)
+        indices.append(indice)
+
+    registros = df_backlog.iloc[indices].copy().reset_index(drop=True)
+    return registros, chaves_procuradas - chaves_encontradas, repetidos
 
 
 # ============================================================
@@ -1044,6 +1101,7 @@ def cruzar_eventos_com_backlog(
     df_eventos,
     df_backlog,
     modo=None,
+    retornar_vinculos=False,
 ):
 
     # ========================================================
@@ -1368,7 +1426,13 @@ def cruzar_eventos_com_backlog(
     # RESULTADO FINAL (mesma observação, datas, horários e cidade)
     # ========================================================
 
-    resultado = consolidar_linhas_lote_eventos(resultado)
+    consolidado = consolidar_linhas_lote_eventos(
+        resultado, retornar_vinculos=retornar_vinculos
+    )
+    if retornar_vinculos:
+        resultado, vinculos = consolidado
+    else:
+        resultado = consolidado
 
     total_os = (
         int(resultado["Quant. de O.S"].sum())
@@ -1376,7 +1440,7 @@ def cruzar_eventos_com_backlog(
         else 0
     )
 
-    return (
+    saida = (
         resultado,
         len(df),
         avisos,
@@ -1386,6 +1450,7 @@ def cruzar_eventos_com_backlog(
             for codigo in sorted(protocolos_cancelamento)
         ],
     )
+    return saida + (vinculos,) if retornar_vinculos else saida
 
 
 # ============================================================
@@ -1408,6 +1473,9 @@ def limpar_estado_eventos():
     st.session_state["eventos_protocolos_txt"] = []
     st.session_state["eventos_avisos"] = []
     st.session_state["eventos_estatisticas"] = {}
+    st.session_state["eventos_vinculos"] = []
+    st.session_state["eventos_base_assinatura"] = None
+    st.session_state["eventos_base_id"] = None
 
 
 # ============================================================
@@ -1436,6 +1504,9 @@ def render_eventos():
 
     if "eventos_estatisticas" not in st.session_state:
         st.session_state["eventos_estatisticas"] = {}
+
+    if "eventos_vinculos" not in st.session_state:
+        st.session_state["eventos_vinculos"] = []
 
     # --------------------------------------------------------
     # CABEÇALHO
@@ -1648,16 +1719,23 @@ def render_eventos():
                 avisos_cruzamento,
                 total_resultado,
                 protocolos_txt,
+                vinculos,
             ) = cruzar_eventos_com_backlog(
                 df_eventos=eventos_preparados,
                 df_backlog=df_backlog,
                 modo=modo,
+                retornar_vinculos=True,
             )
 
         st.session_state["eventos_analisado"] = True
 
         st.session_state["eventos_resultado"] = resultado
         st.session_state["eventos_protocolos_txt"] = protocolos_txt
+        st.session_state["eventos_vinculos"] = vinculos
+        st.session_state["eventos_base_assinatura"] = (
+            st.session_state.get("assinaturas_upload", {}).get(modo.lower())
+        )
+        st.session_state["eventos_base_id"] = id(df_backlog)
 
         st.session_state["eventos_avisos"] = (
             avisos_eventos
@@ -1828,6 +1906,67 @@ def render_eventos():
                 use_container_width=True,
                 hide_index=True,
             )
+
+            st.divider()
+            st.markdown("### 🔗 Filtragem vinculada ao evento")
+            st.caption(
+                "Selecione um evento da prévia. A Filtragem receberá as "
+                "mesmas O.S. únicas identificadas nesta análise, sem "
+                "reconstruir manualmente as janelas de horário."
+            )
+            vinculos = st.session_state.get("eventos_vinculos", [])
+            assinatura_atual = st.session_state.get(
+                "assinaturas_upload", {}
+            ).get(modo_resultado.lower())
+            analise_atual = (
+                modo_resultado == modo
+                and st.session_state.get("eventos_base_assinatura")
+                == assinatura_atual
+                and st.session_state.get("eventos_base_id") == id(df_backlog)
+            )
+            if not analise_atual:
+                st.warning(
+                    "A base ou o modo foi alterado desde a análise. "
+                    "Execute 'Analisar Eventos' novamente antes de continuar."
+                )
+            elif vinculos and len(vinculos) == len(resultado):
+                indice_evento = st.selectbox(
+                    "Evento para localizar O.S. e gerar lote",
+                    options=list(range(len(vinculos))),
+                    format_func=lambda indice: (
+                        f'{indice + 1}. '
+                        f'{vinculos[indice]["cidade"]} — '
+                        f'{vinculos[indice]["bairros"]} — '
+                        f'{vinculos[indice]["inicio"].strftime("%d/%m/%Y %H:%M")} '
+                        f'({vinculos[indice]["quantidade"]} O.S.)'
+                    ),
+                    key="eventos_selecionar_vinculo",
+                )
+                if st.button(
+                    "🔎 Filtrar O.S. deste evento",
+                    type="primary",
+                    use_container_width=True,
+                    key="eventos_ir_para_filtragem",
+                ):
+                    selecionado = vinculos[indice_evento]
+                    st.session_state["filtragem_evento_vinculado"] = {
+                        **selecionado,
+                        "modo": modo_resultado,
+                        "regra_janela": estatisticas.get(
+                            "regra_janela", REGRA_PADRAO
+                        ),
+                        "assinatura_base": assinatura_atual,
+                        "id_base": id(df_backlog),
+                    }
+                    # Preserva o modo correto antes que o radio de
+                    # Filtragem seja instanciado no próximo rerun.
+                    st.session_state["filtragem_modo_api_the"] = modo_resultado
+                    st.session_state["filtragem_modo_api_the_valor"] = modo_resultado
+                    limpar_resultado()
+                    st.session_state["df_resultado_lote"] = None
+                    st.session_state["df_log"] = None
+                    st.session_state["ferramenta_atual"] = "filtragem"
+                    st.rerun()
 
             st.divider()
 
