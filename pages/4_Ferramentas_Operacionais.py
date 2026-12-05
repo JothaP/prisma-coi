@@ -207,10 +207,10 @@ with col_ficha:
 with col_validacao:
     st.markdown("### ✅ Validação de Serviços")
     st.write(
-        "Espaço dedicado à nova ferramenta de validação operacional "
-        "de serviços. Critérios e fontes de dados em definição."
+        "Cruza a planilha de serviços com bases de O.S. e gera "
+        "lote XLSX de alterações, retramitações e divergências."
     )
-    st.caption("Status: **Em estruturação**")
+    st.caption("Status: **Ativo**")
     st.write("")
     if st.button(
         "Acessar Validação de Serviços",
