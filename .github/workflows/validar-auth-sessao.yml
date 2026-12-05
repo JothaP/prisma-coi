@@ -1,0 +1,31 @@
+name: Validar sessao e autenticacao PRISMA
+
+on:
+  push:
+    paths:
+      - 'auth.py'
+      - 'prisma_backend.py'
+      - 'app.py'
+      - '.streamlit/config.toml'
+      - 'tests/test_auth_sessao_inatividade.py'
+      - '.github/workflows/validar-auth-sessao.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Verificar sintaxe e configuracao
+        run: |
+          python -m py_compile auth.py prisma_backend.py app.py
+          python -c "import tomllib; tomllib.load(open('.streamlit/config.toml', 'rb'))"
+      - name: Testar sessão, renovação, revogação e falhas transitórias
+        run: python -m unittest discover -s tests -p 'test_auth_sessao_inatividade.py' -v
