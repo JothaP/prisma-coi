@@ -1,4 +1,4 @@
-"""Verifica o cadastro inicial de Validação de Serviços sem acessar dados reais."""
+"""Verifica acesso, navegação e ausência de gravações no Módulo 4.6."""
 from __future__ import annotations
 
 import ast
@@ -39,7 +39,7 @@ class TesteEstruturaValidacaoServicos(unittest.TestCase):
         self.assertIn('st.switch_page("pages/4_6_Validacao_de_Servicos.py")', menu)
         self.assertEqual(menu.count('st.switch_page("pages/4_6_Validacao_de_Servicos.py")'), 1)
 
-    def test_estrutura_nao_processa_nem_altera_servicos(self):
+    def test_estrutura_processa_em_memoria_sem_alterar_servicos(self):
         pagina = PAGINA.read_text(encoding="utf-8")
         arvore = ast.parse(pagina)
         chamadas = [
@@ -51,9 +51,11 @@ class TesteEstruturaValidacaoServicos(unittest.TestCase):
                              ".append_row", ".update_row", ".execute", ".rpc"))
             for nome in chamadas
         ))
-        self.assertNotIn("file_uploader(", pagina)
-        self.assertNotIn("st.download_button(", pagina)
-        self.assertIn("Ferramenta em estruturação", pagina)
+        self.assertIn("file_uploader(", pagina)
+        self.assertIn("st.download_button(", pagina)
+        self.assertIn("validar_servicos", pagina)
+        self.assertIn("gerar_lote_xlsx", pagina)
+        self.assertIn("Nenhuma O.S. ou planilha", pagina)
 
 
 if __name__ == "__main__":
