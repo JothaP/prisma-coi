@@ -6,12 +6,18 @@ on:
       - 'pages/4_Ferramentas_Operacionais.py'
       - 'pages/4_6_Validacao_de_Servicos.py'
       - 'tests/test_m4_validacao_servicos_estrutura.py'
+      - 'tests/test_validacao_servicos_m46.py'
+      - 'validacao_servicos_leitura.py'
+      - 'validacao_servicos_core.py'
       - '.github/workflows/validar-m4-validacao-servicos.yml'
   pull_request:
     paths:
       - 'pages/4_Ferramentas_Operacionais.py'
       - 'pages/4_6_Validacao_de_Servicos.py'
       - 'tests/test_m4_validacao_servicos_estrutura.py'
+      - 'tests/test_validacao_servicos_m46.py'
+      - 'validacao_servicos_leitura.py'
+      - 'validacao_servicos_core.py'
       - '.github/workflows/validar-m4-validacao-servicos.yml'
   workflow_dispatch:
 
@@ -27,7 +33,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Validar sintaxe das páginas
-        run: python -m py_compile pages/4_Ferramentas_Operacionais.py pages/4_6_Validacao_de_Servicos.py
-      - name: Verificar acesso, navegação e ausência de alterações de dados
+      - name: Instalar dependências de leitura e geração de XLSX
+        run: python -m pip install 'pandas>=2.2,<3' 'openpyxl>=3.1,<4'
+      - name: Validar sintaxe das páginas e do motor
+        run: python -m py_compile pages/4_Ferramentas_Operacionais.py pages/4_6_Validacao_de_Servicos.py validacao_servicos_core.py validacao_servicos_leitura.py tests/test_validacao_servicos_m46.py
+      - name: Verificar acesso, navegação e ausência de gravações de dados
         run: python -m unittest discover -s tests -p 'test_m4_validacao_servicos_estrutura.py' -v
+      - name: Testar tramitações, status, divergências e múltiplas bases
+        run: python -m unittest discover -s tests -p 'test_validacao_servicos_m46.py' -v
