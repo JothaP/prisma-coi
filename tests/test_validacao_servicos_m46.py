@@ -144,6 +144,115 @@ class TesteValidacaoM46(unittest.TestCase):
             res["lote"].iloc[0]["Observação"],
         )
 
+    def test_codigo_com_gerador_diferente_mesma_os_entra_no_lote(self):
+        for codigo_base in ("221001", "321001"):
+            with self.subTest(codigo_base=codigo_base):
+                resultado = validar(
+                    [plan("12345/2026-1", "88888", cod="121001")],
+                    [base("12345/2026-1", "88888",
+                          codigo_base + "-DESOBSTRUÇÃO DE RAMAL")],
+                )
+                self.assertEqual(len(resultado["lote"]), 1)
+                self.assertEqual(
+                    resultado["lote"].iloc[0]["Observação"],
+                    "O.S com dígito gerador diferente",
+                )
+                self.assertEqual(resultado["contagens"]["digito_gerador"], 1)
+                self.assertEqual(resultado["contagens"].get("divergencia", 0), 0)
+
+    def test_outra_os_na_mesma_matricula_com_gerador_diferente(self):
+        resultado = validar(
+            [plan("12345/2026-1", "88888", cod="121001")],
+            [base("76543/2026-1", "88888",
+                  "221001-DESOBSTRUÇÃO DE RAMAL")],
+        )
+        self.assertEqual(
+            resultado["lote"].iloc[0]["Observação"],
+            "O.S com dígito gerador diferente",
+        )
+        self.assertEqual(resultado["lote"].iloc[0]["N. O.S"], "12345/2026-1")
+
+    def test_os_original_existe_mas_outra_os_tem_gerador_diferente(self):
+        resultado = validar(
+            [plan("12345/2026-1", "88888", cod="121001")],
+            [base("12345/2026-1", "88888",
+                  "121001-DESOBSTRUÇÃO DE RAMAL"),
+             base("45678/2026-1", "88888",
+                  "321001-DESOBSTRUÇÃO DE RAMAL")],
+        )
+        self.assertEqual(
+            resultado["lote"].iloc[0]["Observação"],
+            "O.S com dígito gerador diferente",
+        )
+
+    def test_primeiro_digito_da_os_nao_e_o_gerador_do_servico(self):
+        # 12345/2026-1 -> -2 é trâmite, sem alteração no código de serviço.
+        resultado = validar(
+            [plan("12345/2026-1", "88888", cod="121001")],
+            [base("12345/2026-2", "88888",
+                  "121001-DESOBSTRUÇÃO DE RAMAL")],
+        )
+        self.assertEqual(
+            resultado["lote"].iloc[0]["Observação"],
+            "mudança no dígito de tramite, de 1 para 2",
+        )
+        self.assertEqual(resultado["contagens"].get("digito_gerador", 0), 0)
+
+    def test_gerador_e_tramite_diferentes_geram_ambas_observacoes(self):
+        resultado = validar(
+            [plan("12345/2026-1", "88888", cod="121001")],
+            [base("12345/2026-2", "88888",
+                  "221001-DESOBSTRUÇÃO DE RAMAL")],
+        )
+        nota = resultado["lote"].iloc[0]["Observação"]
+        self.assertIn("O.S com dígito gerador diferente", nota)
+        self.assertIn("mudança no dígito de tramite, de 1 para 2", nota)
+        self.assertNotIn("Divergencia na Descrição", nota)
+
+    def test_nao_confunde_codigo_outro_servico_ou_matricula(self):
+        # O sufixo diferente caracteriza serviço diferente, não gerador.
+        resultado = validar(
+            [plan("12345/2026-1", "88888", cod="121001")],
+            [base("12345/2026-1", "88888",
+                  "221002-SUBSTITUIÇÃO DE RAMAL")],
+        )
+        self.assertEqual(
+            resultado["lote"].iloc[0]["Observação"],
+            "Divergencia na Descrição do Serviço",
+        )
+        self.assertEqual(resultado["contagens"].get("digito_gerador", 0), 0)
+
+        # Mesmo serviço e gerador diferente, mas matrícula distinta:
+        # não associar as fichas.
+        outro = validar(
+            [plan("12345/2026-1", "88888", cod="121001")],
+            [base("76543/2026-1", "99999",
+                  "221001-DESOBSTRUÇÃO DE RAMAL")],
+        )
+        self.assertNotIn(
+            "O.S com dígito gerador diferente",
+            outro["lote"].iloc[0]["Observação"],
+        )
+
+    def test_codigos_geradores_iguais_nao_criam_alerta(self):
+        resultado = validar(
+            [plan("12345/2026-1", "88888", cod="121001")],
+            [base("12345/2026-1", "88888",
+                  "121001-DESOBSTRUÇÃO DE RAMAL")],
+        )
+        self.assertEqual(len(resultado["lote"]), 0)
+
+    def test_gerador_multiplo_para_mesma_matricula_requer_revisao(self):
+        resultado = validar(
+            [plan("12345/2026-1", "88888", cod="121001")],
+            [base("55555/2026-1", "88888", "221001-DESOBSTRUÇÃO DE RAMAL"),
+             base("66666/2026-1", "88888", "321001-DESOBSTRUÇÃO DE RAMAL")],
+        )
+        self.assertEqual(len(resultado["lote"]), 1)
+        nota = resultado["lote"].iloc[0]["Observação"]
+        self.assertIn("O.S com dígito gerador diferente", nota)
+        self.assertIn("Múltiplas O.S.", nota)
+
     def test_os_encontrada_com_matricula_incorreta(self):
         res = validar(
             [plan("12345/2026-1", "12345")],
