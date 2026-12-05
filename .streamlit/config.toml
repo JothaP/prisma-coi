@@ -1,2 +1,10 @@
 [client]
 showSidebarNavigation = false
+
+[server]
+# Permite reconectar uma aba suspensa por várias horas sem perder o
+# st.session_state. Padrão do Streamlit: 120 segundos.
+# 8 horas: compromisso entre continuidade operacional e memória do servidor.
+# Fechar/recarregar o navegador continua exigindo novo login; não há cookie
+# persistente nem recuperação após reinicialização do servidor.
+disconnectedSessionTTL = 28800
