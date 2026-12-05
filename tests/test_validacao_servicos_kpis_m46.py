@@ -5,7 +5,9 @@ Testa a visão geral dos serviços (não apenas o lote) e as colunas
 """
 from __future__ import annotations
 
+import ast
 from copy import deepcopy
+from html import escape as html_escape
 from io import BytesIO
 from pathlib import Path
 import unittest
@@ -160,6 +162,35 @@ class KPIsServicosTeste(unittest.TestCase):
         tabela = preparar_planilha_servicos("antigo.xlsx", memoria.getvalue())
         self.assertEqual(resumir_servicos(tabela)["total_servicos"], 1)
         self.assertIsNone(resumir_servicos(tabela)["maior_prazo_excedido"])
+
+    def test_layout_kpis_quatro_em_linha_com_quebra_de_texto(self):
+        codigo = PAGINA.read_text("utf-8")
+        self.assertIn("grid-template-columns: repeat(4, minmax(0, 1fr))", codigo)
+        self.assertIn("overflow-wrap: anywhere", codigo)
+        self.assertIn("min-height: 126px", codigo)
+        self.assertIn("align-items: stretch", codigo)
+        self.assertEqual(codigo.count('    + _caixa_kpi('), 3)
+        self.assertEqual(codigo.count('    + _caixa_kpi("Total de Serviços"'), 1)
+        self.assertLess(codigo.index("vs-kpis-grid"), codigo.index("**Códigos de serviços únicos:**"))
+        arvore = ast.parse(codigo, filename=str(PAGINA))
+        funcoes = [
+            no for no in arvore.body if isinstance(no, ast.FunctionDef)
+            and no.name == "_caixa_kpi"
+        ]
+        self.assertEqual(len(funcoes), 1)
+        contexto = {"html_escape": html_escape}
+        exec(
+            compile(ast.Module(body=funcoes, type_ignores=[]),
+                    str(PAGINA), "exec"),
+            contexto,
+        )
+        caixa = contexto["_caixa_kpi"](
+            "Serviço Crítico", "<script>serviço</script>",
+            "85 registros & revisão",
+        )
+        self.assertNotIn("<script>", caixa)
+        self.assertIn("&lt;script&gt;serviço&lt;/script&gt;", caixa)
+        self.assertIn("85 registros &amp; revisão", caixa)
 
     def test_pagina_mostra_kpis_e_codigos_antes_do_resultado(self):
         codigo = PAGINA.read_text("utf-8")
