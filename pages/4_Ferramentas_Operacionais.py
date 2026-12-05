@@ -173,7 +173,7 @@ with col3:
 
 st.divider()
 
-col_logger, col_ficha, _ = st.columns(3)
+col_logger, col_ficha, col_validacao = st.columns(3)
 with col_logger:
     st.markdown("### 📡 Análise de Logger")
     st.write(
@@ -200,3 +200,22 @@ with col_ficha:
     st.write("")
     if st.button("Acessar Ficha operacional",type="primary",use_container_width=True,key="btn_ficha_operacional"):
         st.switch_page("pages/4_5_Ficha_Operacional.py")
+
+# ============================================================
+# 4.6 — VALIDAÇÃO DE SERVIÇOS
+# ============================================================
+with col_validacao:
+    st.markdown("### ✅ Validação de Serviços")
+    st.write(
+        "Espaço dedicado à nova ferramenta de validação operacional "
+        "de serviços. Critérios e fontes de dados em definição."
+    )
+    st.caption("Status: **Em estruturação**")
+    st.write("")
+    if st.button(
+        "Acessar Validação de Serviços",
+        type="primary",
+        use_container_width=True,
+        key="btn_validacao_servicos",
+    ):
+        st.switch_page("pages/4_6_Validacao_de_Servicos.py")
