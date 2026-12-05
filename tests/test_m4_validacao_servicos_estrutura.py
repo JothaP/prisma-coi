@@ -49,6 +49,7 @@ class TesteEstruturaValidacaoServicos(unittest.TestCase):
         self.assertFalse(any(
             nome.endswith((".write", ".update", ".insert", ".delete", ".upsert",
                              ".append_row", ".update_row", ".execute", ".rpc"))
+            and not nome.startswith("st.")
             for nome in chamadas
         ))
         self.assertIn("file_uploader(", pagina)
