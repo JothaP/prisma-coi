@@ -344,6 +344,125 @@ class TesteLotesEventosConsolidados(unittest.TestCase):
             self.assertEqual(len(selecionadas), 2)
             self.assertFalse(ausentes)
 
+    def test_selecao_vinculada_gera_lote_de_cancelamento_sem_perder_os(self):
+        fonte_filtragem = FONTE.with_name("filtragem.py")
+        arvore_filtragem = ast.parse(
+            fonte_filtragem.read_text("utf-8"), filename=str(fonte_filtragem)
+        )
+        nomes = {
+            "localizar_coluna", "parse_protocolo", "gerar_lote_cancelamento"
+        }
+        funcoes = [
+            funcao for funcao in arvore_filtragem.body
+            if isinstance(funcao, ast.FunctionDef) and funcao.name in nomes
+        ]
+        self.assertEqual(len(funcoes), 3)
+        contexto = {
+            "pd": pd,
+            "re": re,
+            "normalizar_texto": ambiente["normalizar_texto"],
+            "obter_zona": lambda cidade: 1,
+        }
+        exec(
+            compile(ast.Module(body=funcoes, type_ignores=[]),
+                    str(fonte_filtragem), "exec"),
+            contexto,
+        )
+
+        dados = [
+            ordem("8101/2026-1", "Morros", matricula="8888"),
+            ordem("8102/2026-1", "Satélite", matricula="9999"),
+        ]
+        preparados, _, _ = ambiente["preparar_eventos"](pd.DataFrame([
+            evento("MORROS"), evento("SATELITE"),
+        ]))
+        resultado = ambiente["cruzar_eventos_com_backlog"](
+            preparados, pd.DataFrame(dados), "THE", retornar_vinculos=True
+        )
+        self.assertEqual(resultado[3], 2)
+        selecionadas, ausentes, _ = ambiente["filtrar_os_por_chaves"](
+            pd.DataFrame(dados), resultado[5][0]["chaves_os"]
+        )
+        self.assertFalse(ausentes)
+        lote, log = contexto["gerar_lote_cancelamento"](
+            selecionadas, "THE", observacao="Evento operacional"
+        )
+        self.assertEqual(len(lote), 2)
+        self.assertEqual(len(log), 0)
+        self.assertEqual(set(lote["Numero Do Pedido"]), {8101, 8102})
+        self.assertEqual(set(lote["Ano Do Pedido"]), {"2026"})
+        self.assertEqual(set(lote["Tipo Encerramento"]), {6})
+        self.assertEqual(set(lote["Observações"]), {"Evento operacional"})
+
+    def test_vinculo_com_protocolo_invalido_e_separado_no_log(self):
+        fonte_filtragem = FONTE.with_name("filtragem.py")
+        arvore_filtragem = ast.parse(
+            fonte_filtragem.read_text("utf-8"), filename=str(fonte_filtragem)
+        )
+        nomes = {
+            "localizar_coluna", "parse_protocolo", "gerar_lote_cancelamento"
+        }
+        funcoes = [
+            funcao for funcao in arvore_filtragem.body
+            if isinstance(funcao, ast.FunctionDef) and funcao.name in nomes
+        ]
+        contexto = {
+            "pd": pd, "re": re,
+            "normalizar_texto": ambiente["normalizar_texto"],
+            "obter_zona": lambda cidade: 1,
+        }
+        exec(
+            compile(ast.Module(body=funcoes, type_ignores=[]),
+                    str(fonte_filtragem), "exec"),
+            contexto,
+        )
+        dados = [
+            ordem("8101/2026-1", "Morros", matricula="8888"),
+            ordem("8102", "Morros", matricula="9999"),
+        ]
+        preparados, _, _ = ambiente["preparar_eventos"](
+            pd.DataFrame([evento("MORROS")])
+        )
+        resultado = ambiente["cruzar_eventos_com_backlog"](
+            preparados, pd.DataFrame(dados), "THE", retornar_vinculos=True
+        )
+        self.assertEqual(resultado[3], 2)
+        selecionadas, ausentes, _ = ambiente["filtrar_os_por_chaves"](
+            pd.DataFrame(dados), resultado[5][0]["chaves_os"]
+        )
+        self.assertEqual(len(selecionadas), 2)
+        self.assertFalse(ausentes)
+        lote, log = contexto["gerar_lote_cancelamento"](
+            selecionadas, "THE", observacao="Evento"
+        )
+        self.assertEqual(len(lote), 1)
+        self.assertEqual(len(log), 1)
+        self.assertIn("Protocolo inválido", log.iloc[0]["Motivo"])
+
+    def test_fluxo_nao_substitui_filtros_manuais_e_transfere_modo(self):
+        codigo_eventos = FONTE.read_text("utf-8")
+        codigo_filtragem = FONTE.with_name("filtragem.py").read_text("utf-8")
+        codigo_vinculado = FONTE.with_name(
+            "filtragem_vinculada.py"
+        ).read_text("utf-8")
+        self.assertIn('retornar_vinculos=True', codigo_eventos)
+        self.assertIn('"filtragem_evento_vinculado"', codigo_eventos)
+        self.assertIn('st.session_state["ferramenta_atual"] = "filtragem"',
+                      codigo_eventos)
+        self.assertIn('st.session_state["filtragem_modo_api_the"] = modo_resultado',
+                      codigo_eventos)
+        self.assertIn('filtrar_os_por_chaves(df_base, vinculo["chaves_os"])',
+                      codigo_vinculado)
+        self.assertIn('id(df_base) != vinculo["id_base"]', codigo_vinculado)
+        self.assertIn('if vinculo is not None:', codigo_filtragem)
+        self.assertIn('render_filtragem_vinculada(', codigo_filtragem)
+        self.assertLess(
+            codigo_filtragem.index('if vinculo is not None:'),
+            codigo_filtragem.index('arquivo_eventos_ativo = ('),
+        )
+        self.assertIn('def aplicar_filtros(', codigo_filtragem)
+        self.assertIn('def aplicar_filtros_arquivo_eventos(', codigo_filtragem)
+
     def test_resultado_sem_eventos_compatibilidade(self):
         cols = COLUNAS_LOTE
         resultado = ambiente["consolidar_linhas_lote_eventos"]([])
