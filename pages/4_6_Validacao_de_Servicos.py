@@ -221,16 +221,15 @@ st.markdown(
 )
 
 codigos_unicos = indicadores_servicos["codigos_unicos"]
-st.markdown(
-    "**Códigos de serviços únicos:** "
-    + (",".join(codigos_unicos) if codigos_unicos else "Nenhum código informado.")
-)
+st.markdown("**Códigos de serviços únicos:**")
 if codigos_unicos:
     st.code(",".join(codigos_unicos), language=None)
     st.caption(
         "Copie a relação de códigos para filtrar e exportar as bases "
         "de O.S. de serviços antes de realizar o cruzamento."
     )
+else:
+    st.caption("Nenhum código de serviço informado na planilha.")
 st.caption(
     "KPIs calculados sobre a planilha de serviços, não sobre o lote. "
     "O atraso utiliza 'Dias restantes' (valor negativo = dias excedidos); "
