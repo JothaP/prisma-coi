@@ -20,6 +20,11 @@ ACOES = ("visualizar", "criar", "importar", "editar", "excluir", "exportar", "re
 
 class ErroPRISMA(RuntimeError): pass
 
+
+class ErroPRISMAIndisponivel(ErroPRISMA):
+    """Falha transitória de rede/serviço: não equivale a credencial revogada."""
+    pass
+
 def configuracao():
     """Aceita chaves modernas do Supabase e, transitoriamente, as legadas.
 
@@ -74,8 +79,15 @@ def _request(method,path,*, admin=False,bearer=None,payload=None,params=None):
         response=requests.request(method,cfg["PRISMA_SUPABASE_URL"].rstrip("/")+path,
                                   headers=cab,json=payload,params=params,timeout=16)
     except requests.RequestException as exc:
-        raise ErroPRISMA("Serviço de autenticação indisponível. Tente novamente.") from exc
+        raise ErroPRISMAIndisponivel("Serviço de autenticação indisponível. Tente novamente.") from exc
     if response.status_code >= 400:
+        # Falhas 429/5xx são transitórias; 401/403 continuam negando acesso.
+        # Não transformar uma indisponibilidade em logout definitivo.
+        if response.status_code == 429 or response.status_code >= 500:
+            raise ErroPRISMAIndisponivel(
+                "Serviço de autenticação temporariamente indisponível "
+                f"(HTTP {response.status_code})."
+            )
         # Não divulgar URLs, chaves ou detalhes de bancos. Erros de API de autenticação são genéricos.
         if response.status_code==429: msg="Muitas solicitações. Tente novamente mais tarde."
         elif response.status_code in (401,403): msg="Credenciais inválidas ou operação não autorizada."
@@ -135,7 +147,11 @@ def _tabela(tabela,*,method="GET",params=None,payload=None,prefer=None):
     try:
         r=requests.request(method,cfg["PRISMA_SUPABASE_URL"].rstrip("/")+"/rest/v1/"+tabela,
                            headers=headers,params=params,json=payload,timeout=16)
-    except requests.RequestException as exc:raise ErroPRISMA("Banco de permissões indisponível.") from exc
+    except requests.RequestException as exc:raise ErroPRISMAIndisponivel("Banco de permissões indisponível.") from exc
+    if r.status_code == 429 or r.status_code >= 500:
+        raise ErroPRISMAIndisponivel(
+            f"Banco de permissões temporariamente indisponível (HTTP {r.status_code})."
+        )
     if r.status_code>=400:raise ErroPRISMA("Falha na consulta de permissões (HTTP %s). Verifique a instalação SQL."%r.status_code)
     return r.json() if r.content and "json" in r.headers.get("content-type","") else []
 
