@@ -92,6 +92,27 @@ def codigo_servico(codigo, descricao):
     return encontrado.group(1) if encontrado else ""
 
 
+def _digito_gerador_diferente(plan, base):
+    """Mesmo serviço (cinco últimos dígitos), gerador diferente.
+
+    Os códigos de serviço têm seis dígitos: 121001, 221001 e 321001
+    indicam o mesmo tipo de atividade em competências distintas.
+    Isso NÃO é o dígito de trâmite da O.S. (sufixo -1, -2 etc.).
+    """
+    codigo_planilha = codigo_servico(
+        plan.get("codigo", ""), plan.get("servico", "")
+    )
+    codigo_base = codigo_servico(
+        base.get("codigo", ""), base.get("servico", "")
+    )
+    return (
+        bool(re.fullmatch(r"\d{6}", codigo_planilha))
+        and bool(re.fullmatch(r"\d{6}", codigo_base))
+        and codigo_planilha[0] != codigo_base[0]
+        and codigo_planilha[1:] == codigo_base[1:]
+    )
+
+
 def descricao_canonica(valor):
     texto = _chave_texto(valor)
     texto = re.sub(r"^\s*\d{5,8}\s*[-/]\s*", "", texto)
@@ -112,7 +133,9 @@ def _servico_divergente(plan, base):
     cp = codigo_servico(plan.get("codigo", ""), plan.get("servico", ""))
     cb = codigo_servico(base.get("codigo", ""), base.get("servico", ""))
     if cp and cb:
-        return cp != cb
+        # Diferença apenas no primeiro dígito não representa troca de
+        # serviço: é diferença de gerador, apontada separadamente no lote.
+        return cp != cb and not _digito_gerador_diferente(plan, base)
     descricao_plan = descricao_canonica(plan.get("servico", ""))
     descricao_base = descricao_canonica(base.get("servico", ""))
     return bool(descricao_plan and descricao_base and descricao_plan != descricao_base)
@@ -136,6 +159,8 @@ def _registrar_contagem(contadores, mensagem):
         contadores["os_incompleta"] += 1
     if "digito de tramite, de" in normal:
         contadores["retramitacao"] += 1
+    if "digito gerador diferente" in normal:
+        contadores["digito_gerador"] += 1
     if "mudanca de status" in normal:
         contadores["status_alterado"] += 1
     if "divergencia" in normal:
@@ -205,6 +230,16 @@ def validar_servicos(planilha, bases):
             observacoes.append(corrigir_os)
         if not matricula:
             observacoes.append("Matrícula ausente ou inválida; corrigir lançamento")
+
+        # Busca TODOS os serviços da mesma matrícula, mesmo quando a O.S.
+        # original continua pendente na base. A existência de outra O.S.
+        # com o mesmo código lógico e outro gerador exige acompanhamento.
+        geradores_divergentes = [
+            x for x in por_matricula.get(matricula, [])
+            if _digito_gerador_diferente(linha, x)
+        ]
+        if geradores_divergentes:
+            observacoes.append("O.S com dígito gerador diferente")
 
         candidatos = por_num_matricula.get(
             (identificacao.numero, matricula), []
@@ -279,34 +314,48 @@ def validar_servicos(planilha, bases):
                     "Divergencia de matrícula para a O.S.; conferir identificação"
                 )
             elif alternativas:
-                # Não deduz que duas O.S. na mesma matrícula são o mesmo
-                # serviço: a divergência é sempre para análise humana.
-                numeros_alternativos = {
-                    (x["identificacao"].numero, x["identificacao"].ano)
-                    for x in alternativas
-                }
-                divergencia_servico = any(
-                    _servico_divergente(linha, x) for x in alternativas
-                )
-                if len(numeros_alternativos) == 1:
-                    if divergencia_servico:
+                # Uma outra O.S. com mesmo serviço lógico, mudando somente
+                # o gerador, NÃO pode ser apontada como descrição divergente.
+                # Não atribui automaticamente uma O.S. a outra.
+                if geradores_divergentes:
+                    os_geradoras = {
+                        (x["identificacao"].numero, x["identificacao"].ano)
+                        for x in geradores_divergentes
+                    }
+                    if len(os_geradoras) > 1:
                         observacoes.append(
-                            "Divergencia no número da O.S e Descrição do Serviço"
-                        )
-                    else:
-                        observacoes.append(
-                            "Divergencia no número da O.S; verificar vínculo do serviço"
+                            "Múltiplas O.S. com dígito gerador diferente "
+                            "na mesma matrícula; verificar correspondência"
                         )
                 else:
-                    observacoes.append(
-                        "Matrícula contém múltiplas O.S. diferentes; "
-                        "verificar se houve substituição do serviço"
+                    # Serviços realmente diferentes continuam sujeitos à
+                    # regra anterior de divergência de O.S./descrição.
+                    numeros_alternativos = {
+                        (x["identificacao"].numero, x["identificacao"].ano)
+                        for x in alternativas
+                    }
+                    divergencia_servico = any(
+                        _servico_divergente(linha, x) for x in alternativas
                     )
-                    if divergencia_servico:
+                    if len(numeros_alternativos) == 1:
+                        if divergencia_servico:
+                            observacoes.append(
+                                "Divergencia no número da O.S e Descrição do Serviço"
+                            )
+                        else:
+                            observacoes.append(
+                                "Divergencia no número da O.S; verificar vínculo do serviço"
+                            )
+                    else:
                         observacoes.append(
-                            "Possível Divergencia no número da O.S e "
-                            "Descrição do Serviço; múltiplos candidatos"
+                            "Matrícula contém múltiplas O.S. diferentes; "
+                            "verificar se houve substituição do serviço"
                         )
+                        if divergencia_servico:
+                            observacoes.append(
+                                "Possível Divergencia no número da O.S e "
+                                "Descrição do Serviço; múltiplos candidatos"
+                            )
             else:
                 observacoes.append(
                     "O.S não localizada nas bases enviadas; consultar outras fontes"
