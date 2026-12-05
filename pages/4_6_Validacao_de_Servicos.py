@@ -88,51 +88,17 @@ st.markdown(
     "necessitam acompanhamento."
 )
 
-col_servicos, col_bases = st.columns(2)
-with col_servicos:
-    arquivo_servicos = st.file_uploader(
-        "1. Planilha de Serviços",
-        type=["xlsx", "csv"],
-        accept_multiple_files=False,
-        key="vs_arquivo_acompanhamento",
-        help=(
-            "A planilha deve conter Matrícula, Número da OS, Serviço, "
-            "Código e Status."
-        ),
-    )
-with col_bases:
-    arquivos_os = st.file_uploader(
-        "2. Bases de O.S. de serviços",
-        type=["xlsx", "csv"],
-        accept_multiple_files=True,
-        key="vs_arquivos_operacionais",
-        help=(
-            "Aceita uma ou mais bases, inclusive relatórios não agendados "
-            "exportados em XLSX. Compara número da O.S., matrícula, "
-            "status e código/descrição."
-        ),
-    )
-
-st.caption(
-    "**Critérios:** Backlog = Pendente; mudança de status ou dígito "
-    "de trâmite; O.S. incompleta; número de O.S. ou descrição divergente. "
-    "A maior tramitação encontrada para o mesmo número-base e ano é "
-    "considerada a versão atual entre os arquivos enviados."
+st.subheader("1. Planilha de serviços")
+arquivo_servicos = st.file_uploader(
+    "Carregar planilha de acompanhamento",
+    type=["xlsx", "csv"],
+    accept_multiple_files=False,
+    key="vs_arquivo_acompanhamento",
+    help=(
+        "A planilha deve conter Matrícula, Número da OS, Serviço, "
+        "Código e Status."
+    ),
 )
-
-with st.expander("Entenda o tratamento das correspondências", expanded=False):
-    st.markdown(
-        "- **O.S. completa:** mesma matrícula, número-base e ano; "
-        "compara-se o maior dígito de trâmite encontrado e o status.\n"
-        "- **O.S. sem ano ou dígito:** entra obrigatoriamente no lote "
-        "para correção, mesmo que o serviço continue pendente.\n"
-        "- **Outra O.S. na mesma matrícula:** sinaliza divergência "
-        "de identificação e de serviço quando identificada.\n"
-        "- **Mais de uma possibilidade:** sinaliza dúvida, sem "
-        "atribuir uma nova O.S. arbitrariamente.\n"
-        "- **Não localizada:** requer consulta a outras bases; "
-        "não significa automaticamente execução ou encerramento."
-    )
 
 if arquivo_servicos is None:
     st.info(
@@ -271,11 +237,50 @@ st.caption(
     "se necessário, usa 'Dias em aberto' menos 'Prazo (dias)' quando disponíveis."
 )
 
+st.divider()
+st.subheader("2. Bases de O.S. de serviços")
+st.caption(
+    "Use os códigos únicos acima para localizar e exportar as bases "
+    "necessárias. Só então carregue os arquivos para validar as O.S."
+)
+arquivos_os = st.file_uploader(
+    "Carregar uma ou mais bases de O.S.",
+    type=["xlsx", "csv"],
+    accept_multiple_files=True,
+    key="vs_arquivos_operacionais",
+    help=(
+        "Aceita uma ou mais bases, inclusive relatórios não agendados "
+        "exportados em XLSX. Compara número da O.S., matrícula, "
+        "status e código/descrição."
+    ),
+)
+
+st.caption(
+    "**Critérios:** Backlog = Pendente; mudança de status ou dígito "
+    "de trâmite; O.S. incompleta; número de O.S. ou descrição divergente. "
+    "A maior tramitação encontrada para o mesmo número-base e ano é "
+    "considerada a versão atual entre os arquivos enviados."
+)
+
+with st.expander("Entenda o tratamento das correspondências", expanded=False):
+    st.markdown(
+        "- **O.S. completa:** mesma matrícula, número-base e ano; "
+        "compara-se o maior dígito de trâmite encontrado e o status.\n"
+        "- **O.S. sem ano ou dígito:** entra obrigatoriamente no lote "
+        "para correção, mesmo que o serviço continue pendente.\n"
+        "- **Outra O.S. na mesma matrícula:** sinaliza divergência "
+        "de identificação e de serviço quando identificada.\n"
+        "- **Mais de uma possibilidade:** sinaliza dúvida, sem "
+        "atribuir uma nova O.S. arbitrariamente.\n"
+        "- **Não localizada:** requer consulta a outras bases; "
+        "não significa automaticamente execução ou encerramento."
+    )
+
 if not arquivos_os:
     st.info(
         "Panorama pronto. Utilize os códigos acima para obter as bases "
-        "de O.S. de serviços; depois carregue uma ou mais bases no segundo "
-        "campo para gerar o lote de acompanhamento."
+        "de O.S. de serviços; depois carregue uma ou mais bases no campo "
+        "abaixo para gerar o lote de acompanhamento."
     )
     st.stop()
 
