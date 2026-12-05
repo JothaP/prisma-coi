@@ -9,6 +9,7 @@ import streamlit as st
 
 from auth import exigir_acesso_modulo, verificar_autenticacao
 from validacao_servicos_core import gerar_lote_xlsx, validar_servicos
+from validacao_servicos_indicadores import resumir_servicos
 from validacao_servicos_leitura import (
     ErroValidacaoServicos,
     preparar_bases_os,
@@ -37,7 +38,11 @@ def _validar_lote(nome_servicos, conteudo_servicos, arquivos_bases):
         nome_servicos, conteudo_servicos
     )
     operacionais = preparar_bases_os(arquivos_bases)
-    return validar_servicos(acompanhamento, operacionais)
+    resultado = validar_servicos(acompanhamento, operacionais)
+    # Os KPIs consideram TODOS os registros da planilha de serviços,
+    # inclusive duplicidades, e não apenas as O.S. com divergência.
+    resultado["indicadores_servicos"] = resumir_servicos(acompanhamento)
+    return resultado
 
 
 @st.cache_data(show_spinner=False, max_entries=5)
@@ -149,6 +154,42 @@ except Exception:
 lote = resultado["lote"]
 sem_alteracao = resultado["sem_alteracao"]
 contagens = resultado["contagens"]
+indicadores_servicos = resultado["indicadores_servicos"]
+
+st.divider()
+st.subheader("Panorama da planilha de serviços")
+k_total, k_critico, k_prazo, k_tipos = st.columns(4)
+
+with k_total:
+    st.metric("Total de Serviços", indicadores_servicos["total_servicos"])
+
+with k_critico:
+    servico_critico = indicadores_servicos["servico_critico"]
+    st.metric("Serviço Crítico", servico_critico["descricao"])
+    st.caption(f'{servico_critico["quantidade"]:,} registro(s)'.replace(",", "."))
+
+with k_prazo:
+    prazo_critico = indicadores_servicos["maior_prazo_excedido"]
+    if prazo_critico:
+        st.metric("Maior Prazo Excedido", f'{prazo_critico["dias"]} dias')
+        st.caption(f'O.S. {prazo_critico["os"]}')
+    else:
+        st.metric("Maior Prazo Excedido", "—")
+        st.caption("Sem prazo excedido identificado.")
+
+with k_tipos:
+    st.metric("Tipos de Desdobramento", indicadores_servicos["tipos_desdobramento"])
+
+codigos_unicos = indicadores_servicos["codigos_unicos"]
+st.markdown(
+    "**Códigos de serviços únicos:** "
+    + (",".join(codigos_unicos) if codigos_unicos else "Nenhum código informado.")
+)
+st.caption(
+    "KPIs calculados sobre a planilha de serviços, não sobre o lote. "
+    "O atraso utiliza 'Dias restantes' (valor negativo = dias excedidos); "
+    "se necessário, usa 'Dias em aberto' menos 'Prazo (dias)' quando disponíveis."
+)
 
 st.divider()
 st.subheader("Resultado do cruzamento")
