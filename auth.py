@@ -32,11 +32,15 @@ def sessao_temporariamente_indisponivel():
 
 def _bloquear_temporariamente():
     """Não apaga refresh token, mas nunca mantém acesso durante a falha."""
-    if not (st.session_state.get("autenticado")
-            and st.session_state.get("prisma_usuario_id")
-            and isinstance(st.session_state.get("prisma_tokens"), dict)):
+    if not (
+        isinstance(st.session_state.get("prisma_ultima_validacao"), datetime)
+        and st.session_state.get("prisma_usuario_id")
+        and isinstance(st.session_state.get("prisma_tokens"), dict)
+    ):
         _limpar()
         return
+    # Não basta retornar False: outros módulos podem consultar a flag antiga.
+    st.session_state["autenticado"] = False
     st.session_state["prisma_erro_temporario"] = True
 
 def iniciar_sessao(tokens):
