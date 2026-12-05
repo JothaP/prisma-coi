@@ -122,6 +122,7 @@ class TesteSessaoInativa(unittest.TestCase):
         self.amb["usuario_autenticado"] = offline
         self.assertFalse(self.amb["verificar_autenticacao"](forcar=True))
         self.assertTrue(self.amb["sessao_temporariamente_indisponivel"]())
+        self.assertFalse(self.state["autenticado"])
         self.assertEqual(self.state["prisma_tokens"], token)
         self.assertFalse(self.amb["tem_acesso_modulo"]("4"))
         self.assertFalse(self.amb["verificar_autenticacao"]())
@@ -133,6 +134,7 @@ class TesteSessaoInativa(unittest.TestCase):
         }
         self.assertTrue(self.amb["verificar_autenticacao"](forcar=True))
         self.assertFalse(self.amb["sessao_temporariamente_indisponivel"]())
+        self.assertTrue(self.state["autenticado"])
         self.assertTrue(self.amb["tem_acesso_modulo"]("4"))
         self.assertEqual(self.calls["auditorias"], 1)
 
