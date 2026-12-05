@@ -34,16 +34,22 @@ if not verificar_autenticacao():
 
 
 @st.cache_data(show_spinner=False, max_entries=5)
+def _carregar_servicos(nome_servicos, conteudo_servicos):
+    """Lê a planilha de serviços sem depender das bases operacionais."""
+    return preparar_planilha_servicos(nome_servicos, conteudo_servicos)
+
+
+@st.cache_data(show_spinner=False, max_entries=5)
+def _resumir_planilha(nome_servicos, conteudo_servicos):
+    """Disponibiliza KPIs e códigos únicos logo após carregar os serviços."""
+    return resumir_servicos(_carregar_servicos(nome_servicos, conteudo_servicos))
+
+
+@st.cache_data(show_spinner=False, max_entries=5)
 def _validar_lote(nome_servicos, conteudo_servicos, arquivos_bases):
-    acompanhamento = preparar_planilha_servicos(
-        nome_servicos, conteudo_servicos
-    )
+    acompanhamento = _carregar_servicos(nome_servicos, conteudo_servicos)
     operacionais = preparar_bases_os(arquivos_bases)
-    resultado = validar_servicos(acompanhamento, operacionais)
-    # Os KPIs consideram TODOS os registros da planilha de serviços,
-    # inclusive duplicidades, e não apenas as O.S. com divergência.
-    resultado["indicadores_servicos"] = resumir_servicos(acompanhamento)
-    return resultado
+    return validar_servicos(acompanhamento, operacionais)
 
 
 @st.cache_data(show_spinner=False, max_entries=5)
@@ -128,34 +134,27 @@ with st.expander("Entenda o tratamento das correspondências", expanded=False):
         "não significa automaticamente execução ou encerramento."
     )
 
-if arquivo_servicos is None or not arquivos_os:
+if arquivo_servicos is None:
     st.info(
-        "Envie a planilha de serviços e pelo menos uma base de O.S. "
-        "para iniciar a validação."
+        "Envie a planilha de serviços para visualizar os KPIs e os códigos "
+        "únicos antes de buscar as bases de O.S."
     )
     st.stop()
 
 try:
-    with st.spinner("Cruzando O.S., matrículas, tramitações e status..."):
-        resultado = _validar_lote(
-            arquivo_servicos.name,
-            arquivo_servicos.getvalue(),
-            tuple((arq.name, arq.getvalue()) for arq in arquivos_os),
+    with st.spinner("Lendo a planilha de serviços e preparando indicadores..."):
+        indicadores_servicos = _resumir_planilha(
+            arquivo_servicos.name, arquivo_servicos.getvalue()
         )
 except (ErroValidacaoServicos, ValueError) as erro:
-    st.error(f"Não foi possível analisar as planilhas: {erro}")
+    st.error(f"Não foi possível analisar a planilha de serviços: {erro}")
     st.stop()
 except Exception:
     st.error(
-        "Falha inesperada na leitura ou comparação. Confira se as bases "
-        "contêm as colunas obrigatórias e tente novamente."
+        "Falha inesperada na leitura da planilha de serviços. "
+        "Confira as colunas e o formato do arquivo."
     )
     st.stop()
-
-lote = resultado["lote"]
-sem_alteracao = resultado["sem_alteracao"]
-contagens = resultado["contagens"]
-indicadores_servicos = resultado["indicadores_servicos"]
 
 st.divider()
 st.subheader("Panorama da planilha de serviços")
@@ -178,9 +177,11 @@ st.markdown(
         box-sizing: border-box;
         padding: 12px 12px 14px;
         min-height: 126px;
-        border: 1px solid rgba(120, 145, 175, .24);
+        border: 1px solid #365777;
+        border-top: 3px solid #51c6bf;
         border-radius: 12px;
-        background: var(--secondary-background-color, #f5f8fb);
+        background: linear-gradient(145deg, #183655 0%, #10243d 100%);
+        color: #f7faff !important;
         display: flex;
         flex-direction: column;
         gap: 6px;
@@ -189,13 +190,15 @@ st.markdown(
         font-size: 11px;
         font-weight: 650;
         line-height: 1.35;
-        opacity: .77;
+        color: #cddff3 !important;
+        opacity: 1;
         white-space: normal;
         overflow-wrap: anywhere;
     }
     .vs-kpi-value {
         font-size: clamp(16px, 1.65vw, 23px);
         font-weight: 750;
+        color: #ffffff !important;
         line-height: 1.25;
         overflow-wrap: anywhere;
         word-break: normal;
@@ -203,7 +206,8 @@ st.markdown(
     .vs-kpi-detail {
         font-size: 11px;
         line-height: 1.4;
-        opacity: .74;
+        color: #c5d9ed !important;
+        opacity: 1;
         overflow-wrap: anywhere;
         margin-top: auto;
     }
@@ -255,11 +259,46 @@ st.markdown(
     "**Códigos de serviços únicos:** "
     + (",".join(codigos_unicos) if codigos_unicos else "Nenhum código informado.")
 )
+if codigos_unicos:
+    st.code(",".join(codigos_unicos), language=None)
+    st.caption(
+        "Copie a relação de códigos para filtrar e exportar as bases "
+        "de O.S. de serviços antes de realizar o cruzamento."
+    )
 st.caption(
     "KPIs calculados sobre a planilha de serviços, não sobre o lote. "
     "O atraso utiliza 'Dias restantes' (valor negativo = dias excedidos); "
     "se necessário, usa 'Dias em aberto' menos 'Prazo (dias)' quando disponíveis."
 )
+
+if not arquivos_os:
+    st.info(
+        "Panorama pronto. Utilize os códigos acima para obter as bases "
+        "de O.S. de serviços; depois carregue uma ou mais bases no segundo "
+        "campo para gerar o lote de acompanhamento."
+    )
+    st.stop()
+
+try:
+    with st.spinner("Cruzando O.S., matrículas, tramitações e status..."):
+        resultado = _validar_lote(
+            arquivo_servicos.name,
+            arquivo_servicos.getvalue(),
+            tuple((arq.name, arq.getvalue()) for arq in arquivos_os),
+        )
+except (ErroValidacaoServicos, ValueError) as erro:
+    st.error(f"Não foi possível analisar as bases de O.S.: {erro}")
+    st.stop()
+except Exception:
+    st.error(
+        "Falha inesperada na comparação. Confira se as bases "
+        "contêm as colunas obrigatórias e tente novamente."
+    )
+    st.stop()
+
+lote = resultado["lote"]
+sem_alteracao = resultado["sem_alteracao"]
+contagens = resultado["contagens"]
 
 st.divider()
 st.subheader("Resultado do cruzamento")
