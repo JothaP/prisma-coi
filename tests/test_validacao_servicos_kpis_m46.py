@@ -192,15 +192,79 @@ class KPIsServicosTeste(unittest.TestCase):
         self.assertIn("&lt;script&gt;serviço&lt;/script&gt;", caixa)
         self.assertIn("85 registros &amp; revisão", caixa)
 
+    def test_upload_de_servicos_libera_kpis_antes_das_bases(self):
+        codigo = PAGINA.read_text("utf-8")
+        arvore = ast.parse(codigo, filename=str(PAGINA))
+        self.assertIn("if arquivo_servicos is None:", codigo)
+        self.assertIn("if not arquivos_os:", codigo)
+        self.assertNotIn("if arquivo_servicos is None or not arquivos_os:", codigo)
+        self.assertLess(
+            codigo.index('arquivo_servicos = st.file_uploader('),
+            codigo.index('indicadores_servicos = _resumir_planilha('),
+        )
+        self.assertLess(
+            codigo.index('indicadores_servicos = _resumir_planilha('),
+            codigo.index('st.subheader("Panorama da planilha de serviços")'),
+        )
+        self.assertLess(
+            codigo.index('st.code(",".join(codigos_unicos), language=None)'),
+            codigo.index('arquivos_os = st.file_uploader('),
+        )
+        self.assertLess(
+            codigo.index('if not arquivos_os:'),
+            codigo.index('resultado = _validar_lote('),
+        )
+        # Executa apenas as duas funções puras, sem carregar uma base de O.S.
+        funcoes = [
+            no for no in arvore.body if isinstance(no, ast.FunctionDef)
+            and no.name in {"_carregar_servicos", "_resumir_planilha"}
+        ]
+        self.assertEqual(len(funcoes), 2)
+        for funcao in funcoes:
+            funcao.decorator_list = []
+        escopo = {
+            "preparar_planilha_servicos": preparar_planilha_servicos,
+            "resumir_servicos": resumir_servicos,
+        }
+        exec(compile(ast.Module(body=funcoes, type_ignores=[]), str(PAGINA), "exec"), escopo)
+        arquivo = BytesIO()
+        pd.DataFrame([
+            {
+                "Matrícula": "12345", "Número da OS": "100/2026-1",
+                "Serviço": "Desob. De Ramal", "Código": "121001",
+                "Status": "Backlog", "Dias restantes": "-21",
+            },
+            {
+                "Matrícula": "12346", "Número da OS": "101/2026-1",
+                "Serviço": "Desob. De Ramal", "Código": "121001",
+                "Status": "Backlog", "Dias restantes": "-4",
+            },
+        ]).to_excel(arquivo, index=False)
+        resumo = escopo["_resumir_planilha"]("servicos.xlsx", arquivo.getvalue())
+        self.assertEqual(resumo["total_servicos"], 2)
+        self.assertEqual(resumo["codigos_unicos"], ["121001"])
+        self.assertEqual(resumo["servico_critico"]["quantidade"], 2)
+        self.assertEqual(resumo["maior_prazo_excedido"]["dias"], 21)
+
+    def test_cartoes_tem_contraste_explicito_para_tema_escuro_e_claro(self):
+        codigo = PAGINA.read_text("utf-8")
+        self.assertIn("grid-template-columns: repeat(4, minmax(0, 1fr))", codigo)
+        self.assertIn("background: linear-gradient(145deg, #183655 0%, #10243d 100%)", codigo)
+        self.assertIn("color: #f7faff !important;", codigo)
+        self.assertIn("color: #ffffff !important;", codigo)
+        self.assertIn("color: #cddff3 !important;", codigo)
+        self.assertIn("color: #c5d9ed !important;", codigo)
+        self.assertNotIn("var(--secondary-background-color, #f5f8fb)", codigo)
+
     def test_pagina_mostra_kpis_e_codigos_antes_do_resultado(self):
         codigo = PAGINA.read_text("utf-8")
-        self.assertIn("resumir_servicos(acompanhamento)", codigo)
+        self.assertIn("resumir_servicos(_carregar_servicos(nome_servicos, conteudo_servicos))", codigo)
         for rotulo in (
             '"Total de Serviços"',
             '"Serviço Crítico"',
             '"Maior Prazo Excedido"',
             '"Tipos de Desdobramento"',
-            '"**Códigos de serviços únicos:** "',
+            '"**Códigos de serviços únicos:**"',
         ):
             self.assertIn(rotulo, codigo)
         self.assertLess(
@@ -208,7 +272,7 @@ class KPIsServicosTeste(unittest.TestCase):
             codigo.index('st.subheader("Resultado do cruzamento")'),
         )
         self.assertIn('",".join(codigos_unicos)', codigo)
-        self.assertIn("resultado[\"indicadores_servicos\"]", codigo)
+        self.assertIn("indicadores_servicos = _resumir_planilha(", codigo)
         self.assertIn("gerar_lote_xlsx(resultado)", codigo)
         self.assertIn("COLUNAS_LOTE =", (ROOT / "validacao_servicos_core.py").read_text("utf-8"))
 
