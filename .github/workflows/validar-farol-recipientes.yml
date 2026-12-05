@@ -1,0 +1,37 @@
+name: Validar Etiquetas Persistentes - Farol M3
+
+on:
+  push:
+    paths:
+      - 'pages/3_Farol_Operacional.py'
+      - 'farol_recipientes_identidade.py'
+      - 'tests/test_farol_recipientes_identidade.py'
+      - '.github/workflows/validar-farol-recipientes.yml'
+  pull_request:
+    paths:
+      - 'pages/3_Farol_Operacional.py'
+      - 'farol_recipientes_identidade.py'
+      - 'tests/test_farol_recipientes_identidade.py'
+      - '.github/workflows/validar-farol-recipientes.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validar sintaxe do Farol e regras de identidade
+        run: python -m py_compile pages/3_Farol_Operacional.py farol_recipientes_identidade.py tests/test_farol_recipientes_identidade.py
+      - name: Validar etiqueta estável, separação e PDF após atualização de O.S.
+        run: python -m unittest discover -s tests -p 'test_farol_recipientes_identidade.py' -v
+      - name: Validar compatibilidade com recuperação histórica prévia
+        run: python -m unittest discover -s tests -p 'test_recuperacao_vinculo_farol.py' -v
+      - name: Regressão de fichas independentes e relatórios
+        run: python -m unittest discover -s tests -p 'test_farol_individual_relatorio7.py' -v
