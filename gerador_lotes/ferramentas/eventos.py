@@ -1476,6 +1476,8 @@ def limpar_estado_eventos():
     st.session_state["eventos_vinculos"] = []
     st.session_state["eventos_base_assinatura"] = None
     st.session_state["eventos_base_id"] = None
+    st.session_state["eventos_fonte_assinatura"] = None
+    st.session_state["eventos_fonte_id"] = None
 
 
 # ============================================================
@@ -1736,6 +1738,10 @@ def render_eventos():
             st.session_state.get("assinaturas_upload", {}).get(modo.lower())
         )
         st.session_state["eventos_base_id"] = id(df_backlog)
+        st.session_state["eventos_fonte_assinatura"] = (
+            st.session_state.get("assinaturas_upload", {}).get("eventos")
+        )
+        st.session_state["eventos_fonte_id"] = id(df_eventos)
 
         st.session_state["eventos_avisos"] = (
             avisos_eventos
@@ -1923,6 +1929,9 @@ def render_eventos():
                 and st.session_state.get("eventos_base_assinatura")
                 == assinatura_atual
                 and st.session_state.get("eventos_base_id") == id(df_backlog)
+                and st.session_state.get("eventos_fonte_assinatura")
+                    == st.session_state.get("assinaturas_upload", {}).get("eventos")
+                and st.session_state.get("eventos_fonte_id") == id(df_eventos)
             )
             if not analise_atual:
                 st.warning(
@@ -1938,7 +1947,8 @@ def render_eventos():
                         f'{vinculos[indice]["cidade"]} — '
                         f'{vinculos[indice]["bairros"]} — '
                         f'{vinculos[indice]["inicio"].strftime("%d/%m/%Y %H:%M")} '
-                        f'({vinculos[indice]["quantidade"]} O.S.)'
+                        f'({vinculos[indice]["quantidade"]} O.S.) — '
+                        f'{vinculos[indice]["observacao"]}'
                     ),
                     key="eventos_selecionar_vinculo",
                 )
@@ -1957,7 +1967,16 @@ def render_eventos():
                         ),
                         "assinatura_base": assinatura_atual,
                         "id_base": id(df_backlog),
+                        "assinatura_eventos": st.session_state.get(
+                            "assinaturas_upload", {}
+                        ).get("eventos"),
+                        "id_eventos": id(df_eventos),
                     }
+                    # Preenche a justificativa com a informação do
+                    # evento, mas permite edição na Filtragem.
+                    st.session_state["filtragem_vinculo_observacao"] = (
+                        selecionado.get("observacao", "")
+                    )
                     # Preserva o modo correto antes que o radio de
                     # Filtragem seja instanciado no próximo rerun.
                     st.session_state["filtragem_modo_api_the"] = modo_resultado
