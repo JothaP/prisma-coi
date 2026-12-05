@@ -256,7 +256,8 @@ arquivos_os = st.file_uploader(
 
 st.caption(
     "**Critérios:** Backlog = Pendente; mudança de status ou dígito "
-    "de trâmite; O.S. incompleta; número de O.S. ou descrição divergente. "
+    "de trâmite; dígito gerador do código do serviço; O.S. incompleta; "
+    "número de O.S. ou descrição divergente. "
     "A maior tramitação encontrada para o mesmo número-base e ano é "
     "considerada a versão atual entre os arquivos enviados."
 )
@@ -267,6 +268,10 @@ with st.expander("Entenda o tratamento das correspondências", expanded=False):
         "compara-se o maior dígito de trâmite encontrado e o status.\n"
         "- **O.S. sem ano ou dígito:** entra obrigatoriamente no lote "
         "para correção, mesmo que o serviço continue pendente.\n"
+        "- **Dígito gerador do serviço:** compara códigos de seis dígitos "
+        "na mesma matrícula; 121001, 221001 e 321001 representam "
+        "o mesmo serviço lógico, mas com geradores diferentes. "
+        "A observação será 'O.S com dígito gerador diferente'.\n"
         "- **Outra O.S. na mesma matrícula:** sinaliza divergência "
         "de identificação e de serviço quando identificada.\n"
         "- **Mais de uma possibilidade:** sinaliza dúvida, sem "
@@ -323,6 +328,7 @@ with st.expander("Indicadores dos motivos de acompanhamento", expanded=True):
     indicadores = [
         ("Número da O.S. incompleto", "os_incompleta"),
         ("Mudança no dígito de trâmite", "retramitacao"),
+        ("Dígito gerador diferente", "digito_gerador"),
         ("Mudança de status", "status_alterado"),
         ("Divergências de identificação/serviço", "divergencia"),
         ("O.S. não localizada", "nao_localizada"),
