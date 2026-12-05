@@ -1701,7 +1701,7 @@ def limpar_filtros_tela():
     # Remove cruzamentos, prévias, lotes e logs do filtro anterior.
     for chave in (
         "arquivo_eventos_processado",
-        "df_eventos",
+        "df_eventos_importados_filtragem",
         "df_comparacao_eventos",
         "df_resultado",
         "df_resultado_lote",
@@ -1862,7 +1862,7 @@ def render_filtragem():
                     coluna_data=coluna_data,
                 )
 
-                st.session_state.df_eventos = (
+                st.session_state.df_eventos_importados_filtragem = (
                     df_eventos
                 )
 
@@ -1945,7 +1945,7 @@ def render_filtragem():
             except Exception as erro:
 
                 st.session_state.pop(
-                    "df_eventos",
+                    "df_eventos_importados_filtragem",
                     None,
                 )
 
@@ -1964,7 +1964,7 @@ def render_filtragem():
         # Se não existe arquivo, não mantemos o estado
         # do processamento anterior.
         st.session_state.pop(
-            "df_eventos",
+            "df_eventos_importados_filtragem",
             None,
         )
 
@@ -2545,13 +2545,13 @@ def render_filtragem():
             if (
                 arquivo_eventos_ativo
                 and st.session_state.get(
-                    "df_eventos"
+                    "df_eventos_importados_filtragem"
                 ) is not None
             ):
 
                 df_eventos = (
                     st.session_state.get(
-                        "df_eventos"
+                        "df_eventos_importados_filtragem"
                     )
                 )
 
