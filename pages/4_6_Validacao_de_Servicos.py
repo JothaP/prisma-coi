@@ -1,11 +1,19 @@
 """PRISMA-COI | Módulo 4.6 — Validação de Serviços.
 
-Estrutura inicial da ferramenta. Nenhuma validação, classificação, leitura ou
-alteração de dados é realizada até serem definidos os requisitos operacionais.
+Analisa uma planilha de acompanhamento e uma ou mais bases de O.S.,
+sem alterar dados originais, e gera lote XLSX somente com divergências.
 """
+from datetime import datetime
+
 import streamlit as st
 
 from auth import exigir_acesso_modulo, verificar_autenticacao
+from validacao_servicos_core import gerar_lote_xlsx, validar_servicos
+from validacao_servicos_leitura import (
+    ErroValidacaoServicos,
+    preparar_bases_os,
+    preparar_planilha_servicos,
+)
 
 
 st.set_page_config(
@@ -15,7 +23,6 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Usa exatamente a autorização do Módulo 4, sem permissões paralelas.
 exigir_acesso_modulo("4")
 if not verificar_autenticacao():
     st.warning("Sessão não iniciada ou expirada.")
@@ -24,31 +31,192 @@ if not verificar_autenticacao():
     st.stop()
 
 
+@st.cache_data(show_spinner=False, max_entries=5)
+def _validar_lote(nome_servicos, conteudo_servicos, arquivos_bases):
+    acompanhamento = preparar_planilha_servicos(
+        nome_servicos, conteudo_servicos
+    )
+    operacionais = preparar_bases_os(arquivos_bases)
+    return validar_servicos(acompanhamento, operacionais)
+
+
+@st.cache_data(show_spinner=False, max_entries=5)
+def _excel_lote(resultado):
+    return gerar_lote_xlsx(resultado)
+
+
 with st.sidebar:
     st.markdown("### ✅ Validação de Serviços")
     st.caption("Módulo 4 · Ferramentas Operacionais")
     st.divider()
     if st.button(
         "⬅️ Voltar às Ferramentas Operacionais",
-        use_container_width=True,
-        key="vs_voltar_ferramentas",
+        use_container_width=True, key="vs_voltar_ferramentas",
     ):
         st.switch_page("pages/4_Ferramentas_Operacionais.py")
     if st.button(
-        "🏠 Menu Principal",
-        use_container_width=True,
+        "🏠 Menu Principal", use_container_width=True,
         key="vs_voltar_menu",
     ):
         st.switch_page("app.py")
+    st.divider()
+    st.caption(
+        "Processamento temporário nesta sessão. Nenhuma O.S. ou planilha "
+        "de origem é editada."
+    )
 
 st.title("✅ Validação de Serviços")
-st.caption("Ferramentas Operacionais · Módulo 4.6")
-
-st.info(
-    "Ferramenta em estruturação. O fluxo, os critérios de validação "
-    "e as fontes de dados serão definidos antes de habilitar o processamento."
+st.caption(
+    "Ferramentas Operacionais · Módulo 4.6 · "
+    "Desdobramentos e alterações de ordens de serviço"
 )
 st.markdown(
-    "Esta é a área dedicada à nova ferramenta. Ainda não existe validação "
-    "automatizada, aprovação, reprovação ou gravação de serviços nesta página."
+    "Compare a situação registrada na **planilha de serviços** com uma "
+    "ou mais **bases de O.S.** para gerar apenas os apontamentos que "
+    "necessitam acompanhamento."
+)
+
+col_servicos, col_bases = st.columns(2)
+with col_servicos:
+    arquivo_servicos = st.file_uploader(
+        "1. Planilha de Serviços",
+        type=["xlsx", "csv"],
+        accept_multiple_files=False,
+        key="vs_arquivo_acompanhamento",
+        help=(
+            "A planilha deve conter Matrícula, Número da OS, Serviço, "
+            "Código e Status."
+        ),
+    )
+with col_bases:
+    arquivos_os = st.file_uploader(
+        "2. Bases de O.S. de serviços",
+        type=["xlsx", "csv"],
+        accept_multiple_files=True,
+        key="vs_arquivos_operacionais",
+        help=(
+            "Aceita uma ou mais bases, inclusive relatórios não agendados "
+            "exportados em XLSX. Compara número da O.S., matrícula, "
+            "status e código/descrição."
+        ),
+    )
+
+st.caption(
+    "**Critérios:** Backlog = Pendente; mudança de status ou dígito "
+    "de trâmite; O.S. incompleta; número de O.S. ou descrição divergente. "
+    "A maior tramitação encontrada para o mesmo número-base e ano é "
+    "considerada a versão atual entre os arquivos enviados."
+)
+
+with st.expander("Entenda o tratamento das correspondências", expanded=False):
+    st.markdown(
+        "- **O.S. completa:** mesma matrícula, número-base e ano; "
+        "compara-se o maior dígito de trâmite encontrado e o status.\n"
+        "- **O.S. sem ano ou dígito:** entra obrigatoriamente no lote "
+        "para correção, mesmo que o serviço continue pendente.\n"
+        "- **Outra O.S. na mesma matrícula:** sinaliza divergência "
+        "de identificação e de serviço quando identificada.\n"
+        "- **Mais de uma possibilidade:** sinaliza dúvida, sem "
+        "atribuir uma nova O.S. arbitrariamente.\n"
+        "- **Não localizada:** requer consulta a outras bases; "
+        "não significa automaticamente execução ou encerramento."
+    )
+
+if arquivo_servicos is None or not arquivos_os:
+    st.info(
+        "Envie a planilha de serviços e pelo menos uma base de O.S. "
+        "para iniciar a validação."
+    )
+    st.stop()
+
+try:
+    with st.spinner("Cruzando O.S., matrículas, tramitações e status..."):
+        resultado = _validar_lote(
+            arquivo_servicos.name,
+            arquivo_servicos.getvalue(),
+            tuple((arq.name, arq.getvalue()) for arq in arquivos_os),
+        )
+except (ErroValidacaoServicos, ValueError) as erro:
+    st.error(f"Não foi possível analisar as planilhas: {erro}")
+    st.stop()
+except Exception:
+    st.error(
+        "Falha inesperada na leitura ou comparação. Confira se as bases "
+        "contêm as colunas obrigatórias e tente novamente."
+    )
+    st.stop()
+
+lote = resultado["lote"]
+sem_alteracao = resultado["sem_alteracao"]
+contagens = resultado["contagens"]
+
+st.divider()
+st.subheader("Resultado do cruzamento")
+a, b, c, d = st.columns(4)
+a.metric("Registros na planilha", resultado["total_original"])
+b.metric("O.S. sem apontamento", len(sem_alteracao))
+c.metric("Lote de acompanhamento", len(lote))
+d.metric("Registros nas bases", resultado["total_bases"])
+
+if resultado["registros_duplicados"]:
+    st.info(
+        f"{resultado['registros_duplicados']} registro(s) idêntico(s) "
+        "duplicado(s) na planilha de serviços foram consolidados, "
+        "para não repetir O.S. no lote."
+    )
+
+with st.expander("Indicadores dos motivos de acompanhamento", expanded=True):
+    indicadores = [
+        ("Número da O.S. incompleto", "os_incompleta"),
+        ("Mudança no dígito de trâmite", "retramitacao"),
+        ("Mudança de status", "status_alterado"),
+        ("Divergências de identificação/serviço", "divergencia"),
+        ("O.S. não localizada", "nao_localizada"),
+        ("Correspondências a verificar", "verificacao"),
+    ]
+    for rotulo, chave in indicadores:
+        st.write(f"**{rotulo}:** {contagens.get(chave, 0)}")
+    st.caption(
+        "Uma O.S. pode ter mais de um apontamento. Por isso, a soma "
+        "dos motivos pode ser maior que o total de linhas do lote."
+    )
+
+aba_lote, aba_ok = st.tabs(["📋 Lote de acompanhamento", "✅ Sem alterações"])
+with aba_lote:
+    st.caption(
+        "O lote usa exatamente quatro campos: Matrícula, N. O.S, "
+        "Descrição do Serviço e Observação. O número da O.S. é preservado "
+        "tal como consta na planilha de serviços."
+    )
+    if lote.empty:
+        st.success("Nenhuma O.S. precisa de acompanhamento com as bases informadas.")
+    else:
+        st.dataframe(lote, width="stretch", hide_index=True, height=430)
+    st.download_button(
+        "📥 Baixar lote de acompanhamento (XLSX)",
+        data=_excel_lote(lote),
+        file_name=(
+            "validacao_servicos_lote_"
+            + datetime.now().strftime("%Y%m%d_%H%M")
+            + ".xlsx"
+        ),
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+        type="primary",
+        key="vs_baixar_lote",
+    )
+
+with aba_ok:
+    if sem_alteracao.empty:
+        st.info("Não há registros classificados como inalterados neste cruzamento.")
+    else:
+        st.dataframe(
+            sem_alteracao.drop(columns=["Observação"]),
+            width="stretch", hide_index=True, height=350,
+        )
+
+st.warning(
+    "A comparação considera apenas as bases enviadas. Se uma base "
+    "contemplar somente atividades não agendadas ou pendentes, "
+    "a ausência de uma O.S. não confirma mudança de status."
 )
