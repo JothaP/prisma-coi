@@ -1,0 +1,33 @@
+name: Validar Estrutura - Validação de Serviços M4.6
+
+on:
+  push:
+    paths:
+      - 'pages/4_Ferramentas_Operacionais.py'
+      - 'pages/4_6_Validacao_de_Servicos.py'
+      - 'tests/test_m4_validacao_servicos_estrutura.py'
+      - '.github/workflows/validar-m4-validacao-servicos.yml'
+  pull_request:
+    paths:
+      - 'pages/4_Ferramentas_Operacionais.py'
+      - 'pages/4_6_Validacao_de_Servicos.py'
+      - 'tests/test_m4_validacao_servicos_estrutura.py'
+      - '.github/workflows/validar-m4-validacao-servicos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  estrutura:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validar sintaxe das páginas
+        run: python -m py_compile pages/4_Ferramentas_Operacionais.py pages/4_6_Validacao_de_Servicos.py
+      - name: Verificar acesso, navegação e ausência de alterações de dados
+        run: python -m unittest discover -s tests -p 'test_m4_validacao_servicos_estrutura.py' -v
