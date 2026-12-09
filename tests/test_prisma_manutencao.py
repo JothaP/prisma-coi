@@ -10,13 +10,14 @@ FONTE = ROOT / "prisma_manutencao.py"
 tree = ast.parse(FONTE.read_text(encoding="utf-8"))
 names = {"_horario", "_visiveis_para_modulo", "situacao", "texto_fim",
          "mensagem_publica", "status_historico", "texto_inicio",
-         "descricao_abrangencia", "avisos_publicos", "assinatura_avisos"}
+         "descricao_abrangencia", "_html_banner_manutencao",
+         "avisos_publicos", "assinatura_avisos"}
 selected = [x for x in tree.body if isinstance(x, ast.FunctionDef) and x.name in names]
 assert {x.name for x in selected} == names
 now = datetime(2026, 11, 13, 14, 0, tzinfo=timezone.utc)
 data = []
 amb = {
-    "datetime": datetime, "timedelta": timedelta, "timezone": timezone,
+    "datetime": datetime, "timedelta": timedelta, "timezone": timezone, "escape": __import__("html").escape,
     "FUSO": ZoneInfo("America/Fortaleza"),
     "AVISO_ANTECEDENCIA": timedelta(minutes=30),
     "MODULOS": {"3": "Farol Operacional", "8": "Consulta Operacional"},
@@ -94,6 +95,20 @@ class TesteManutencao(unittest.TestCase):
         self.assertNotEqual(primeira, segunda)
         data.clear()
         self.assertEqual(amb["assinatura_avisos"](agora=now), primeira)
+
+    def test_banner_manutencao_tem_contraste_e_escapa_html(self):
+        html = amb["_html_banner_manutencao"](
+            "<script>alert('x')</script>", "em_andamento"
+        )
+        self.assertIn("background: #fff4d6", html)
+        self.assertIn("color: #493400 !important", html)
+        self.assertIn("&lt;script&gt;", html)
+        self.assertNotIn("<script>", html)
+        agendada = amb["_html_banner_manutencao"](
+            "Manutenção programada", "agendada"
+        )
+        self.assertIn("background: #eaf2ff", agendada)
+        self.assertIn("color: #17365f !important", agendada)
 
     def test_ate_encerramento_manual(self):
         data.append(registro(7, "global", None, now-timedelta(minutes=2), None))
