@@ -8,6 +8,7 @@ As rotinas de importação GitHub Actions não consultam este bloqueio.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from html import escape
 from zoneinfo import ZoneInfo
 
 import streamlit as st
@@ -106,6 +107,67 @@ def texto_inicio(registro):
     return inicio.astimezone(FUSO).strftime("%d/%m/%Y às %H:%M") if inicio else ""
 
 
+def _html_banner_manutencao(texto, estado):
+    """HTML acessível com contraste explícito, independente do tema do Streamlit."""
+    variante = "amber" if estado in {"em_andamento", "iminente"} else "blue"
+    texto_seguro = escape(str(texto))
+    return f"""
+    <style>
+    .prisma-maintenance-banner {{
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 14px 18px;
+        margin: 0 0 12px;
+        border-radius: 10px;
+        font-size: 14px;
+        font-weight: 550;
+        line-height: 1.55;
+        opacity: 1 !important;
+    }}
+    .prisma-maintenance-banner,
+    .prisma-maintenance-banner * {{
+        opacity: 1 !important;
+    }}
+    .prisma-maintenance-banner--amber {{
+        background: #fff4d6 !important;
+        border: 1px solid #e4bd62 !important;
+        border-left: 5px solid #a66a00 !important;
+        color: #493400 !important;
+        -webkit-text-fill-color: #493400 !important;
+    }}
+    .prisma-maintenance-banner--amber * {{
+        color: #493400 !important;
+        -webkit-text-fill-color: #493400 !important;
+    }}
+    .prisma-maintenance-banner--blue {{
+        background: #eaf2ff !important;
+        border: 1px solid #a9c4ec !important;
+        border-left: 5px solid #2456a6 !important;
+        color: #17365f !important;
+        -webkit-text-fill-color: #17365f !important;
+    }}
+    .prisma-maintenance-banner--blue * {{
+        color: #17365f !important;
+        -webkit-text-fill-color: #17365f !important;
+    }}
+    @media (max-width: 640px) {{
+        .prisma-maintenance-banner {{
+            padding: 12px 13px;
+            font-size: 13px;
+        }}
+    }}
+    </style>
+    <div class="prisma-maintenance-banner prisma-maintenance-banner--{variante}"
+         role="status" aria-live="polite">
+        <span aria-hidden="true">🛠️</span>
+        <span>{texto_seguro}</span>
+    </div>
+    """
+
+
 def avisos_publicos(*, agora=None):
     """Manutenções programadas ou em andamento, desde a criação do agendamento.
 
@@ -158,10 +220,10 @@ def renderizar_avisos_publicos(*, limite=8):
                  f"Retorno previsto: {fim}. Horário de Teresina (UTC−3).")
         if detalhe:
             texto += " " + detalhe
-        if estado == "agendada":
-            st.info(texto)
-        else:
-            st.warning(texto)
+        st.markdown(
+            _html_banner_manutencao(texto, estado),
+            unsafe_allow_html=True,
+        )
     if len(avisos) > limite:
         st.caption(f"Há mais {len(avisos)-limite} manutenção(ões) na agenda administrativa.")
 
@@ -169,7 +231,10 @@ def renderizar_avisos_publicos(*, limite=8):
 def exibir_tela_manutencao(registro, modulo=None):
     """Renderiza bloqueio, sem expor informações administrativas."""
     st.title("🛠️ PRISMA — Manutenção programada")
-    st.warning(mensagem_publica(registro))
+    st.markdown(
+        _html_banner_manutencao(mensagem_publica(registro), "em_andamento"),
+        unsafe_allow_html=True,
+    )
     if registro.get("escopo") == "modulo":
         st.info(f"Módulo temporariamente indisponível: {MODULOS.get(str(registro.get('modulo')), 'Operacional')}.")
     else:
@@ -198,10 +263,14 @@ def verificar_manutencao(modulo=None):
         # No Hub o banner unificado é renderizado após o cabeçalho.
         # Nos módulos individuais permanece o lembrete operacional.
         area = descricao_abrangencia(aviso)
-        st.info(
+        texto_aviso = (
             f"🛠️ Manutenção programada para {area} a partir de "
             f"{texto_inicio(aviso)}. "
             f"Previsão de retorno: {texto_fim(aviso)}."
+        )
+        st.markdown(
+            _html_banner_manutencao(texto_aviso, "agendada"),
+            unsafe_allow_html=True,
         )
 
 
