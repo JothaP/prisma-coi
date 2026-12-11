@@ -436,8 +436,8 @@ class TesteFarolNativo(unittest.TestCase):
             concent, raio_m=750, bairros=bairros,
             eventos_mapeados=eventos, pontos_os=os_df,
         )
-        deck = json.loads(mapa.montar().to_json())
-        tooltip = deck["tooltip"]
+        deck = mapa.montar()
+        tooltip = deck.tooltip
         estilo = tooltip["style"]
 
         self.assertEqual(estilo["maxWidth"], "360px")
