@@ -29,6 +29,7 @@ from logger_comportamento_core import (
     diagnosticar, extrair_historico, ids_disponiveis,
 )
 from logger_lote_core import catalogar_historicos, analisar_selecionado
+from logger_faixa_operacional_core import analisar_faixa_operacional
 
 exigir_acesso_modulo("4")
 if not verificar_autenticacao():
@@ -623,6 +624,158 @@ def _comportamento():
 
 
 
+
+def _faixa_operacional():
+    st.markdown("### 📏 Análise de Faixa Operacional")
+    st.caption(
+        "Define uma faixa individual para cada logger a partir de todo o "
+        "histórico carregado e estima quanto tempo ele leva para retornar "
+        "ao limite inferior após uma queda abaixo do padrão."
+    )
+    arquivos = st.file_uploader(
+        "Importar históricos de loggers (XLSX, XLS ou CSV)",
+        type=["xlsx", "xls", "csv"],
+        accept_multiple_files=True,
+        key="m4_logger_historicos_faixa_operacional",
+        help="Envie históricos de um ou vários equipamentos. Cada Galaxia ID é analisado isoladamente.",
+    )
+    if not arquivos:
+        st.info("Selecione um ou mais históricos para iniciar a análise da faixa operacional.")
+        return
+    try:
+        with st.spinner("Organizando históricos por Galaxia ID..."):
+            catalogo, origens, falhas = _catalogar_uploads_historicos(_arquivos(arquivos))
+    except (ErroBaseLogger, ValueError, KeyError, OSError) as erro:
+        st.error(f"Não foi possível importar os históricos: {erro}")
+        return
+    if falhas:
+        st.warning(f"{len(falhas)} arquivo(s) não puderam ser interpretados.")
+        with st.expander("Ver erros de importação"):
+            for falha in falhas:
+                st.write(falha)
+    escolhido = st.selectbox(
+        "Selecione o logger (Galaxia ID)",
+        list(catalogo),
+        key="m4_logger_seletor_faixa_operacional",
+    )
+    if escolhido is None:
+        return
+    id_real = None if escolhido.startswith("Arquivo: ") else escolhido
+    try:
+        dados, coluna, _ = extrair_historico(catalogo[escolhido], id_real)
+        resultado = analisar_faixa_operacional(dados)
+    except (ErroBaseLogger, ValueError, KeyError, TypeError, IndexError) as erro:
+        st.error(f"Não foi possível analisar a faixa operacional: {erro}")
+        return
+
+    st.caption(
+        f"Logger: **{escolhido}** · {len(origens.get(escolhido, []))} arquivo(s) · "
+        f"Coluna de pressão: {coluna}. Confirme que os valores estão em mca."
+    )
+    if resultado["status"] == "Dados insuficientes":
+        st.warning(
+            f"Histórico insuficiente: {resultado['quantidade']} medições em "
+            f"{resultado['dias']} dias. São necessárias pelo menos 25 medições "
+            "distribuídas em 5 dias para estimar a faixa."
+        )
+        return
+
+    a, b, c, d = st.columns(4)
+    a.metric("Limite mínimo padrão (P05)", fnumero(resultado["minimo"]))
+    b.metric("Limite máximo padrão (P95)", fnumero(resultado["maximo"]))
+    media = resultado["tempo_medio_recuperacao_min"]
+    c.metric(
+        "Recuperação média",
+        f"{media:.0f} min".replace(".", ",") if media is not None else "Amostra insuficiente",
+        help="Média calculada somente com pelo menos três episódios recuperados e observados sem lacunas acima de 30 minutos.",
+    )
+    d.metric(
+        "Episódios recuperados",
+        f"{resultado['episodios_recuperados']} / {resultado['episodios_detectados']}",
+    )
+    st.caption(
+        f"Faixa estimada pelos percentis 5 e 95 do histórico completo: "
+        f"{fnumero(resultado['minimo'])} a {fnumero(resultado['maximo'])}. "
+        f"Base: {resultado['quantidade']} medições em {resultado['dias']} dias."
+    )
+    if media is None:
+        st.info(
+            f"A média de recuperação será exibida quando houver pelo menos "
+            f"{resultado['minimo_episodios_media']} episódios recuperados. "
+            f"Foram identificados {resultado['episodios_recuperados']} episódios "
+            f"com retorno confirmado; {resultado['episodios_incompletos']} ficaram "
+            "inconclusivos ou sem recuperação observada."
+        )
+    else:
+        st.success(
+            f"Tempo médio observado entre a queda abaixo do limite mínimo e "
+            f"o retorno à faixa: {media:.1f} minutos.".replace(".", ",")
+        )
+    fig = px.line(
+        dados, x="data", y="pressao", markers=False,
+        title=f"Faixa operacional — Logger {escolhido}",
+        labels={"data": "Data/hora", "pressao": "Pressão (mca)"},
+    )
+    fig.add_hrect(
+        y0=resultado["minimo"], y1=resultado["maximo"],
+        fillcolor="green", opacity=0.12, line_width=0,
+        annotation_text="Faixa padrão P05–P95", annotation_position="top left",
+    )
+    fig.add_hline(
+        y=resultado["minimo"], line_dash="dash", line_color="#D97706",
+        annotation_text="Mínimo padrão (P05)",
+    )
+    fig.add_hline(
+        y=resultado["maximo"], line_dash="dash", line_color="#2563EB",
+        annotation_text="Máximo padrão (P95)",
+    )
+    fig.update_layout(hovermode="x unified", height=440)
+    st.plotly_chart(fig, use_container_width=True)
+    if resultado["tempos_recuperacao"]:
+        episodios = pd.DataFrame({
+            "Episódio recuperado": range(1, len(resultado["tempos_recuperacao"]) + 1),
+            "Tempo até retornar à faixa (min)": resultado["tempos_recuperacao"],
+        })
+        st.markdown("#### Episódios de recuperação identificados")
+        st.dataframe(episodios, hide_index=True, use_container_width=True)
+    st.caption(
+        "Critérios: faixa calculada pelos percentis 5 e 95; mínimo de 25 medições "
+        "em 5 dias; episódio iniciado quando a pressão fica abaixo do P05; "
+        "recuperação confirmada no primeiro retorno ao P05 ou acima; intervalos "
+        "entre leituras limitados a 30 minutos; média liberada a partir de "
+        "3 episódios recuperados. Episódios interrompidos por lacunas ou sem "
+        "retorno observado não entram na média."
+    )
+    linhas = [
+        f"Logger: {escolhido}",
+        f"Faixa padrão P05–P95: {resultado['minimo']:.2f} a {resultado['maximo']:.2f} mca",
+        f"Histórico: {resultado['quantidade']} medições em {resultado['dias']} dias",
+        f"Episódios detectados: {resultado['episodios_detectados']}",
+        f"Episódios recuperados: {resultado['episodios_recuperados']}",
+        f"Episódios inconclusivos: {resultado['episodios_incompletos']}",
+        f"Tempo médio de recuperação (min): {media:.1f}" if media is not None else "Tempo médio: amostra insuficiente",
+    ]
+    st.download_button(
+        "⬇️ Exportar análise de faixa operacional (CSV)",
+        data=pd.DataFrame([{
+            "Galaxia ID": escolhido,
+            "Faixa mínima P05 (mca)": resultado["minimo"],
+            "Faixa máxima P95 (mca)": resultado["maximo"],
+            "Tempo médio de recuperação (min)": media,
+            "Episódios detectados": resultado["episodios_detectados"],
+            "Episódios recuperados": resultado["episodios_recuperados"],
+            "Episódios inconclusivos": resultado["episodios_incompletos"],
+            "Medições": resultado["quantidade"],
+            "Dias": resultado["dias"],
+        }]).to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
+        file_name=f"faixa_operacional_{escolhido.replace('/', '_')}.csv",
+        mime="text/csv",
+        key="m4_logger_download_faixa_operacional",
+    )
+
+
+
+
 with st.sidebar:
     st.markdown("### 📡 Análise de Logger")
     st.caption(
@@ -681,8 +834,10 @@ with st.sidebar:
 st.title("📡 Análise de Logger")
 st.caption("Módulo 4 — Ferramentas Operacionais")
 st.divider()
-aba_monitor, aba_analise = st.tabs(["📈 Monitor de Variação", "📉 Análise de Comportamento"])
+aba_monitor, aba_analise, aba_faixa = st.tabs(["📈 Monitor de Variação", "📉 Análise de Comportamento", "📏 Análise de Faixa Operacional"])
 with aba_monitor:
     _monitor()
 with aba_analise:
     _comportamento()
+with aba_faixa:
+    _faixa_operacional()
