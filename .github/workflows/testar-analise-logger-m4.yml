@@ -8,9 +8,11 @@ on:
       - "logger_comportamento_core.py"
       - "logger_diagnostico_operacional.py"
       - "logger_lote_core.py"
+      - "logger_faixa_operacional_core.py"
       - "pages/4_4_Analise_de_Logger.py"
       - "pages/4_Ferramentas_Operacionais.py"
       - "tests/test_analise_logger_m4.py"
+      - "tests/test_logger_faixa_operacional.py"
       - "tests/test_monitor_logger_incremental_m4.py"
       - "tests/test_manual_analise_logger_m4.py"
       - "tests/test_logger_diagnostico_lote_m4.py"
@@ -52,9 +54,11 @@ jobs:
         run: python -m pip install "pandas>=2.2,<3" numpy openpyxl xlrd
       - name: Verificar sintaxe de todos os arquivos
         run: |
-          python -m py_compile logger_regionais.py logger_monitor_core.py logger_xlsx_fallback.py logger_comportamento_core.py logger_diagnostico_operacional.py logger_lote_core.py pages/4_4_Analise_de_Logger.py pages/4_Ferramentas_Operacionais.py
+          python -m py_compile logger_regionais.py logger_monitor_core.py logger_xlsx_fallback.py logger_comportamento_core.py logger_diagnostico_operacional.py logger_lote_core.py logger_faixa_operacional_core.py pages/4_4_Analise_de_Logger.py pages/4_Ferramentas_Operacionais.py
       - name: Testar monitor e analisador sem acessar bases reais
         run: python -m unittest discover -s tests -p "test_analise_logger_m4.py" -v
+      - name: Testar calculo da faixa operacional e tempo de recuperacao
+        run: python -m unittest discover -s tests -p "test_logger_faixa_operacional.py" -v
       - name: Testar uploads acumulativos e falha de Excel Infinity
         run: python -m unittest discover -s tests -p "test_monitor_logger_incremental_m4.py" -v
       - name: Testar comportamento operacional e processamento multi-logger
