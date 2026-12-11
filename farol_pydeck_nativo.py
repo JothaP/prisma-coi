@@ -92,6 +92,32 @@ def _feicoes_bairro(bairros):
     return saida
 
 
+def _valor_exibicao_evento(valor):
+    """Normaliza campos opcionais do evento para exibição no tooltip."""
+    if valor is None:
+        return ""
+    try:
+        if pd.isna(valor):
+            return ""
+    except (TypeError, ValueError):
+        pass
+
+    if hasattr(valor, "strftime"):
+        try:
+            return valor.strftime("%d/%m/%Y %H:%M")
+        except (TypeError, ValueError):
+            pass
+
+    texto = str(valor).strip()
+    chave = re.sub(r"\s+", " ", texto).casefold()
+    ausentes = {
+        "", "nan", "nat", "none", "null", "—", "-", "n/a",
+        "não informado", "nao informado", "não informada", "nao informada",
+        "ativo não informado", "ativo nao informado",
+    }
+    return "" if chave in ausentes else texto
+
+
 def _feicoes_evento(eventos):
     saida = []
     for item in eventos or []:
@@ -104,6 +130,23 @@ def _feicoes_evento(eventos):
                 or "finaliz" in categoria or "conclu" in categoria):
             continue
         cor = _cor_rgba(item.get("cor", "red"))
+        inicio = _valor_exibicao_evento(e.get("Início"))
+        termino_previsto = _valor_exibicao_evento(e.get("Prev. Término"))
+        protocolo = _valor_exibicao_evento(e.get("Protocolo"))
+        ativo = _valor_exibicao_evento(e.get("Código do Ativo"))
+        partes_detalhe = [
+            str(item.get("categoria", "Em acompanhamento") or "Em acompanhamento")
+        ]
+        if inicio:
+            partes_detalhe.append(f"Início: {inicio}")
+        if termino_previsto:
+            partes_detalhe.append(f"Término previsto: {termino_previsto}")
+        if protocolo:
+            partes_detalhe.append(f"Protocolo: {protocolo}")
+        if ativo:
+            partes_detalhe.append(f"Ativo: {ativo}")
+        detalhe_evento = " · ".join(partes_detalhe)
+
         geometrias = b.get("aneis_mapa") or [
             [pol] for pol in b.get("poligonos_mapa", b.get("poligonos", []))
         ]
@@ -115,11 +158,7 @@ def _feicoes_evento(eventos):
                     "properties": {
                         "titulo": f"Evento: {b.get('nome', '')} — {e.get('Serviço','')}",
                         "grupo": "Eventos de desabastecimento",
-                        "detalhe": (
-                            f"{item.get('categoria', 'Em acompanhamento')} · "
-                            f"Protocolo: {e.get('Protocolo', '—')} · "
-                            f"Ativo: {e.get('Código do Ativo', '—')}"
-                        ),
+                        "detalhe": detalhe_evento,
                         "categoria": str(item.get("categoria", "Em acompanhamento")),
                         "cor": cor,
                         "preenchimento": cor[:3] + [55],

@@ -287,6 +287,59 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertAlmostEqual(mapa.location[1], -42.8)
         self.assertLessEqual(mapa.options["zoom"], 15)
 
+    def test_tooltip_evento_exibe_inicio_e_termino_previsto(self):
+        evento = [{
+            "evento": {
+                "Status": "Pendente",
+                "Serviço": "Manutenção Mecânica",
+                "Início": "10/12/2026 08:15",
+                "Prev. Término": "10/12/2026 12:30",
+                "Protocolo": "",
+                "Código do Ativo": "Ativo Não informado",
+            },
+            "bairro": {
+                "nome": "Vale do Gavião",
+                "poligonos": [[
+                    [-5.0, -42.0], [-5.0, -42.1],
+                    [-5.1, -42.1], [-5.1, -42.0],
+                ]],
+            },
+            "categoria": "Pendente",
+            "cor": "#FDE68A",
+        }]
+        propriedades = _feicoes_evento(evento)[0]["properties"]
+        detalhe = propriedades["detalhe"]
+        self.assertIn("Início: 10/12/2026 08:15", detalhe)
+        self.assertIn("Término previsto: 10/12/2026 12:30", detalhe)
+        self.assertNotIn("Protocolo:", detalhe)
+        self.assertNotIn("Ativo:", detalhe)
+
+    def test_tooltip_evento_preserva_protocolo_e_ativo_quando_informados(self):
+        evento = [{
+            "evento": {
+                "Status": "Em andamento",
+                "Início": "10/12/2026 08:15",
+                "Prev. Término": "10/12/2026 12:30",
+                "Protocolo": "PR-12345",
+                "Código do Ativo": "PL-THE-PC0356",
+            },
+            "bairro": {
+                "nome": "Vale do Gavião",
+                "poligonos": [[
+                    [-5.0, -42.0], [-5.0, -42.1],
+                    [-5.1, -42.1], [-5.1, -42.0],
+                ]],
+            },
+            "categoria": "Em andamento",
+            "cor": "#dc2626",
+        }]
+        propriedades = _feicoes_evento(evento)[0]["properties"]
+        detalhe = propriedades["detalhe"]
+        self.assertIn("Início: 10/12/2026 08:15", detalhe)
+        self.assertIn("Término previsto: 10/12/2026 12:30", detalhe)
+        self.assertIn("Protocolo: PR-12345", detalhe)
+        self.assertIn("Ativo: PL-THE-PC0356", detalhe)
+
     def test_eventos_finalizados_nao_entram_em_camada(self):
         *_, bairros, eventos = dados()
         self.assertEqual(len(_feicoes_bairro(bairros)), 1)
