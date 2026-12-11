@@ -2569,7 +2569,7 @@ def eventos_georreferenciados(eventos, bairros_kmz):
         cidade_bairro = normalizar_municipio(bairro.get("municipio", ""))
         for nome in nomes_reconhecidos_feicao(bairro):
             indice.setdefault((cidade_bairro, nome), []).append(bairro)
-    for _, evento in eventos.iterrows():
+    for indice_evento, (_, evento) in enumerate(eventos.iterrows()):
         # Eventos encerrados permanecem na base, mas não geram feições no mapa.
         categoria_status, _ = classificar_status_evento(evento.get("Status", ""))
         if categoria_status == "Finalizado":
@@ -2603,6 +2603,9 @@ def eventos_georreferenciados(eventos, bairros_kmz):
                 saida.append({
                     "bairro": bairro,
                     "nome_area_evento": nome,
+                    # Chave interna consumida pelo PyDeck para dissolver áreas
+                    # da mesma linha de EVENTOS; o desenho Folium não a utiliza.
+                    "chave_evento_mapa": indice_evento,
                     "evento": evento.to_dict(),
                     "parcial": area["parcial"],
                     "categoria": categoria,

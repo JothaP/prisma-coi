@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Instalar dependências do mapa e validações
-        run: python -m pip install 'folium>=0.16,<1' 'pydeck>=0.9,<1' 'streamlit==1.66.1'
+        run: python -m pip install 'folium>=0.16,<1' 'pydeck>=0.9,<1' 'shapely>=2,<3' 'streamlit==1.66.1'
       - name: Verificar sintaxe do M3 em produção e adaptadores
         run: python -m py_compile pages/3_Farol_Operacional.py farol_m3_pydeck_integracao.py farol_pydeck_nativo.py farol_pydeck_compat.py
       - name: Verificar PyDeck padrão e reversão Folium em produção

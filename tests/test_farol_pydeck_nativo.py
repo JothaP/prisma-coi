@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
+from shapely.geometry import shape
 
 from farol_pydeck_nativo import (
     MapaDeckFarol, criar_mapa, criar_mapa_panorama_v2,
@@ -339,6 +340,95 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertIn("Término previsto: 10/12/2026 12:30", detalhe)
         self.assertIn("Protocolo: PR-12345", detalhe)
         self.assertIn("Ativo: PL-THE-PC0356", detalhe)
+
+    def test_bairros_contiguos_do_mesmo_evento_sao_dissolvidos_no_pydeck(self):
+        evento = {
+            "Status": "Em andamento",
+            "Serviço": "Manutenção de rede",
+            "Início": "10/12/2026 08:00",
+            "Prev. Término": "10/12/2026 14:00",
+        }
+        poligono_oeste = [
+            [-5.00, -42.01], [-5.00, -42.00],
+            [-5.01, -42.00], [-5.01, -42.01],
+        ]
+        poligono_leste = [
+            [-5.00, -42.02], [-5.00, -42.01],
+            [-5.01, -42.01], [-5.01, -42.02],
+        ]
+        itens = [
+            {
+                "chave_evento_mapa": "EVT-100",
+                "evento": evento, "categoria": "Em andamento",
+                "cor": "#dc2626", "nome_area_evento": "Bairro Oeste",
+                "bairro": {"nome": "Bairro Oeste", "poligonos": [poligono_oeste]},
+            },
+            {
+                "chave_evento_mapa": "EVT-100",
+                "evento": evento, "categoria": "Em andamento",
+                "cor": "#dc2626", "nome_area_evento": "Bairro Leste",
+                "bairro": {"nome": "Bairro Leste", "poligonos": [poligono_leste]},
+            },
+        ]
+
+        feicoes = _feicoes_evento(itens)
+        self.assertEqual(len(feicoes), 1)
+        self.assertEqual(feicoes[0]["geometry"]["type"], "Polygon")
+        geometria = shape(feicoes[0]["geometry"])
+        self.assertAlmostEqual(geometria.area, 0.0002, places=8)
+        self.assertEqual(
+            feicoes[0]["properties"]["areas_impactadas"],
+            ["Bairro Leste", "Bairro Oeste"],
+        )
+        self.assertIn("Áreas afetadas: Bairro Leste, Bairro Oeste",
+                      feicoes[0]["properties"]["detalhe"])
+
+    def test_bairros_desconectados_do_mesmo_evento_ficam_em_uma_unica_feicao(self):
+        evento = {"Status": "Pendente", "Serviço": "Reparo"}
+        poligonos = [
+            [[-5.00, -42.00], [-5.00, -42.01],
+             [-5.01, -42.01], [-5.01, -42.00]],
+            [[-5.00, -42.05], [-5.00, -42.06],
+             [-5.01, -42.06], [-5.01, -42.05]],
+        ]
+        itens = [
+            {
+                "chave_evento_mapa": "EVT-200",
+                "evento": evento, "categoria": "Pendente", "cor": "#FDE68A",
+                "nome_area_evento": nome,
+                "bairro": {"nome": nome, "poligonos": [poligono]},
+            }
+            for nome, poligono in zip(("Bairro A", "Bairro B"), poligonos)
+        ]
+
+        feicoes = _feicoes_evento(itens)
+        self.assertEqual(len(feicoes), 1)
+        self.assertEqual(feicoes[0]["geometry"]["type"], "MultiPolygon")
+        self.assertEqual(len(feicoes[0]["geometry"]["coordinates"]), 2)
+
+    def test_eventos_diferentes_nao_sao_unificados_mesmo_com_areas_contiguas(self):
+        poligonos = [
+            [[-5.00, -42.01], [-5.00, -42.00],
+             [-5.01, -42.00], [-5.01, -42.01]],
+            [[-5.00, -42.02], [-5.00, -42.01],
+             [-5.01, -42.01], [-5.01, -42.02]],
+        ]
+        itens = [
+            {
+                "chave_evento_mapa": chave,
+                "evento": {"Status": "Em andamento", "Serviço": f"Serviço {chave}"},
+                "categoria": "Em andamento", "cor": "#dc2626",
+                "nome_area_evento": nome,
+                "bairro": {"nome": nome, "poligonos": [poligono]},
+            }
+            for chave, nome, poligono in zip(
+                ("EVT-1", "EVT-2"), ("Bairro 1", "Bairro 2"), poligonos
+            )
+        ]
+
+        feicoes = _feicoes_evento(itens)
+        self.assertEqual(len(feicoes), 2)
+        self.assertTrue(all(f["geometry"]["type"] == "Polygon" for f in feicoes))
 
     def test_eventos_finalizados_nao_entram_em_camada(self):
         *_, bairros, eventos = dados()

@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass, field
 
 import pandas as pd
+from shapely.geometry import mapping, shape
+from shapely.ops import unary_union
 import pydeck as pdk
 
 from farol_pydeck_compat import estilo_mapa_territorial
@@ -119,8 +121,9 @@ def _valor_exibicao_evento(valor):
 
 
 def _feicoes_evento(eventos):
-    saida = []
-    for item in eventos or []:
+    """Dissolve no PyDeck os bairros pertencentes ao mesmo registro de evento."""
+    grupos = {}
+    for indice_item, item in enumerate(eventos or []):
         b = item.get("bairro") or {}
         e = item.get("evento") or {}
         # Eventos finalizados não são desenhados no mapa atual.
@@ -129,14 +132,76 @@ def _feicoes_evento(eventos):
         if ("finaliz" in status or "conclu" in status
                 or "finaliz" in categoria or "conclu" in categoria):
             continue
-        cor = _cor_rgba(item.get("cor", "red"))
-        inicio = _valor_exibicao_evento(e.get("Início"))
-        termino_previsto = _valor_exibicao_evento(e.get("Prev. Término"))
-        protocolo = _valor_exibicao_evento(e.get("Protocolo"))
-        ativo = _valor_exibicao_evento(e.get("Código do Ativo"))
-        partes_detalhe = [
-            str(item.get("categoria", "Em acompanhamento") or "Em acompanhamento")
+
+        # A página atribui a mesma chave a todos os bairros da mesma linha
+        # da aba EVENTOS. Itens avulsos (por exemplo, em testes) não se fundem.
+        chave_evento = item.get("chave_evento_mapa")
+        chave_grupo = (
+            ("evento", str(chave_evento))
+            if chave_evento is not None and str(chave_evento).strip()
+            else ("item", indice_item)
+        )
+        grupo = grupos.setdefault(chave_grupo, {
+            "evento": e,
+            "categoria": item.get("categoria", "Em acompanhamento"),
+            "cor_original": item.get("cor", "red"),
+            "areas": set(),
+            "geometrias": [],
+        })
+        nome_area = str(
+            item.get("nome_area_evento")
+            or b.get("nome")
+            or ""
+        ).strip()
+        if nome_area:
+            grupo["areas"].add(nome_area)
+
+        geometrias = b.get("aneis_mapa") or [
+            [pol] for pol in b.get("poligonos_mapa", b.get("poligonos", []))
         ]
+        for aneis in geometrias:
+            coords = _geometria_aneis(aneis)
+            if not coords:
+                continue
+            try:
+                poligono = shape({"type": "Polygon", "coordinates": coords})
+                if not poligono.is_valid:
+                    poligono = poligono.buffer(0)
+                if not poligono.is_empty:
+                    if poligono.geom_type == "Polygon":
+                        grupo["geometrias"].append(poligono)
+                    elif poligono.geom_type == "MultiPolygon":
+                        grupo["geometrias"].extend(list(poligono.geoms))
+            except Exception:
+                # Uma geometria defeituosa não deve interromper o mapa inteiro.
+                continue
+
+    saida = []
+    for grupo in grupos.values():
+        geometrias = grupo["geometrias"]
+        if not geometrias:
+            continue
+        evento = grupo["evento"]
+        categoria = str(grupo["categoria"] or "Em acompanhamento")
+        cor = _cor_rgba(grupo["cor_original"])
+        nomes_areas = sorted(grupo["areas"], key=str.casefold)
+        servico = _valor_exibicao_evento(evento.get("Serviço"))
+        if len(nomes_areas) > 1:
+            titulo = f"Evento: {len(nomes_areas)} áreas"
+            if servico:
+                titulo += f" — {servico}"
+            texto_areas = "Áreas afetadas: " + ", ".join(nomes_areas)
+        else:
+            titulo = f"Evento: {nomes_areas[0] if nomes_areas else 'Área impactada'}"
+            if servico:
+                titulo += f" — {servico}"
+            texto_areas = ""
+
+        inicio = _valor_exibicao_evento(evento.get("Início"))
+        termino_previsto = _valor_exibicao_evento(evento.get("Prev. Término"))
+        protocolo = _valor_exibicao_evento(evento.get("Protocolo"))
+        ativo = _valor_exibicao_evento(evento.get("Código do Ativo"))
+        partes_detalhe = [parte for parte in (texto_areas, categoria) if parte]
         if inicio:
             partes_detalhe.append(f"Início: {inicio}")
         if termino_previsto:
@@ -147,25 +212,44 @@ def _feicoes_evento(eventos):
             partes_detalhe.append(f"Ativo: {ativo}")
         detalhe_evento = " · ".join(partes_detalhe)
 
-        geometrias = b.get("aneis_mapa") or [
-            [pol] for pol in b.get("poligonos_mapa", b.get("poligonos", []))
-        ]
-        for aneis in geometrias:
-            coords = _geometria_aneis(aneis)
-            if coords:
+        propriedades = {
+            "titulo": titulo,
+            "grupo": "Eventos de desabastecimento",
+            "detalhe": detalhe_evento,
+            "categoria": categoria,
+            "cor": cor,
+            "preenchimento": cor[:3] + [55],
+            "protocolo": str(evento.get("Protocolo", "")),
+            "codigo_ativo": str(evento.get("Código do Ativo", "")),
+            "areas_impactadas": nomes_areas,
+        }
+        try:
+            geometria_unificada = unary_union(geometrias)
+            if geometria_unificada.is_empty:
+                continue
+            if geometria_unificada.geom_type == "GeometryCollection":
+                partes = [
+                    parte for parte in geometria_unificada.geoms
+                    if parte.geom_type in {"Polygon", "MultiPolygon"}
+                ]
+                if not partes:
+                    continue
+                geometria_unificada = unary_union(partes)
+            if geometria_unificada.geom_type not in {"Polygon", "MultiPolygon"}:
+                continue
+            saida.append({
+                "type": "Feature",
+                "properties": propriedades,
+                "geometry": mapping(geometria_unificada),
+            })
+        except Exception:
+            # Fallback conservador: se uma união falhar, ainda exibe os
+            # polígonos originais como feições do mesmo evento no PyDeck.
+            for poligono in geometrias:
                 saida.append({
                     "type": "Feature",
-                    "properties": {
-                        "titulo": f"Evento: {b.get('nome', '')} — {e.get('Serviço','')}",
-                        "grupo": "Eventos de desabastecimento",
-                        "detalhe": detalhe_evento,
-                        "categoria": str(item.get("categoria", "Em acompanhamento")),
-                        "cor": cor,
-                        "preenchimento": cor[:3] + [55],
-                        "protocolo": str(e.get("Protocolo", "")),
-                        "codigo_ativo": str(e.get("Código do Ativo", "")),
-                    },
-                    "geometry": {"type": "Polygon", "coordinates": coords},
+                    "properties": propriedades,
+                    "geometry": mapping(poligono),
                 })
     return saida
 
