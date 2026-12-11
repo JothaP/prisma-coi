@@ -9,7 +9,7 @@ from shapely.geometry import shape
 from farol_pydeck_nativo import (
     MapaDeckFarol, criar_mapa, criar_mapa_panorama_v2,
     _feicoes_bairro, _feicoes_evento, _posicionar_rotulos,
-    focar_concentracao,
+    _identificacoes_pocos, _lista_ativos, focar_concentracao,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -447,6 +447,62 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertIn("max-width:360px", tooltip["html"])
         self.assertIn("white-space:normal", tooltip["html"])
         self.assertIn("{detalhe}", tooltip["html"])
+
+    def test_logger_nao_herda_identificacao_da_planta_proxima(self):
+        pocos = pd.DataFrame([{
+            "IDENTIFICACAO_ATIVO": "PL-API-PCO4903",
+            "NOME_POCO": "POÇO 01",
+        }])
+        loggers = pd.DataFrame([
+            {
+                "ID_LOGGER": "",
+                "IDENTIFICACAO_ATIVO": "PL-API-PCO4903",
+                "ENDERECO": "Local de instalação na planta",
+                "MUNICIPIO": "RIBEIRO GONÇALVES",
+                "LATITUDE": -7.55,
+                "LONGITUDE": -44.10,
+            },
+            {
+                "ID_LOGGER": "",
+                "IDENTIFICACAO_ATIVO": "FFCDC3",
+                "ENDERECO": "Residência",
+                "MUNICIPIO": "COCAL DOS ALVES",
+                "LATITUDE": -3.63,
+                "LONGITUDE": -41.46,
+            },
+        ])
+
+        registros = _lista_ativos(
+            loggers, "Logger",
+            identificacoes_pocos=_identificacoes_pocos(pocos),
+        )
+
+        self.assertEqual(registros[0]["rotulo"], "Logger")
+        self.assertNotEqual(registros[0]["rotulo"], "PL-API-PCO4903")
+        self.assertIn("PL-API-PCO4903", registros[0]["detalhe"])
+        self.assertEqual(registros[1]["rotulo"], "FFCDC3")
+
+    def test_logger_usa_id_proprio_quando_disponivel_mesmo_se_ativo_for_planta(self):
+        pocos = pd.DataFrame([{
+            "IDENTIFICACAO_ATIVO": "PL-API-ETA0019",
+            "NOME_POCO": "ETA 0019",
+        }])
+        loggers = pd.DataFrame([{
+            "ID_LOGGER": "LOGGER-742",
+            "IDENTIFICACAO_ATIVO": "PL-API-ETA0019",
+            "ENDERECO": "Estação de tratamento",
+            "MUNICIPIO": "FLORIANO",
+            "LATITUDE": -6.77,
+            "LONGITUDE": -43.02,
+        }])
+
+        registro = _lista_ativos(
+            loggers, "Logger",
+            identificacoes_pocos=_identificacoes_pocos(pocos),
+        )[0]
+
+        self.assertEqual(registro["rotulo"], "LOGGER-742")
+        self.assertIn("associado ao ativo PL-API-ETA0019", registro["titulo"])
 
     def test_eventos_finalizados_nao_entram_em_camada(self):
         *_, bairros, eventos = dados()
