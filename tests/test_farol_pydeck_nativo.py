@@ -430,6 +430,24 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertEqual(len(feicoes), 2)
         self.assertTrue(all(f["geometry"]["type"] == "Polygon" for f in feicoes))
 
+    def test_tooltip_pydeck_tem_largura_limitada_e_quebra_de_linha(self):
+        os_df, concent, pocos, loggers, bairros, eventos = dados()
+        mapa = criar_mapa_panorama_v2(
+            concent, raio_m=750, bairros=bairros,
+            eventos_mapeados=eventos, pontos_os=os_df,
+        )
+        deck = json.loads(mapa.montar().to_json())
+        tooltip = deck["tooltip"]
+        estilo = tooltip["style"]
+
+        self.assertEqual(estilo["maxWidth"], "360px")
+        self.assertEqual(estilo["whiteSpace"], "normal")
+        self.assertEqual(estilo["overflowWrap"], "anywhere")
+        self.assertEqual(estilo["wordBreak"], "break-word")
+        self.assertIn("max-width:360px", tooltip["html"])
+        self.assertIn("white-space:normal", tooltip["html"])
+        self.assertIn("{detalhe}", tooltip["html"])
+
     def test_eventos_finalizados_nao_entram_em_camada(self):
         *_, bairros, eventos = dados()
         self.assertEqual(len(_feicoes_bairro(bairros)), 1)
