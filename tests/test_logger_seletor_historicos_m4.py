@@ -146,9 +146,13 @@ class TesteSeletorLogger(unittest.TestCase):
         fonte = (ROOT / "pages" / "4_4_Analise_de_Logger.py").read_text(
             encoding="utf-8"
         )
-        tela = fonte[fonte.index("def _comportamento():"):fonte.index("with st.sidebar:")]
+        tela = fonte[fonte.index("def _comportamento():"):fonte.index("def _faixa_operacional():")]
         self.assertEqual(tela.count("st.file_uploader("), 1)
         self.assertEqual(tela.count("st.selectbox("), 1)
+        faixa = fonte[fonte.index("def _faixa_operacional():"):fonte.index("with st.sidebar:")]
+        self.assertEqual(faixa.count("st.file_uploader("), 1)
+        self.assertEqual(faixa.count("st.selectbox("), 1)
+        self.assertIn("analisar_faixa_operacional(dados)", faixa)
         self.assertIn("accept_multiple_files=True", tela)
         self.assertIn("Selecione o logger para analisar", tela)
         self.assertIn("analisar_selecionado(", tela)
