@@ -9,7 +9,7 @@ from shapely.geometry import shape
 from farol_pydeck_nativo import (
     MapaDeckFarol, criar_mapa, criar_mapa_panorama_v2,
     _feicoes_bairro, _feicoes_evento, _posicionar_rotulos,
-    _lista_ativos, focar_concentracao,
+    _lista_ativos, _tooltip_pydeck, focar_concentracao,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -431,13 +431,7 @@ class TesteFarolNativo(unittest.TestCase):
         self.assertTrue(all(f["geometry"]["type"] == "Polygon" for f in feicoes))
 
     def test_tooltip_pydeck_tem_largura_limitada_e_quebra_de_linha(self):
-        os_df, concent, pocos, loggers, bairros, eventos = dados()
-        mapa = criar_mapa_panorama_v2(
-            concent, raio_m=750, bairros=bairros,
-            eventos_mapeados=eventos, pontos_os=os_df,
-        )
-        deck = mapa.montar()
-        tooltip = deck.tooltip
+        tooltip = _tooltip_pydeck()
         estilo = tooltip["style"]
 
         self.assertEqual(estilo["maxWidth"], "360px")

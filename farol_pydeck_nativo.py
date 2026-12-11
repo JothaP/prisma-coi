@@ -475,6 +475,28 @@ def _posicionar_rotulos(rotulos, zoom_referencia=15):
             break
     return saida
 
+def _tooltip_pydeck():
+    """Configuração do tooltip do mapa PyDeck com quebra automática de linhas."""
+    return {
+        "html": (
+            '<div style="max-width:360px;white-space:normal;'
+            'overflow-wrap:anywhere;word-break:break-word;line-height:1.4">'
+            '<b>{titulo}</b><br/>{grupo}<br/>{detalhe}</div>'
+        ),
+        "style": {
+            "backgroundColor": "#0f172a",
+            "color": "#ffffff",
+            "maxWidth": "360px",
+            "whiteSpace": "normal",
+            "overflowWrap": "anywhere",
+            "wordBreak": "break-word",
+            "lineHeight": "1.4",
+            "padding": "10px 12px",
+            "boxSizing": "border-box",
+        },
+    }
+
+
 @dataclass
 class MapaDeckFarol:
     """Objeto compatível com mapa.location, mapa.options e mapa.fit_bounds."""
@@ -645,24 +667,7 @@ class MapaDeckFarol:
                 zoom=float(self.options.get("zoom", 12)), pitch=0,
             ),
             map_style=estilo_mapa_territorial(),
-            tooltip={
-                "html": (
-                    '<div style="max-width:360px;white-space:normal;'
-                    'overflow-wrap:anywhere;word-break:break-word;line-height:1.4">'
-                    '<b>{titulo}</b><br/>{grupo}<br/>{detalhe}</div>'
-                ),
-                "style": {
-                    "backgroundColor": "#0f172a",
-                    "color": "#ffffff",
-                    "maxWidth": "360px",
-                    "whiteSpace": "normal",
-                    "overflowWrap": "anywhere",
-                    "wordBreak": "break-word",
-                    "lineHeight": "1.4",
-                    "padding": "10px 12px",
-                    "boxSizing": "border-box",
-                },
-            },
+            tooltip=_tooltip_pydeck(),
         )
 
 
