@@ -281,47 +281,49 @@ def _lista_os(df):
     return registros
 
 
-def _identificacoes_pocos(df):
-    """Conjunto de códigos e nomes de plantas para evitar rótulos cruzados."""
-    if df is None or df.empty:
-        return set()
-    identificacoes = set()
-    for registro in df.to_dict("records"):
-        for campo in ("IDENTIFICACAO_ATIVO", "NOME_POCO"):
-            valor = str(registro.get(campo, "") or "").strip()
-            if valor:
-                identificacoes.add(valor.casefold())
-    return identificacoes
-
-
-def _lista_ativos(df, tipo, identificacoes_pocos=None):
+def _lista_ativos(df, tipo):
     registros = []
     if df is None or df.empty:
         return registros
-    identificacoes_pocos = identificacoes_pocos or set()
     for r in df.to_dict("records"):
         p = _coord(r, "LATITUDE", "LONGITUDE")
         if p is None:
             continue
-        nome = str(r.get("IDENTIFICACAO_ATIVO", "") or r.get("NOME_POCO", "")).strip()
+
+        identificacao_ativo = str(r.get("IDENTIFICACAO_ATIVO", "") or "").strip()
+        id_logger = str(r.get("ID_LOGGER", "") or "").strip()
+        nome_poco = str(r.get("NOME_POCO", "") or "").strip()
+        nome = identificacao_ativo or nome_poco
         rotulo = nome
         titulo = f"{tipo}: {nome}"
-        detalhe = str(r.get("ENDERECO", r.get("NOME_POCO", "")) or "")
-        if tipo == "Logger" and nome and nome.casefold() in identificacoes_pocos:
-            # Alguns registros de logger reaproveitam o código da planta em
-            # IDENTIFICACAO_ATIVO. Não apresentar esse código como se fosse
-            # o identificador do logger; usar ID_LOGGER se houver, ou a
-            # identificação genérica "Logger" quando não houver.
-            id_logger = str(r.get("ID_LOGGER", "") or "").strip()
-            rotulo = id_logger or "Logger"
-            titulo = (
-                f"Logger: {rotulo} · associado ao ativo {nome}"
-                if id_logger else f"Logger associado ao ativo {nome}"
+        detalhe = str(r.get("ENDERECO", nome_poco) or "")
+
+        if tipo == "Logger":
+            # A identificação própria de logger é reconhecida pelo prefixo FF,
+            # independentemente de qual coluna do cadastro a contenha.
+            identificacao_logger = next(
+                (
+                    valor for valor in (identificacao_ativo, id_logger)
+                    if valor.upper().startswith("FF")
+                ),
+                "",
             )
-            detalhe = (
-                f"Ativo associado: {nome}"
-                + (f" · {detalhe}" if detalhe else "")
-            )
+            if identificacao_logger:
+                rotulo = identificacao_logger
+                titulo = f"Logger: {rotulo}"
+            else:
+                # Sem código FF, usa-se a identificação da planta/ativo associada.
+                rotulo = nome or "Logger"
+                titulo = (
+                    f"Logger associado ao ativo {rotulo}"
+                    if nome else "Logger"
+                )
+                if nome:
+                    detalhe = (
+                        f"Ativo associado: {nome}"
+                        + (f" · {detalhe}" if detalhe else "")
+                    )
+
         registros.append({
             "latitude": p[0], "longitude": p[1],
             "titulo": titulo,
@@ -748,11 +750,8 @@ def criar_mapa(bairros, df_pontos, df_pocos, df_loggers,
     del proximidades
     m = MapaDeckFarol()
     m.pontos.extend(_lista_os(df_pontos))
-    identificacoes_pocos = _identificacoes_pocos(df_pocos)
     pocos = _lista_ativos(df_pocos, "Poço / Ativo")
-    loggers = _lista_ativos(
-        df_loggers, "Logger", identificacoes_pocos=identificacoes_pocos
-    )
+    loggers = _lista_ativos(df_loggers, "Logger")
     m.pontos.extend(pocos + loggers)
     c, raios = _lista_concentracoes(concentracoes, raio_circulo or RAIO_PADRAO)
     m.pontos.extend(c)
