@@ -11,7 +11,7 @@ BACKEND = ROOT / "prisma_backend.py"
 AUTH = ROOT / "auth.py"
 HUB = ROOT / "app.py"
 ACESSOS = ROOT / "pages" / "9_Gestao_de_Acessos.py"
-FAROL = ROOT / "pages" / "12_Farol_Historico.py"
+FAROL = ROOT / "pages" / "12_Farol_Historico.bak"
 M3 = ROOT / "pages" / "3_Farol_Operacional.py"
 SQL = ROOT / "sql" / "prisma_permissoes_perfil.sql"
 
