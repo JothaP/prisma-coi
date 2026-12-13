@@ -8,7 +8,7 @@ on:
       - 'prisma_backend.py'
       - 'prisma_manutencao.py'
       - 'pages/9_Gestao_de_Acessos.py'
-      - 'pages/12_Farol_Historico.py'
+      - 'pages/12_Farol_Historico.bak'
       - 'sql/prisma_permissoes_perfil.sql'
       - 'tests/test_prisma_permissoes_perfil.py'
       - '.github/workflows/validar-permissoes-perfil.yml'
@@ -19,7 +19,7 @@ on:
       - 'prisma_backend.py'
       - 'prisma_manutencao.py'
       - 'pages/9_Gestao_de_Acessos.py'
-      - 'pages/12_Farol_Historico.py'
+      - 'pages/12_Farol_Historico.bak'
       - 'sql/prisma_permissoes_perfil.sql'
       - 'tests/test_prisma_permissoes_perfil.py'
       - '.github/workflows/validar-permissoes-perfil.yml'
@@ -38,6 +38,6 @@ jobs:
         with:
           python-version: '3.11'
       - name: Compilar módulos alterados
-        run: python -m py_compile app.py auth.py prisma_backend.py prisma_manutencao.py pages/9_Gestao_de_Acessos.py pages/12_Farol_Historico.py
+        run: python -m py_compile app.py auth.py prisma_backend.py prisma_manutencao.py pages/9_Gestao_de_Acessos.py
       - name: Testes de autorização, regressão dos módulos e isolamento
         run: python -m unittest discover -s tests -p 'test_prisma_permissoes_perfil.py' -v
