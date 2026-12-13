@@ -681,17 +681,14 @@ def _faixa_operacional():
         return
 
     a, b, c, d = st.columns(4)
-    a.metric("Limite mínimo padrão (P05)", fnumero(resultado["minimo"]))
-    b.metric("Limite máximo padrão (P95)", fnumero(resultado["maximo"]))
+    a.metric("Pressão mínima padrão", fnumero(resultado["minimo"]))
+    b.metric("Pressão média padrão", fnumero(resultado["media"]))
+    c.metric("Pressão máxima padrão", fnumero(resultado["maximo"]))
     media = resultado["tempo_medio_recuperacao_min"]
-    c.metric(
-        "Recuperação média",
+    d.metric(
+        "Tempo de recuperação médio",
         f"{media:.0f} min".replace(".", ",") if media is not None else "Amostra insuficiente",
         help="Média calculada somente com pelo menos três episódios recuperados e observados sem lacunas acima de 30 minutos.",
-    )
-    d.metric(
-        "Episódios recuperados",
-        f"{resultado['episodios_recuperados']} / {resultado['episodios_detectados']}",
     )
     st.caption(
         f"Faixa estimada pelos percentis 5 e 95 do histórico completo: "
@@ -759,8 +756,9 @@ def _faixa_operacional():
         "⬇️ Exportar análise de faixa operacional (CSV)",
         data=pd.DataFrame([{
             "Galaxia ID": escolhido,
-            "Faixa mínima P05 (mca)": resultado["minimo"],
-            "Faixa máxima P95 (mca)": resultado["maximo"],
+            "Pressão mínima padrão P05 (mca)": resultado["minimo"],
+            "Pressão média padrão (mca)": resultado["media"],
+            "Pressão máxima padrão P95 (mca)": resultado["maximo"],
             "Tempo médio de recuperação (min)": media,
             "Episódios detectados": resultado["episodios_detectados"],
             "Episódios recuperados": resultado["episodios_recuperados"],
