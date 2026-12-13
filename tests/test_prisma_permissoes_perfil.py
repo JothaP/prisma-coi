@@ -64,16 +64,22 @@ class TesteAcessosPorPerfil(unittest.TestCase):
         self.assertFalse(self.efetivas("operador", personalizada, regras)[("7", "visualizar")])
         self.assertTrue(self.efetivas("operador", [], regras)[("7", "visualizar")])
 
-    def test_admin_e_gestao_nao_podem_ser_bloqueados(self):
+    def test_modulo_9_e_exclusivo_de_admin_mesmo_com_regras_antigas(self):
         regras = [
             {"perfil": "usuario", "modulo": "gestao", "acao": "visualizar", "permitido": True},
-            {"perfil": "admin", "modulo": "3", "acao": "visualizar", "permitido": False},
-            {"perfil": "operador", "modulo": "9", "acao": "visualizar", "permitido": False},
+            {"perfil": "usuario", "modulo": "9", "acao": acao, "permitido": True}
+            for acao in ACOES
         ]
-        individuais = [{"modulo": "gestao", "acao": "editar", "permitido": True}]
-        self.assertFalse(self.efetivas("usuario", individuais, regras)[("gestao", "visualizar")])
-        self.assertFalse(self.efetivas("usuario", individuais, regras)[("gestao", "editar")])
-        self.assertTrue(self.efetivas("operador", [], regras)[("9", "visualizar")])
+        individuais = (
+            [{"modulo": "gestao", "acao": "editar", "permitido": True}]
+            + [{"modulo": "9", "acao": acao, "permitido": True} for acao in ACOES]
+        )
+        usuario = self.efetivas("usuario", individuais, regras)
+        operador = self.efetivas("operador", individuais, regras)
+        self.assertFalse(usuario[("gestao", "visualizar")])
+        self.assertFalse(usuario[("gestao", "editar")])
+        self.assertTrue(all(not usuario[("9", acao)] for acao in ACOES))
+        self.assertTrue(all(not operador[("9", acao)] for acao in ACOES))
         admin = self.efetivas("admin", [{"modulo": "3", "acao": "visualizar", "permitido": False}], regras)
         self.assertTrue(all(admin.values()))
 
@@ -113,8 +119,8 @@ class TesteAcessosPorPerfil(unittest.TestCase):
             },
         )
         matriz = {
-            (m, a): False for m in MODULOS if m != "gestao"
-            for a in ACOES if (m, a) != ("9", "visualizar")
+            (m, a): False for m in MODULOS if m not in {"gestao", "9"}
+            for a in ACOES
         }
         matriz[("historico", "visualizar")] = True
         ambiente["salvar_permissoes_por_perfil"]("id-admin", "operador", matriz)
@@ -158,6 +164,10 @@ class TesteAcessosPorPerfil(unittest.TestCase):
         sql = SQL.read_text(encoding="utf-8")
         self.assertIn('"👤 Acessos individuais", "👥 Acessos por tipo de usuário"', ui)
         self.assertIn("restaurar_permissoes_do_perfil(ator, u[", ui)
+        self.assertIn("Suspenso para Usuários e Operadores", ui)
+        self.assertIn('modulo == "9" and str(st.session_state.get("perfil") or "").strip().lower() != "admin"', auth)
+        self.assertIn('suspenso = indice == "9" and perfil_interno != "admin"', HUB.read_text(encoding="utf-8"))
+        self.assertIn('"Suspenso" if suspenso', HUB.read_text(encoding="utf-8"))
         self.assertIn("permissoes_por_perfil()", auth)
         self.assertIn("ENABLE ROW LEVEL SECURITY", sql)
         self.assertIn("REVOKE ALL", sql)
