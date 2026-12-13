@@ -167,7 +167,7 @@ class TesteAcessosPorPerfil(unittest.TestCase):
         self.assertIn('"👤 Acessos individuais", "👥 Acessos por tipo de usuário"', ui)
         self.assertIn("restaurar_permissoes_do_perfil(ator, u[", ui)
         self.assertIn("Suspenso para Usuários e Operadores", ui)
-        self.assertIn('modulo == "9" and str(st.session_state.get("perfil") or "").strip().lower() != "admin"', auth)
+        self.assertIn('str(modulo) == "9" and str(st.session_state.get("perfil") or "").strip().lower() != "admin"', auth)
         self.assertIn('suspenso = indice == "9" and perfil_interno != "admin"', HUB.read_text(encoding="utf-8"))
         self.assertIn('"Suspenso" if suspenso', HUB.read_text(encoding="utf-8"))
         self.assertIn("permissoes_por_perfil()", auth)
@@ -175,12 +175,13 @@ class TesteAcessosPorPerfil(unittest.TestCase):
         self.assertIn("REVOKE ALL", sql)
         self.assertIn("FROM PUBLIC, anon, authenticated", sql)
 
-    def test_somente_farol_historico_recebe_3b(self):
+    def test_farol_historico_arquivado_e_farol_operacional_permanece_modulo3(self):
         hub = HUB.read_text(encoding="utf-8")
         page = FAROL.read_text(encoding="utf-8")
         m3 = M3.read_text(encoding="utf-8")
-        self.assertIn('"numero": "historico", "titulo": "Farol Histórico"', hub)
-        self.assertIn('"MÓDULO 3B" if indice == "historico"', hub)
+        self.assertEqual(FAROL.suffix, ".bak")
+        self.assertNotIn('"numero": "historico", "titulo": "Farol Histórico"', hub)
+        self.assertNotIn('"MÓDULO 3B" if indice == "historico"', hub)
         self.assertIn('st.title("🕰️ Módulo 3B — Farol Histórico")', page)
         self.assertIn('page_title="Farol Operacional — Módulo 3"', m3)
         for i, nome in enumerate((
