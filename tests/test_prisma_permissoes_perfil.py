@@ -65,11 +65,13 @@ class TesteAcessosPorPerfil(unittest.TestCase):
         self.assertTrue(self.efetivas("operador", [], regras)[("7", "visualizar")])
 
     def test_modulo_9_e_exclusivo_de_admin_mesmo_com_regras_antigas(self):
-        regras = [
-            {"perfil": "usuario", "modulo": "gestao", "acao": "visualizar", "permitido": True},
-            {"perfil": "usuario", "modulo": "9", "acao": acao, "permitido": True}
-            for acao in ACOES
-        ]
+        regras = (
+            [{"perfil": "usuario", "modulo": "gestao", "acao": "visualizar", "permitido": True}]
+            + [
+                {"perfil": "usuario", "modulo": "9", "acao": acao, "permitido": True}
+                for acao in ACOES
+            ]
+        )
         individuais = (
             [{"modulo": "gestao", "acao": "editar", "permitido": True}]
             + [{"modulo": "9", "acao": acao, "permitido": True} for acao in ACOES]
