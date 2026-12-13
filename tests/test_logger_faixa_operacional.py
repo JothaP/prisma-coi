@@ -30,6 +30,7 @@ class TesteFaixaOperacional(unittest.TestCase):
         resultado = analisar_faixa_operacional(historico_base())
         self.assertEqual(resultado["status"], "Calculado")
         self.assertGreater(resultado["minimo"], 5.0)
+        self.assertAlmostEqual(resultado["media"], historico_base()["pressao"].mean())
         self.assertLess(resultado["maximo"], 19.0)
         self.assertEqual(resultado["episodios_detectados"], 3)
         self.assertEqual(resultado["episodios_recuperados"], 3)
@@ -52,6 +53,7 @@ class TesteFaixaOperacional(unittest.TestCase):
         resultado = analisar_faixa_operacional(historico_base().iloc[:12])
         self.assertEqual(resultado["status"], "Dados insuficientes")
         self.assertIsNone(resultado["minimo"])
+        self.assertIsNone(resultado["media"])
         self.assertIsNone(resultado["tempo_medio_recuperacao_min"])
 
     def test_sem_tres_episodios_nao_exibe_media(self):
