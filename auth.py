@@ -170,15 +170,20 @@ def exibir_sessao_indisponivel():
     st.stop()
 
 def tem_acesso_modulo(modulo):
+    if not verificar_autenticacao():
+        return False
+    if str(modulo) == "9" and str(st.session_state.get("perfil") or "").strip().lower() != "admin":
+        return False
     return bool(
-        verificar_autenticacao()
-        and st.session_state.get("prisma_permissoes", {}).get((str(modulo), "visualizar"), False)
+        st.session_state.get("prisma_permissoes", {}).get((str(modulo), "visualizar"), False)
     )
 
 def pode_executar_acao(modulo,acao):
     if acao not in ("visualizar","criar","importar","editar","excluir","exportar","relatorios"):
         return False
     if not verificar_autenticacao():
+        return False
+    if str(modulo) == "9" and str(st.session_state.get("perfil") or "").strip().lower() != "admin":
         return False
     if st.session_state.get("perfil") != "admin":
         # Segunda trava para ações de escrita, inclusive após sessões abertas.
