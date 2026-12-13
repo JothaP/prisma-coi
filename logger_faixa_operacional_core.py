@@ -42,6 +42,7 @@ def analisar_faixa_operacional(dados):
             "quantidade": quantidade,
             "dias": dias,
             "minimo": None,
+            "media": None,
             "maximo": None,
             "episodios_detectados": 0,
             "episodios_recuperados": 0,
@@ -53,6 +54,7 @@ def analisar_faixa_operacional(dados):
         }
 
     minimo = float(serie["pressao"].quantile(0.05))
+    media_padrao = float(serie["pressao"].mean())
     maximo = float(serie["pressao"].quantile(0.95))
     tempos = []
     detectados = 0
@@ -93,6 +95,7 @@ def analisar_faixa_operacional(dados):
         "quantidade": quantidade,
         "dias": dias,
         "minimo": minimo,
+        "media": media_padrao,
         "maximo": maximo,
         "episodios_detectados": detectados,
         "episodios_recuperados": len(tempos),
