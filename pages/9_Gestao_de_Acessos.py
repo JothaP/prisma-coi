@@ -216,11 +216,9 @@ with aba_individuais:
                 for j,acao in enumerate(ACOES):
                     with colunas[j]:
                         chave=f"perm_{u['id']}_{mod}_{acao}"
-                        leitura_universal = (mod, acao) == ("9", "visualizar")
                         alterar[(mod,acao)]=st.checkbox(
-                            acao.title(), value=True if leitura_universal else matriz.get((mod,acao),False),
-                            key=chave, disabled=leitura_universal,
-                            help="Liberado para todas as contas ativas." if leitura_universal else None,
+                            acao.title(), value=matriz.get((mod,acao),False),
+                            key=chave,
                         )
                 st.divider()
             salvar=st.form_submit_button("Salvar permissões individuais",type="primary",use_container_width=True)
