@@ -156,9 +156,9 @@ with aba_individuais:
                     ),
                 )
                 st.caption(
-                    "Copia inclusive as permissões padrão e as personalizações do modelo. "
-                    "Não concede o perfil de administrador nem acesso à Gestão de Acessos. "
-                    "A visualização do Módulo 9 permanece liberada a todas as contas ativas."
+                    "Copia as permissões padrão e as personalizações do modelo. "
+                    "Não concede perfil de administrador nem acesso à Gestão de Acessos. "
+                    "O Módulo 09 — Gestão de Campo permanece suspenso para não administradores."
                 )
                 confirmar_espelho = st.checkbox(
                     f"Confirmo a substituição de todas as permissões individuais de {u['nome'] or u['email']}.",
@@ -194,7 +194,7 @@ with aba_individuais:
         st.success(mensagem_espelho)
     
     st.subheader("Permissões por ferramenta")
-    st.caption("As opções abaixo são exceções individuais que prevalecem sobre o perfil. A visualização do Módulo 9 — Gestão de Campo permanece universal.")
+    st.caption("As opções abaixo são exceções individuais que prevalecem sobre o perfil. O Módulo 09 — Gestão de Campo é exclusivo de administradores.")
     if u["perfil"]=="admin":
         st.info("O perfil Administrador tem acesso integral. Para personalizar, utilize o perfil Usuário ou Consulta.")
     else:
@@ -204,7 +204,13 @@ with aba_individuais:
         with st.form("alterar_permissoes"):
             alterar={}
             for mod,nome in MODULOS.items():
-                if mod=="gestao":continue
+                if mod == "gestao":
+                    continue
+                if mod == "9":
+                    st.markdown(f"**{nome}**")
+                    st.caption("Suspenso para Usuários e Operadores. Acesso exclusivo de Administradores.")
+                    st.divider()
+                    continue
                 st.markdown(f"**{nome}**" if mod != "historico" else "**Módulo 3B — Farol Histórico**")
                 colunas=st.columns(len(ACOES))
                 for j,acao in enumerate(ACOES):
@@ -273,9 +279,8 @@ with aba_tipos:
         key="ga_perfil_padrao_selecionado",
     )
     st.info(
-        "Administrador permanece com acesso integral e não pode ser restringido "
-        "por esta configuração. O acesso à Gestão de Acessos é exclusivo de administradores. "
-        "A visualização da Gestão de Campo continua universal para contas ativas."
+        "Administrador permanece com acesso integral. A Gestão de Acessos e o "
+        "Módulo 09 — Gestão de Campo são exclusivos de administradores."
     )
     if st.button("Recarregar padrões do banco", key="ga_recarregar_tipos"):
         for chave in list(st.session_state):
@@ -286,7 +291,7 @@ with aba_tipos:
     with st.form("ga_form_perfil_" + perfil_padrao):
         alteracoes_perfil = {}
         for modulo, nome in MODULOS.items():
-            if modulo == "gestao":
+            if modulo in {"gestao", "9"}:
                 continue
             rotulo_modulo = (
                 "Módulo 3B — Farol Histórico" if modulo == "historico" else nome
@@ -294,17 +299,13 @@ with aba_tipos:
             st.markdown(f"**{rotulo_modulo}**")
             colunas = st.columns(len(ACOES))
             for indice, acao in enumerate(ACOES):
-                universal = (modulo, acao) == ("9", "visualizar")
                 with colunas[indice]:
                     selecionado = st.checkbox(
                         acao.title(),
-                        value=True if universal else bool(matriz_padrao.get((modulo, acao), False)),
+                        value=bool(matriz_padrao.get((modulo, acao), False)),
                         key=f"ga_tipo_{perfil_padrao}_{modulo}_{acao}",
-                        disabled=universal,
-                        help="Visualização universal para contas ativas." if universal else None,
                     )
-                    if not universal:
-                        alteracoes_perfil[(modulo, acao)] = selecionado
+                    alteracoes_perfil[(modulo, acao)] = selecionado
             st.divider()
         st.caption(
             "Liberar ações sem liberar Visualizar não possibilita executar essas "
