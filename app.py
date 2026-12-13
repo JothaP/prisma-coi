@@ -768,10 +768,12 @@ def exibir_cartao(modulo):
     ambiente = modulo["numero"] == "teste"
     indice = str(modulo["numero"])
     bloqueado_manutencao = bloqueios.get(indice)
+    suspenso = indice == "9" and perfil_interno != "admin"
     liberado = autorizado and not bloqueado_manutencao
     rotulo = "AMBIENTE DE TESTE" if ambiente else ("MÓDULO 3B" if indice == "historico" else f"MÓDULO {indice.zfill(2)}")
     status = (
-        "Em manutenção" if bloqueado_manutencao
+        "Suspenso" if suspenso
+        else "Em manutenção" if bloqueado_manutencao
         else ("Acesso restrito" if autorizado else "Sem permissão") if ambiente
         else ("Disponível" if autorizado else "Acesso bloqueado")
     )
