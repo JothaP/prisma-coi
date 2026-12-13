@@ -181,7 +181,7 @@ class TesteAcessosPorPerfil(unittest.TestCase):
         m3 = M3.read_text(encoding="utf-8")
         self.assertEqual(FAROL.suffix, ".bak")
         self.assertNotIn('"numero": "historico", "titulo": "Farol Histórico"', hub)
-        self.assertNotIn('"MÓDULO 3B" if indice == "historico"', hub)
+        self.assertIn('"MÓDULO 3B" if indice == "historico"', hub)
         self.assertIn('st.title("🕰️ Módulo 3B — Farol Histórico")', page)
         self.assertIn('page_title="Farol Operacional — Módulo 3"', m3)
         for i, nome in enumerate((
