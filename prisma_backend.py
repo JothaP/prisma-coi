@@ -207,8 +207,7 @@ def permissoes_padrao(perfil, regras_perfil=None):
             modulo, acao = item.get("modulo"), item.get("acao")
             if (item.get("perfil") == perfil
                     and (modulo, acao) in base
-                    and modulo != "gestao"
-                    and (modulo, acao) != ("9","visualizar")):
+                    and modulo not in {"gestao", "9"}):
                 base[(modulo,acao)] = item.get("permitido") is True
     return base
 
@@ -216,16 +215,18 @@ def permissoes_padrao(perfil, regras_perfil=None):
 def permissoes_efetivas(perfil, linhas, regras_perfil=None):
     """Precedência: administrador > individual > padrão do perfil > legado.
 
-    Gestão de Acessos é exclusiva do administrador; visualização do
-    Módulo 9 permanece liberada para todas as contas ativas.
+    Gestão de Acessos e o Módulo 9 — Gestão de Campo são exclusivos
+    do administrador.
     """
     base = permissoes_padrao(perfil, regras_perfil)
     if perfil != "admin":
         for r in linhas:
             modulo, acao = r.get("modulo"), r.get("acao")
-            if (modulo,acao) in base and modulo != "gestao":
+            if (modulo,acao) in base and modulo not in {"gestao", "9"}:
                 base[(modulo,acao)] = r.get("permitido") is True
-    base[("9","visualizar")] = True
+        # Exceções individuais antigas não podem reabrir o Módulo 9.
+        for acao in ACOES:
+            base[("9", acao)] = False
     for acao in ACOES:
         base[("gestao",acao)] = perfil == "admin"
     return base
@@ -241,9 +242,8 @@ def salvar_permissoes_por_perfil(ator, perfil, matriz):
     _exigir_admin_permissoes(ator)
     if perfil not in {"usuario","operador"}:
         raise ErroPRISMA("Somente os perfis Usuário e Operador podem ser configurados.")
-    modulos_editaveis = [m for m in MODULOS if m != "gestao"]
-    esperadas = {(modulo,acao) for modulo in modulos_editaveis for acao in ACOES
-                 if (modulo,acao) != ("9","visualizar")}
+    modulos_editaveis = [m for m in MODULOS if m not in {"gestao", "9"}]
+    esperadas = {(modulo,acao) for modulo in modulos_editaveis for acao in ACOES}
     if not isinstance(matriz, dict) or set(matriz) != esperadas:
         raise ErroPRISMA("A matriz de permissões do perfil está incompleta ou inválida.")
     if any(type(valor) is not bool for valor in matriz.values()):
@@ -438,8 +438,7 @@ def salvar_permissoes(ator,alvo,matriz,*,origem_id=None):
     if not perfil:raise ErroPRISMA("Usuário não encontrado")
     if perfil["perfil"]=="admin":raise ErroPRISMA("As permissões de administradores são gerenciadas pelo perfil.")
     itens=[{"usuario_id":str(alvo),"modulo":m,"acao":a,"permitido":bool(v)} for (m,a),v in matriz.items()
-            if m in MODULOS and m!="gestao" and a in ACOES
-            and (m,a)!=("9","visualizar")]  # Leitura do módulo 9 é universal.
+            if m in MODULOS and m not in {"gestao", "9"} and a in ACOES]
     _tabela("prisma_permissoes",method="POST",params={"on_conflict":"usuario_id,modulo,acao"},
             payload=itens,prefer="resolution=merge-duplicates,return=minimal")
     detalhes=(f"Espelhamento das permissões de {origem_id}; {len(itens)} permissões atualizadas"
