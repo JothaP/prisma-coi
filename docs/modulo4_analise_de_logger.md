@@ -92,33 +92,33 @@ configura alarmes e não dispara notificações automaticamente.**
 - **Pressão máxima padrão:** percentil 95 (P95) do histórico válido.
 - **Frequência das quedas:** quantidade de episódios iniciados abaixo do P05,
   total e percentual de medições abaixo desse limite.
-- **Intensidade das quedas:** menor pressão observada, menor pressão de cada
-  episódio e diferença entre a mínima do episódio e o P05.
-- **Média de criticidade:** média das últimas pressões válidas registradas antes
-  de cada episódio em que o logger atinge pressão próxima de zero (≤0,5 mca).
-  Cada sequência contínua de leituras próximas de zero conta como uma ocorrência.
-  A leitura antecedente precisa estar a no máximo 30 minutos do início do episódio.
-  As ocorrências e suas pressões anteriores ficam disponíveis para conferência.
-- **Recuperação:** episódio começa na primeira leitura abaixo do P05 e só é
-  considerado recuperado na primeira leitura igual ou superior à média padrão.
-  Assim, o tempo mede a volta ao patamar médio, e não apenas a volta ao mínimo.
-- **Filtro por criticidade:** quando houver média de criticidade, episódios de
-  queda cuja menor pressão seja igual ou inferior a essa média permanecem na
-  tabela e nas contagens, mas não entram nos indicadores de tempo de recuperação.
-  Sem ocorrências de zero com pressão antecedente válida, não há referência de
-  criticidade e os episódios recuperados são mantidos sem esse filtro.
+- **Progressão crítica:** um episódio progride criticamente quando atinge
+  **1 mca ou menos antes de recuperar** a média padrão.
+- **Análise por patamar:** para cada pressão inteira entre o teto do P05 e
+  1 mca, a ferramenta conta os episódios cuja menor leitura foi igual ou
+  inferior ao patamar e calcula quantos progrediram até 1 mca ou menos.
+  Também apresenta desfechos conhecidos e inconclusivos.
+- **Pressão de referência crítica:** maior patamar inteiro em que todos os
+  episódios que o atingiram progrediram até 1 mca ou menos, com pelo menos
+  cinco episódios e nenhum desfecho inconclusivo naquele patamar. É uma
+  evidência histórica para o analista, não um limite de alarme automático.
+- **Filtro de recuperação:** quando existe referência consistente, episódios
+  recuperados cuja menor pressão seja igual ou inferior a ela permanecem na
+  tabela e nas contagens, mas não entram nos indicadores de tempo de
+  recuperação. Sem referência consistente, todos os episódios recuperados
+  permanecem no resumo temporal, sem filtro.
 - **Distribuição temporal:** média, mediana, percentil 90 e maior tempo de
-  recuperação, calculados somente com episódios recuperados acima da média de
-  criticidade (quando disponível) e apresentados quando houver pelo menos três
-  episódios elegíveis.
+  recuperação, calculados com episódios recuperados elegíveis e apresentados
+  quando houver pelo menos três episódios.
 - **Episódios inconclusivos:** uma lacuna superior a 30 minutos interrompe a
-  observação; episódios ainda sem retorno à média no fim do arquivo também
-  ficam inconclusivos. Não há interpolação nem extrapolação.
+  observação. Se o episódio não tiver atingido 1 mca ou menos nem recuperado
+  a média, seu desfecho de progressão fica inconclusivo. Não há interpolação
+  nem extrapolação.
 
-A tabela por episódio e as exportações permitem verificar a profundidade de
-cada queda e se houve retorno à média. Os parâmetros efetivos de alarme,
-incluindo um eventual limite crítico independente do P05 e a tolerância de
-recuperação, são decisão do analista e devem considerar o contexto operacional.
+A curva e a tabela por patamar mostram a quantidade de episódios que atingiu
+cada nível, quantos progrediram até a zona próxima de zero, quantos recuperaram
+antes disso e quantos permanecem inconclusivos. Os episódios individuais e
+os dados por patamar podem ser exportados para conferência do analista.
 
 ### Dimensões independentes
 
