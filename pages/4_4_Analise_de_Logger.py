@@ -628,9 +628,10 @@ def _comportamento():
 def _faixa_operacional():
     st.markdown("### 📏 Análise de Faixa Operacional")
     st.caption(
-        "Define uma faixa individual para cada logger a partir de todo o "
-        "histórico carregado e estima quanto tempo ele leva para retornar "
-        "ao limite inferior após uma queda abaixo do padrão."
+        "Apresenta a faixa estatística individual do logger e informações " 
+        "sobre a frequência, a intensidade e a recuperação de quedas. " 
+        "A ferramenta apoia a análise do analista: não define limites críticos " 
+        "nem configura ou dispara alarmes."
     )
     arquivos = st.file_uploader(
         "Importar históricos de loggers (XLSX, XLS ou CSV)",
@@ -681,33 +682,55 @@ def _faixa_operacional():
         return
 
     a, b, c, d = st.columns(4)
-    a.metric("Pressão mínima padrão", fnumero(resultado["minimo"]))
+    a.metric("Pressão mínima padrão (P05)", fnumero(resultado["minimo"]))
     b.metric("Pressão média padrão", fnumero(resultado["media"]))
-    c.metric("Pressão máxima padrão", fnumero(resultado["maximo"]))
+    c.metric("Pressão máxima padrão (P95)", fnumero(resultado["maximo"]))
     media = resultado["tempo_medio_recuperacao_min"]
     d.metric(
-        "Tempo de recuperação médio",
+        "Tempo médio de recuperação até a média",
         f"{media:.0f} min".replace(".", ",") if media is not None else "Amostra insuficiente",
-        help="Média calculada somente com pelo menos três episódios recuperados e observados sem lacunas acima de 30 minutos.",
+        help=(
+            "Intervalo entre a primeira medição abaixo do P05 e a primeira "
+            "medição que alcança ou supera a média do histórico. Exige pelo "
+            "menos três episódios recuperados e observados sem lacunas acima de 30 minutos."
+        ),
     )
+
+    e, f, g, h = st.columns(4)
+    e.metric("Episódios abaixo do mínimo padrão", resultado["episodios_detectados"])
+    f.metric(
+        "Medições abaixo do mínimo padrão",
+        resultado["medicoes_abaixo_minimo"],
+        help=f"{resultado['percentual_medicoes_abaixo_minimo']:.1f}% das medições válidas do histórico.",
+    )
+    g.metric("Menor pressão observada", fnumero(resultado["menor_pressao_observada"]))
+    profundidade = resultado["profundidade_media_quedas_mca"]
+    h.metric(
+        "Redução média abaixo do P05",
+        fnumero(profundidade) if profundidade is not None else "—",
+        help="Média, por episódio, da diferença entre o P05 e a menor pressão atingida naquele episódio.",
+    )
+
     st.caption(
-        f"Faixa estimada pelos percentis 5 e 95 do histórico completo: "
-        f"{fnumero(resultado['minimo'])} a {fnumero(resultado['maximo'])}. "
-        f"Base: {resultado['quantidade']} medições em {resultado['dias']} dias."
+        f"Faixa estatística P05–P95: {fnumero(resultado['minimo'])} a "
+        f"{fnumero(resultado['maximo'])} · Base: {resultado['quantidade']} "
+        f"medições em {resultado['dias']} dias. A média de recuperação só é "
+        f"resumida após {resultado['minimo_episodios_media']} episódios recuperados."
     )
     if media is None:
         st.info(
-            f"A média de recuperação será exibida quando houver pelo menos "
-            f"{resultado['minimo_episodios_media']} episódios recuperados. "
-            f"Foram identificados {resultado['episodios_recuperados']} episódios "
-            f"com retorno confirmado; {resultado['episodios_incompletos']} ficaram "
-            "inconclusivos ou sem recuperação observada."
+            f"Foram identificados {resultado['episodios_detectados']} episódios "
+            f"abaixo do P05: {resultado['episodios_recuperados']} chegaram à média "
+            f"e {resultado['episodios_incompletos']} ficaram inconclusivos ou sem "
+            f"retorno observado. Ainda não há amostra mínima para resumir os tempos."
         )
     else:
         st.success(
-            f"Tempo médio observado entre a queda abaixo do limite mínimo e "
-            f"o retorno à faixa: {media:.1f} minutos.".replace(".", ",")
+            f"Tempo médio observado entre o início da queda abaixo do P05 e a "
+            f"primeira medição que alcançou ou superou a média padrão: "
+            f"{media:.1f} minutos.".replace(".", ",")
         )
+
     fig = px.line(
         dados, x="data", y="pressao", markers=False,
         title=f"Faixa operacional — Logger {escolhido}",
@@ -723,54 +746,87 @@ def _faixa_operacional():
         annotation_text="Mínimo padrão (P05)",
     )
     fig.add_hline(
+        y=resultado["media"], line_dash="dot", line_color="#7C3AED",
+        annotation_text="Média padrão",
+    )
+    fig.add_hline(
         y=resultado["maximo"], line_dash="dash", line_color="#2563EB",
         annotation_text="Máximo padrão (P95)",
     )
     fig.update_layout(hovermode="x unified", height=440)
     st.plotly_chart(fig, use_container_width=True)
-    if resultado["tempos_recuperacao"]:
-        episodios = pd.DataFrame({
-            "Episódio recuperado": range(1, len(resultado["tempos_recuperacao"]) + 1),
-            "Tempo até retornar à faixa (min)": resultado["tempos_recuperacao"],
+
+    st.markdown("#### Episódios de queda e recuperação")
+    if resultado["episodios"]:
+        episodios = pd.DataFrame(resultado["episodios"]).rename(columns={
+            "inicio": "Início da queda",
+            "menor_pressao": "Menor pressão no episódio (mca)",
+            "reducao_abaixo_minimo": "Quanto abaixo do P05 (mca)",
+            "fim_observado": "Última medição observada",
+            "recuperacao": "Retorno à média",
+            "tempo_observado_min": "Tempo observado (min)",
+            "tempo_recuperacao_min": "Tempo até a média (min)",
+            "status": "Situação do episódio",
         })
-        st.markdown("#### Episódios de recuperação identificados")
         st.dataframe(episodios, hide_index=True, use_container_width=True)
+    else:
+        st.info("Não foram identificados episódios abaixo do mínimo padrão (P05).")
+
+    if resultado["tempo_medio_recuperacao_min"] is not None:
+        st.markdown("#### Distribuição dos tempos de recuperação")
+        st.dataframe(pd.DataFrame([{
+            "Média (min)": resultado["tempo_medio_recuperacao_min"],
+            "Mediana (min)": resultado["tempo_mediano_recuperacao_min"],
+            "Percentil 90 (min)": resultado["tempo_p90_recuperacao_min"],
+            "Maior tempo (min)": resultado["tempo_maximo_recuperacao_min"],
+        }]), hide_index=True, use_container_width=True)
+
     st.caption(
-        "Critérios: faixa calculada pelos percentis 5 e 95; mínimo de 25 medições "
-        "em 5 dias; episódio iniciado quando a pressão fica abaixo do P05; "
-        "recuperação confirmada no primeiro retorno ao P05 ou acima; intervalos "
-        "entre leituras limitados a 30 minutos; média liberada a partir de "
-        "3 episódios recuperados. Episódios interrompidos por lacunas ou sem "
-        "retorno observado não entram na média."
+        "Critérios: mínimo padrão = P05; média padrão = média aritmética do "
+        "histórico; máximo padrão = P95. O episódio começa na primeira medição "
+        "abaixo do P05 e só termina quando uma medição alcança ou supera a média. "
+        "Lacunas superiores a 30 minutos interrompem o episódio, que fica "
+        "inconclusivo; não há interpolação. Os resumos temporais exigem pelo "
+        "menos três episódios recuperados. Os indicadores descrevem o histórico "
+        "e não definem limites críticos nem alarmes."
     )
-    linhas = [
-        f"Logger: {escolhido}",
-        f"Faixa padrão P05–P95: {resultado['minimo']:.2f} a {resultado['maximo']:.2f} mca",
-        f"Histórico: {resultado['quantidade']} medições em {resultado['dias']} dias",
-        f"Episódios detectados: {resultado['episodios_detectados']}",
-        f"Episódios recuperados: {resultado['episodios_recuperados']}",
-        f"Episódios inconclusivos: {resultado['episodios_incompletos']}",
-        f"Tempo médio de recuperação (min): {media:.1f}" if media is not None else "Tempo médio: amostra insuficiente",
-    ]
+
+    resumo = pd.DataFrame([{
+        "Galaxia ID": escolhido,
+        "Pressão mínima padrão P05 (mca)": resultado["minimo"],
+        "Pressão média padrão (mca)": resultado["media"],
+        "Pressão máxima padrão P95 (mca)": resultado["maximo"],
+        "Menor pressão observada (mca)": resultado["menor_pressao_observada"],
+        "Episódios abaixo do P05": resultado["episodios_detectados"],
+        "Medições abaixo do P05": resultado["medicoes_abaixo_minimo"],
+        "Medições abaixo do P05 (%)": resultado["percentual_medicoes_abaixo_minimo"],
+        "Redução média por episódio abaixo do P05 (mca)": resultado["profundidade_media_quedas_mca"],
+        "Episódios recuperados até a média": resultado["episodios_recuperados"],
+        "Episódios inconclusivos": resultado["episodios_incompletos"],
+        "Tempo médio até a média (min)": resultado["tempo_medio_recuperacao_min"],
+        "Tempo mediano até a média (min)": resultado["tempo_mediano_recuperacao_min"],
+        "P90 do tempo até a média (min)": resultado["tempo_p90_recuperacao_min"],
+        "Maior tempo até a média (min)": resultado["tempo_maximo_recuperacao_min"],
+        "Medições": resultado["quantidade"],
+        "Dias": resultado["dias"],
+    }])
     st.download_button(
-        "⬇️ Exportar análise de faixa operacional (CSV)",
-        data=pd.DataFrame([{
-            "Galaxia ID": escolhido,
-            "Pressão mínima padrão P05 (mca)": resultado["minimo"],
-            "Pressão média padrão (mca)": resultado["media"],
-            "Pressão máxima padrão P95 (mca)": resultado["maximo"],
-            "Tempo médio de recuperação (min)": media,
-            "Episódios detectados": resultado["episodios_detectados"],
-            "Episódios recuperados": resultado["episodios_recuperados"],
-            "Episódios inconclusivos": resultado["episodios_incompletos"],
-            "Medições": resultado["quantidade"],
-            "Dias": resultado["dias"],
-        }]).to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
-        file_name=f"faixa_operacional_{escolhido.replace('/', '_')}.csv",
+        "⬇️ Exportar resumo da faixa operacional (CSV)",
+        data=resumo.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
+        file_name=f"faixa_operacional_resumo_{escolhido.replace('/', '_')}.csv",
         mime="text/csv",
         key="m4_logger_download_faixa_operacional",
     )
-
+    if resultado["episodios"]:
+        st.download_button(
+            "⬇️ Exportar episódios de queda e recuperação (CSV)",
+            data=pd.DataFrame(resultado["episodios"]).to_csv(
+                index=False, sep=";", decimal=","
+            ).encode("utf-8-sig"),
+            file_name=f"faixa_operacional_episodios_{escolhido.replace('/', '_')}.csv",
+            mime="text/csv",
+            key="m4_logger_download_episodios_faixa_operacional",
+        )
 
 
 
