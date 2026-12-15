@@ -9,7 +9,7 @@
   horário e se houve movimento recente importante.
 
 O acesso fica em **Ferramentas Operacionais > Análise de Logger**;
-as duas modalidades são abas dentro de uma página Streamlit.
+as modalidades são abas dentro de uma página Streamlit, incluindo a Análise de Faixa Operacional.
 
 ## Monitor de Variação — vários arquivos durante o dia
 
@@ -79,6 +79,34 @@ históricos** por upload.
 
 Os arquivos são mantidos apenas no cache temporário do Streamlit durante
 a sessão. O histórico selecionado não é enviado ao Supabase.
+
+
+## Análise de Faixa Operacional — apoio à análise de alarmes
+
+A ferramenta fornece informações históricas para que o analista avalie os
+parâmetros de alarme de cada logger. **Não define limites críticos, não
+configura alarmes e não dispara notificações automaticamente.**
+
+- **Pressão mínima padrão:** percentil 5 (P05) do histórico válido.
+- **Pressão média padrão:** média aritmética das medições válidas.
+- **Pressão máxima padrão:** percentil 95 (P95) do histórico válido.
+- **Frequência das quedas:** quantidade de episódios iniciados abaixo do P05,
+  total e percentual de medições abaixo desse limite.
+- **Intensidade das quedas:** menor pressão observada, menor pressão de cada
+  episódio e diferença entre a mínima do episódio e o P05.
+- **Recuperação:** episódio começa na primeira leitura abaixo do P05 e só é
+  considerado recuperado na primeira leitura igual ou superior à média padrão.
+  Assim, o tempo mede a volta ao patamar médio, e não apenas a volta ao mínimo.
+- **Distribuição temporal:** média, mediana, percentil 90 e maior tempo de
+  recuperação, apresentados quando houver pelo menos três episódios recuperados.
+- **Episódios inconclusivos:** uma lacuna superior a 30 minutos interrompe a
+  observação; episódios ainda sem retorno à média no fim do arquivo também
+  ficam inconclusivos. Não há interpolação nem extrapolação.
+
+A tabela por episódio e as exportações permitem verificar a profundidade de
+cada queda e se houve retorno à média. Os parâmetros efetivos de alarme,
+incluindo um eventual limite crítico independente do P05 e a tolerância de
+recuperação, são decisão do analista e devem considerar o contexto operacional.
 
 ### Dimensões independentes
 
