@@ -245,7 +245,8 @@ class TesteFaixaOperacional(unittest.TestCase):
         self.assertEqual(resultado["episodios_incluidos_tempo_recuperacao"], 2)
         self.assertEqual(resultado["episodios_excluidos_queda_intensa"], 1)
         self.assertEqual(resultado["tempos_recuperacao"], [30.0, 30.0])
-        self.assertAlmostEqual(resultado["tempo_medio_recuperacao_min"], 30.0)
+        # Há apenas dois episódios elegíveis; a média exige três.
+        self.assertIsNone(resultado["tempo_medio_recuperacao_min"])
 
     def test_lacuna_superior_a_trinta_minutos_interrompe_o_episodio(self):
         dados = historico_base()
