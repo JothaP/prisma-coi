@@ -94,17 +94,23 @@ configura alarmes e não dispara notificações automaticamente.**
   total e percentual de medições abaixo desse limite.
 - **Intensidade das quedas:** menor pressão observada, menor pressão de cada
   episódio e diferença entre a mínima do episódio e o P05.
+- **Média de criticidade:** média das últimas pressões válidas registradas antes
+  de cada episódio em que o logger atinge pressão próxima de zero (≤0,5 mca).
+  Cada sequência contínua de leituras próximas de zero conta como uma ocorrência.
+  A leitura antecedente precisa estar a no máximo 30 minutos do início do episódio.
+  As ocorrências e suas pressões anteriores ficam disponíveis para conferência.
 - **Recuperação:** episódio começa na primeira leitura abaixo do P05 e só é
   considerado recuperado na primeira leitura igual ou superior à média padrão.
   Assim, o tempo mede a volta ao patamar médio, e não apenas a volta ao mínimo.
-- **Filtro por intensidade:** a redução média por episódio abaixo do P05 é
-  acrescida de 15% de tolerância. Episódios cuja redução ultrapasse esse limite
-  permanecem na tabela e nas contagens, mas não entram nos indicadores de tempo
-  de recuperação. O limite equivalente de pressão é P05 menos a redução média
-  acrescida de 15%.
+- **Filtro por criticidade:** quando houver média de criticidade, episódios de
+  queda cuja menor pressão seja igual ou inferior a essa média permanecem na
+  tabela e nas contagens, mas não entram nos indicadores de tempo de recuperação.
+  Sem ocorrências de zero com pressão antecedente válida, não há referência de
+  criticidade e os episódios recuperados são mantidos sem esse filtro.
 - **Distribuição temporal:** média, mediana, percentil 90 e maior tempo de
-  recuperação, calculados somente com episódios recuperados dentro da tolerância
-  de intensidade e apresentados quando houver pelo menos três episódios elegíveis.
+  recuperação, calculados somente com episódios recuperados acima da média de
+  criticidade (quando disponível) e apresentados quando houver pelo menos três
+  episódios elegíveis.
 - **Episódios inconclusivos:** uma lacuna superior a 30 minutos interrompe a
   observação; episódios ainda sem retorno à média no fim do arquivo também
   ficam inconclusivos. Não há interpolação nem extrapolação.
