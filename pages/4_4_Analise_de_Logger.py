@@ -719,7 +719,7 @@ def _faixa_operacional():
         f"Faixa estatística P05–P95: {fnumero(resultado['minimo'])} a "
         f"{fnumero(resultado['maximo'])} · Base: {resultado['quantidade']} "
         f"medições em {resultado['dias']} dias. A média de recuperação só é "
-        f"resumida após {resultado['minimo_episodios_media']} episódios recuperados."
+        f"resumida após {resultado['minimo_episodios_media']} episódios elegíveis."
     )
 
     if resultado["tem_referencia_criticidade"]:
@@ -745,8 +745,8 @@ def _faixa_operacional():
             f"Foram identificados {resultado['episodios_detectados']} episódios "
             f"abaixo do P05: {resultado['episodios_recuperados']} chegaram à média; "
             f"{resultado['episodios_incluidos_tempo_recuperacao']} são elegíveis para "
-            f"o cálculo, {resultado['episodios_excluidos_queda_intensa']} foram "
-            f"excluídos por intensidade e {resultado['episodios_incompletos']} "
+            f"o cálculo, {resultado['episodios_excluidos_criticidade']} foram "
+            f"excluídos por criticidade e {resultado['episodios_incompletos']} "
             "ficaram inconclusivos ou sem retorno. Ainda não há três episódios "
             "elegíveis para resumir os tempos."
         )
