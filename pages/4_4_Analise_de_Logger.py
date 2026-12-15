@@ -692,7 +692,7 @@ def _faixa_operacional():
         help=(
             "Intervalo entre a primeira medição abaixo do P05 e a primeira "
             "medição que alcança ou supera a média do histórico. Exige pelo "
-            "menos três episódios recuperados e observados sem lacunas acima de 30 minutos."
+            "menos três episódios elegíveis, recuperados e observados sem lacunas acima de 30 minutos."
         ),
     )
 
@@ -733,9 +733,12 @@ def _faixa_operacional():
     if media is None:
         st.info(
             f"Foram identificados {resultado['episodios_detectados']} episódios "
-            f"abaixo do P05: {resultado['episodios_recuperados']} chegaram à média "
-            f"e {resultado['episodios_incompletos']} ficaram inconclusivos ou sem "
-            f"retorno observado. Ainda não há amostra mínima para resumir os tempos."
+            f"abaixo do P05: {resultado['episodios_recuperados']} chegaram à média; "
+            f"{resultado['episodios_incluidos_tempo_recuperacao']} são elegíveis para "
+            f"o cálculo, {resultado['episodios_excluidos_queda_intensa']} foram "
+            f"excluídos por intensidade e {resultado['episodios_incompletos']} "
+            "ficaram inconclusivos ou sem retorno. Ainda não há três episódios "
+            "elegíveis para resumir os tempos."
         )
     else:
         st.success(
