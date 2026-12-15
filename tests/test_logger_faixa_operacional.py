@@ -40,9 +40,12 @@ class TesteFaixaOperacional(unittest.TestCase):
         self.assertLess(resultado["maximo"], 19.0)
         self.assertEqual(resultado["episodios_detectados"], 3)
         self.assertEqual(resultado["episodios_recuperados"], 3)
-        self.assertEqual(resultado["tempos_recuperacao"], [30.0, 30.0, 30.0])
-        self.assertAlmostEqual(resultado["tempo_medio_recuperacao_min"], 30.0)
-        self.assertAlmostEqual(resultado["tempo_mediano_recuperacao_min"], 30.0)
+        self.assertEqual(resultado["episodios_incluidos_tempo_recuperacao"], 2)
+        self.assertEqual(resultado["episodios_excluidos_queda_intensa"], 1)
+        self.assertEqual(resultado["tempos_recuperacao"], [30.0, 30.0])
+        # A amostra elegível tem somente dois episódios, abaixo do mínimo de três.
+        self.assertIsNone(resultado["tempo_medio_recuperacao_min"])
+        self.assertIsNone(resultado["tempo_mediano_recuperacao_min"])
 
     def test_recuperacao_nao_termina_ao_retornar_apenas_ao_p05(self):
         dados = historico_base()
