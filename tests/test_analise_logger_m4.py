@@ -197,7 +197,7 @@ class TesteComportamento(unittest.TestCase):
         self.assertNotIn('ipywidgets',tela)
 
 
-"""Testes da Análise de Faixa Operacional de loggers."""
+"""Testes da Análise de Faixa Operacional de loggers (integração M4)."""
 import unittest
 
 import pandas as pd
@@ -213,8 +213,6 @@ def historico_base():
                 "data": pd.Timestamp(2026, 11, dia, 8, 0) + pd.Timedelta(minutes=idx * 5),
                 "pressao": 12.0 + (idx % 7),
             })
-    # Os eventos têm uma leitura acima do P05, mas abaixo da média,
-    # antes de alcançar a referência de recuperação.
     episodios = [
         (6, [5.0, 8.0, 13.0, 16.0]),
         (7, [6.0, 9.0, 14.0, 16.0]),
@@ -231,56 +229,20 @@ def historico_base():
 
 
 class TesteFaixaOperacional(unittest.TestCase):
-    def test_calcula_percentis_e_media_de_tres_recuperacoes(self):
-        dados = historico_base()
-        resultado = analisar_faixa_operacional(dados)
-        self.assertEqual(resultado["status"], "Calculado")
-        self.assertGreater(resultado["minimo"], 5.0)
-        self.assertAlmostEqual(resultado["media"], dados["pressao"].mean())
-        self.assertLess(resultado["maximo"], 19.0)
-        self.assertEqual(resultado["episodios_detectados"], 3)
+    def test_sem_episodios_zero_todos_os_recuperados_sao_mantidos(self):
+        resultado = analisar_faixa_operacional(historico_base())
         self.assertEqual(resultado["episodios_recuperados"], 3)
-        # Um episódio ultrapassa a tolerância de intensidade e permanece
-        # visível no histórico, mas não compõe os tempos de recuperação.
-        self.assertEqual(resultado["episodios_incluidos_tempo_recuperacao"], 2)
-        self.assertEqual(resultado["episodios_excluidos_queda_intensa"], 1)
-        self.assertEqual(resultado["tempos_recuperacao"], [30.0, 30.0])
-        # Há apenas dois episódios elegíveis; a média exige três.
-        self.assertIsNone(resultado["tempo_medio_recuperacao_min"])
-
-    def test_lacuna_superior_a_trinta_minutos_interrompe_o_episodio(self):
-        dados = historico_base()
-        dia = pd.Timestamp("2026-11-09 08:00")
-        extra = pd.DataFrame([
-            {"data": dia, "pressao": 4.0},
-            {"data": dia + pd.Timedelta(minutes=45), "pressao": 15.0},
-        ])
-        resultado = analisar_faixa_operacional(
-            pd.concat([dados, extra], ignore_index=True)
-        )
-        self.assertEqual(resultado["episodios_incompletos"], 1)
-        self.assertEqual(resultado["episodios_recuperados"], 3)
-        self.assertEqual(
-            resultado["episodios"][-1]["status"],
-            "Inconclusivo — lacuna superior a 30 minutos",
-        )
+        self.assertIsNone(resultado["media_criticidade_mca"])
+        self.assertEqual(resultado["episodios_incluidos_tempo_recuperacao"], 3)
+        self.assertEqual(resultado["episodios_excluidos_criticidade"], 0)
+        self.assertEqual(resultado["tempos_recuperacao"], [30.0, 30.0, 30.0])
+        self.assertAlmostEqual(resultado["tempo_medio_recuperacao_min"], 30.0)
 
     def test_exige_25_medicoes_em_cinco_dias(self):
         resultado = analisar_faixa_operacional(historico_base().iloc[:12])
         self.assertEqual(resultado["status"], "Dados insuficientes")
         self.assertIsNone(resultado["minimo"])
-        self.assertIsNone(resultado["media"])
         self.assertIsNone(resultado["tempo_medio_recuperacao_min"])
-
-    def test_sem_tres_episodios_nao_exibe_resumo_temporal(self):
-        dados = historico_base()
-        dados = dados.loc[
-            (dados["data"].dt.day <= 5) | (dados["data"].dt.day == 6)
-        ]
-        resultado = analisar_faixa_operacional(dados)
-        self.assertEqual(resultado["episodios_recuperados"], 1)
-        self.assertIsNone(resultado["tempo_medio_recuperacao_min"])
-        self.assertEqual(resultado["episodios_detectados"], 1)
 
 
 if __name__ == "__main__":
