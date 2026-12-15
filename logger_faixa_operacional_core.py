@@ -1,4 +1,4 @@
-"""Faixa operacional e análise histórica de progressão para pressão crítica."""
+"""Faixa operacional e diagnóstico de trajetórias que terminam em perda total."""
 from __future__ import annotations
 
 import math
@@ -9,8 +9,7 @@ MIN_MEDICOES = 25
 MIN_DIAS = 5
 LACUNA_MAXIMA_MIN = 30
 MIN_EPISODIOS_RECUPERADOS = 3
-PRESSAO_PROGRESSAO_CRITICA_MCA = 1.0
-MIN_EPISODIOS_EVIDENCIA_CRITICA = 5
+PRESSAO_PERDA_TOTAL_MCA = 0.0
 
 
 def _resultado_insuficiente(quantidade, dias):
@@ -30,11 +29,11 @@ def _resultado_insuficiente(quantidade, dias):
         "episodios": [],
         "progressao_por_patamar": [],
         "pressao_referencia_critica_mca": None,
-        "taxa_progressao_referencia_pct": None,
-        "episodios_evidencia_referencia": 0,
+        "episodios_perda_total": 0,
+        "episodios_perda_total_com_trajetoria": 0,
+        "episodios_perda_total_sem_trajetoria": 0,
         "episodios_incluidos_tempo_recuperacao": 0,
         "episodios_excluidos_criticidade": 0,
-        "episodios_progressao_critica": 0,
         "episodios_progressao_inconclusiva": 0,
         "tempos_recuperacao": [],
         "tempo_medio_recuperacao_min": None,
@@ -42,13 +41,21 @@ def _resultado_insuficiente(quantidade, dias):
         "tempo_p90_recuperacao_min": None,
         "tempo_maximo_recuperacao_min": None,
         "minimo_episodios_media": MIN_EPISODIOS_RECUPERADOS,
-        "minimo_episodios_evidencia_critica": MIN_EPISODIOS_EVIDENCIA_CRITICA,
-        "pressao_progressao_critica_mca": PRESSAO_PROGRESSAO_CRITICA_MCA,
+        "pressao_perda_total_mca": PRESSAO_PERDA_TOTAL_MCA,
         "lacuna_maxima_min": LACUNA_MAXIMA_MIN,
     }
 
 
-def _fechar_episodio(inicio, menor_pressao, minimo, fim_observado, status, recuperacao=None):
+def _fechar_episodio(
+    inicio,
+    menor_pressao,
+    minimo,
+    fim_observado,
+    status,
+    recuperacao=None,
+    trajetoria_pressao=None,
+    trajetoria_datas=None,
+):
     tempo_observado = max(
         0.0, (fim_observado - inicio).total_seconds() / 60
     )
@@ -56,6 +63,28 @@ def _fechar_episodio(inicio, menor_pressao, minimo, fim_observado, status, recup
         max(0.0, (recuperacao - inicio).total_seconds() / 60)
         if recuperacao is not None else None
     )
+    pressao_trajetoria = list(trajetoria_pressao or [])
+    datas_trajetoria = list(trajetoria_datas or [])
+    perda_total = any(
+        pressao == PRESSAO_PERDA_TOTAL_MCA for pressao in pressao_trajetoria
+    )
+    media_trajetoria = None
+    medicoes_trajetoria = 0
+    data_perda_total = None
+
+    if perda_total:
+        indice_zero = pressao_trajetoria.index(PRESSAO_PERDA_TOTAL_MCA)
+        valores_ate_zero = pressao_trajetoria[:indice_zero + 1]
+        medicoes_anteriores = [
+            valor for valor in valores_ate_zero[:-1] if valor > 0
+        ]
+        data_perda_total = datas_trajetoria[indice_zero]
+        medicoes_trajetoria = len(valores_ate_zero)
+        # Sem ao menos uma leitura positiva anterior, não existe trajetória
+        # observável para calcular a média; o episódio zero continua registrado.
+        if medicoes_anteriores:
+            media_trajetoria = float(pd.Series(valores_ate_zero).mean())
+
     return {
         "inicio": inicio,
         "menor_pressao": float(menor_pressao),
@@ -66,45 +95,51 @@ def _fechar_episodio(inicio, menor_pressao, minimo, fim_observado, status, recup
         "tempo_recuperacao_min": (
             float(tempo_recuperacao) if tempo_recuperacao is not None else None
         ),
+        "perda_total": bool(perda_total),
+        "data_perda_total": data_perda_total,
+        "pressao_media_trajetoria_perda_total_mca": media_trajetoria,
+        "medicoes_trajetoria_ate_zero": int(medicoes_trajetoria),
         "status": status,
     }
 
 
 def _classificar_progressao(episodios):
-    """Classifica o desfecho observado de cada episódio de baixa pressão."""
+    """Classifica perda total somente quando há leitura exatamente igual a 0,00."""
     for episodio in episodios:
-        progrediu = (
-            episodio["menor_pressao"] <= PRESSAO_PROGRESSAO_CRITICA_MCA
-        )
+        perda_total = episodio["perda_total"]
         recuperou = episodio["tempo_recuperacao_min"] is not None
-        episodio["progrediu_zona_critica"] = bool(progrediu)
 
-        if progrediu:
+        if perda_total:
             episodio["desfecho_progressao"] = (
-                "Progressão crítica — atingiu 1 mca ou menos antes de recuperar"
+                "Perda total — atingiu exatamente 0,00 mca"
             )
         elif recuperou:
             episodio["desfecho_progressao"] = (
-                "Recuperou sem atingir 1 mca ou menos"
+                "Recuperou antes de atingir 0,00 mca"
             )
         else:
             episodio["desfecho_progressao"] = (
-                "Inconclusivo — não recuperou nem atingiu 1 mca ou menos"
+                "Inconclusivo — não recuperou nem atingiu 0,00 mca"
             )
 
-        episodio["desfecho_progressao_conhecido"] = bool(progrediu or recuperou)
+        episodio["desfecho_progressao_conhecido"] = bool(
+            perda_total or recuperou
+        )
 
     return episodios
 
 
 def _analisar_patamares_progressao(episodios, pressao_minima_padrao):
-    """Mede a proporção de episódios que progridem até <=1 mca por patamar.
+    """Conta, por patamar inteiro, quantos episódios chegaram exatamente a zero.
 
-    Um patamar inteiro é alcançado quando a menor leitura do episódio é igual
-    ou inferior a ele. Episódios cujo desfecho ainda é desconhecido são
-    informados à parte e impedem que o patamar seja considerado referência
-    crítica consistente.
+    Um patamar é alcançado quando a menor leitura do episódio é igual ou
+    inferior a ele. O percentual de perda total usa os desfechos conhecidos;
+    episódios ainda sem recuperação e sem leitura zero ficam discriminados
+    como inconclusivos.
     """
+    if pressao_minima_padrao <= 0:
+        return []
+
     limite_superior = max(1, int(math.ceil(pressao_minima_padrao)))
     tabela = []
 
@@ -112,76 +147,50 @@ def _analisar_patamares_progressao(episodios, pressao_minima_padrao):
         atingiram = [
             ep for ep in episodios if ep["menor_pressao"] <= float(patamar)
         ]
-        criticos = [
-            ep for ep in atingiram if ep["progrediu_zona_critica"]
-        ]
-        recuperados_sem_progressao = [
+        perda_total = [ep for ep in atingiram if ep["perda_total"]]
+        recuperaram = [
             ep for ep in atingiram
-            if (
-                ep["tempo_recuperacao_min"] is not None
-                and not ep["progrediu_zona_critica"]
-            )
+            if ep["tempo_recuperacao_min"] is not None and not ep["perda_total"]
         ]
         inconclusivos = [
-            ep for ep in atingiram
-            if not ep["desfecho_progressao_conhecido"]
+            ep for ep in atingiram if not ep["desfecho_progressao_conhecido"]
         ]
-        avaliaveis = len(criticos) + len(recuperados_sem_progressao)
+        desfechos_conhecidos = len(perda_total) + len(recuperaram)
         percentual = (
-            float(100.0 * len(criticos) / avaliaveis)
-            if avaliaveis else None
+            float(100.0 * len(perda_total) / desfechos_conhecidos)
+            if desfechos_conhecidos else None
         )
         tabela.append({
             "patamar_mca": float(patamar),
             "episodios_que_atingiram": len(atingiram),
-            "episodios_com_desfecho_conhecido": avaliaveis,
-            "progressões_ate_1_mca": len(criticos),
-            "recuperaram_sem_atingir_1_mca": len(recuperados_sem_progressao),
+            "episodios_com_desfecho_conhecido": desfechos_conhecidos,
+            "episodios_com_perda_total": len(perda_total),
+            "recuperaram_antes_de_zero": len(recuperaram),
             "episodios_inconclusivos": len(inconclusivos),
-            "percentual_progressao_critica": percentual,
-            "evidencia_suficiente": bool(
-                len(atingiram) >= MIN_EPISODIOS_EVIDENCIA_CRITICA
-            ),
-            "padrao_critico_consistente": bool(
-                len(atingiram) >= MIN_EPISODIOS_EVIDENCIA_CRITICA
-                and len(inconclusivos) == 0
-                and len(criticos) == len(atingiram)
-            ),
+            "percentual_perda_total": percentual,
         })
 
-    candidatos = [
-        linha["patamar_mca"]
-        for linha in tabela if linha["padrao_critico_consistente"]
-    ]
-    referencia = max(candidatos) if candidatos else None
-    linha_referencia = next(
-        (linha for linha in tabela if linha["patamar_mca"] == referencia),
-        None,
-    )
-
-    return tabela, referencia, linha_referencia
+    return tabela
 
 
 def analisar_faixa_operacional(dados):
-    """Calcula P05/P95, recuperação até a média e progressão para <=1 mca.
+    """Calcula a faixa, a média das trajetórias que atingiram 0,00 e a recuperação.
 
-    Os episódios começam na primeira medição abaixo do P05 e terminam na
-    primeira medição que alcança a média padrão. Uma progressão crítica é
-    registrada se o episódio atingir 1 mca ou menos antes dessa recuperação.
+    Cada episódio começa na primeira medição abaixo do P05. Sua trajetória
+    termina na primeira leitura exatamente igual a 0,00 mca ou, se não houver
+    zero, na recuperação da média padrão. A média de cada trajetória de perda
+    total inclui todas as leituras desde o início do episódio até o primeiro
+    zero, inclusive. A Pressão de Referência Crítica é a média aritmética das
+    médias individuais dessas trajetórias, dando o mesmo peso a cada episódio.
 
-    A pressão de referência crítica é o maior patamar inteiro, entre 1 mca
-    e o teto do P05, no qual pelo menos cinco episódios chegaram ao patamar,
-    todos tiveram desfecho conhecido e todos progrediram até 1 mca ou menos.
-    Episódios sem recuperação e sem progressão crítica são inconclusivos:
-    entram na contagem de episódios que atingiram o patamar, mas impedem
-    classificá-lo como referência crítica consistente.
-
-    Se houver referência, episódios recuperados cuja menor pressão seja
-    igual ou inferior a ela ficam fora dos resumos temporais. Sem referência
-    consistente, os tempos dos episódios recuperados são mantidos sem filtro.
+    Quando o P05 é 0,00 mca, a referência crítica não se aplica. Quando não
+    há trajetórias observáveis que antecedam uma leitura zero, a referência
+    também fica indisponível. Se houver referência, episódios recuperados cuja
+    menor pressão seja igual ou inferior a ela não entram nos resumos temporais.
 
     Lacunas superiores a 30 minutos interrompem o episódio; nenhuma pressão
-    é interpolada ou extrapolada.
+    é interpolada ou extrapolada. Uma leitura próxima de zero, como 0,1 ou
+    0,5 mca, não é considerada perda total: somente 0,00 mca.
     """
     if dados is None or dados.empty:
         raise ValueError("O histórico não contém medições.")
@@ -217,6 +226,8 @@ def analisar_faixa_operacional(dados):
     episodios = []
     inicio = None
     menor_pressao = None
+    trajetoria_pressao = []
+    trajetoria_datas = []
     anterior = None
 
     for linha in serie.itertuples(index=False):
@@ -229,24 +240,40 @@ def analisar_faixa_operacional(dados):
                 episodios.append(_fechar_episodio(
                     inicio, menor_pressao, minimo, anterior.data,
                     "Inconclusivo — lacuna superior a 30 minutos",
+                    trajetoria_pressao=trajetoria_pressao,
+                    trajetoria_datas=trajetoria_datas,
                 ))
                 inicio = None
                 menor_pressao = None
+                trajetoria_pressao = []
+                trajetoria_datas = []
 
         if inicio is None:
             if pressao < minimo:
                 inicio = instante
                 menor_pressao = pressao
+                trajetoria_pressao = [pressao]
+                trajetoria_datas = [instante]
         else:
             menor_pressao = min(menor_pressao, pressao)
+            # Registrar somente até a primeira perda total; leituras posteriores
+            # pertencem à etapa de recuperação, não à trajetória de queda.
+            if PRESSAO_PERDA_TOTAL_MCA not in trajetoria_pressao:
+                trajetoria_pressao.append(pressao)
+                trajetoria_datas.append(instante)
+
             if pressao >= media_padrao:
                 episodios.append(_fechar_episodio(
                     inicio, menor_pressao, minimo, instante,
                     "Recuperado até a média padrão",
                     recuperacao=instante,
+                    trajetoria_pressao=trajetoria_pressao,
+                    trajetoria_datas=trajetoria_datas,
                 ))
                 inicio = None
                 menor_pressao = None
+                trajetoria_pressao = []
+                trajetoria_datas = []
 
         anterior = linha
 
@@ -254,26 +281,48 @@ def analisar_faixa_operacional(dados):
         episodios.append(_fechar_episodio(
             inicio, menor_pressao, minimo, anterior.data,
             "Sem retorno à média até o fim do histórico",
+            trajetoria_pressao=trajetoria_pressao,
+            trajetoria_datas=trajetoria_datas,
         ))
 
     _classificar_progressao(episodios)
-    tabela_progressao, referencia_critica, linha_referencia = (
-        _analisar_patamares_progressao(episodios, minimo)
+
+    trajetorias_validas = [
+        float(ep["pressao_media_trajetoria_perda_total_mca"])
+        for ep in episodios
+        if ep["pressao_media_trajetoria_perda_total_mca"] is not None
+    ]
+    episodios_perda_total = sum(ep["perda_total"] for ep in episodios)
+    episodios_perda_total_com_trajetoria = len(trajetorias_validas)
+    episodios_perda_total_sem_trajetoria = (
+        episodios_perda_total - episodios_perda_total_com_trajetoria
     )
+
+    if minimo <= 0.0 or not trajetorias_validas:
+        pressao_referencia_critica = None
+    else:
+        pressao_referencia_critica = float(pd.Series(trajetorias_validas).mean())
+
+    tabela_progressao = _analisar_patamares_progressao(episodios, minimo)
 
     for episodio in episodios:
         recuperado = episodio["tempo_recuperacao_min"] is not None
         acima_referencia = (
-            referencia_critica is None
-            or episodio["menor_pressao"] > referencia_critica
+            pressao_referencia_critica is None
+            or episodio["menor_pressao"] > pressao_referencia_critica
         )
         episodio["acima_pressao_referencia_critica"] = (
-            bool(acima_referencia) if referencia_critica is not None else None
+            bool(acima_referencia)
+            if pressao_referencia_critica is not None else None
         )
         episodio["incluido_tempo_recuperacao"] = bool(
             recuperado and acima_referencia
         )
-        if recuperado and referencia_critica is not None and not acima_referencia:
+        if (
+            recuperado
+            and pressao_referencia_critica is not None
+            and not acima_referencia
+        ):
             episodio["status"] = (
                 "Recuperado até a média padrão — excluído do tempo médio "
                 "por atingir a pressão de referência crítica"
@@ -295,9 +344,6 @@ def analisar_faixa_operacional(dados):
         and not ep["incluido_tempo_recuperacao"]
         for ep in episodios
     )
-    episodios_progressao_critica = sum(
-        ep["progrediu_zona_critica"] for ep in episodios
-    )
     episodios_progressao_inconclusiva = sum(
         not ep["desfecho_progressao_conhecido"] for ep in episodios
     )
@@ -317,18 +363,16 @@ def analisar_faixa_operacional(dados):
         "episodios_incompletos": len(episodios) - len(recuperados),
         "episodios": episodios,
         "progressao_por_patamar": tabela_progressao,
-        "pressao_referencia_critica_mca": referencia_critica,
-        "taxa_progressao_referencia_pct": (
-            float(linha_referencia["percentual_progressao_critica"])
-            if linha_referencia is not None else None
+        "pressao_referencia_critica_mca": pressao_referencia_critica,
+        "episodios_perda_total": int(episodios_perda_total),
+        "episodios_perda_total_com_trajetoria": int(
+            episodios_perda_total_com_trajetoria
         ),
-        "episodios_evidencia_referencia": (
-            int(linha_referencia["episodios_que_atingiram"])
-            if linha_referencia is not None else 0
+        "episodios_perda_total_sem_trajetoria": int(
+            episodios_perda_total_sem_trajetoria
         ),
         "episodios_incluidos_tempo_recuperacao": len(recuperados_elegiveis),
         "episodios_excluidos_criticidade": int(episodios_excluidos_criticidade),
-        "episodios_progressao_critica": int(episodios_progressao_critica),
         "episodios_progressao_inconclusiva": int(episodios_progressao_inconclusiva),
         "tempos_recuperacao": tempos,
         "tempo_medio_recuperacao_min": (
@@ -344,7 +388,6 @@ def analisar_faixa_operacional(dados):
             float(max(tempos)) if amostra_suficiente else None
         ),
         "minimo_episodios_media": MIN_EPISODIOS_RECUPERADOS,
-        "minimo_episodios_evidencia_critica": MIN_EPISODIOS_EVIDENCIA_CRITICA,
-        "pressao_progressao_critica_mca": PRESSAO_PROGRESSAO_CRITICA_MCA,
+        "pressao_perda_total_mca": PRESSAO_PERDA_TOTAL_MCA,
         "lacuna_maxima_min": LACUNA_MAXIMA_MIN,
     }

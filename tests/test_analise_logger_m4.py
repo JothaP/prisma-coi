@@ -213,12 +213,11 @@ def historico_base():
                 "data": pd.Timestamp(2026, 11, dia, 8, 0) + pd.Timedelta(minutes=idx * 5),
                 "pressao": 12.0 + (idx % 7),
             })
-    episodios = [
+    for dia, valores in [
         (6, [5.0, 8.0, 13.0, 16.0]),
         (7, [6.0, 9.0, 14.0, 16.0]),
         (8, [4.0, 10.0, 13.0, 15.0]),
-    ]
-    for dia, valores in episodios:
+    ]:
         inicio = pd.Timestamp(2026, 11, dia, 8, 0)
         for idx, pressao in enumerate(valores):
             linhas.append({
@@ -229,7 +228,7 @@ def historico_base():
 
 
 class TesteFaixaOperacional(unittest.TestCase):
-    def test_sem_progressao_critica_mantem_todos_os_tempos_recuperados(self):
+    def test_sem_trajetorias_zero_mantem_todos_os_tempos_recuperados(self):
         resultado = analisar_faixa_operacional(historico_base())
         self.assertIsNone(resultado["pressao_referencia_critica_mca"])
         self.assertEqual(resultado["episodios_incluidos_tempo_recuperacao"], 3)

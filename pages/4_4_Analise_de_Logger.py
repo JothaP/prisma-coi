@@ -628,9 +628,9 @@ def _comportamento():
 def _faixa_operacional():
     st.markdown("### 📏 Análise de Faixa Operacional")
     st.caption(
-        "Apresenta a faixa estatística do logger e analisa em quais patamares "
-        "as quedas observadas progrediram até 1 mca ou menos antes da recuperação. "
-        "A ferramenta apoia a análise: não define limites nem dispara alarmes."
+        "Apresenta a faixa estatística do logger, a média das trajetórias que "
+        "terminaram em perda total (0,00 mca) e a progressão para zero por "
+        "patamar. A ferramenta apoia a análise; não configura alarmes."
     )
     arquivos = st.file_uploader(
         "Importar históricos de loggers (XLSX, XLS ou CSV)",
@@ -705,14 +705,29 @@ def _faixa_operacional():
     )
     g.metric("Menor pressão observada", fnumero(resultado["menor_pressao_observada"]))
     referencia = resultado["pressao_referencia_critica_mca"]
+    if resultado["minimo"] <= 0.0:
+        valor_referencia = "Não aplicável"
+        ajuda_referencia = (
+            "O P05 deste logger é 0,00 mca. Como não há faixa abaixo do mínimo "
+            "padrão, a pressão de referência crítica não é calculada."
+        )
+    elif referencia is None:
+        valor_referencia = "Sem trajetória válida"
+        ajuda_referencia = (
+            "Não há episódio com uma trajetória observada que tenha começado "
+            "abaixo do P05 e atingido exatamente 0,00 mca."
+        )
+    else:
+        valor_referencia = fnumero(referencia)
+        ajuda_referencia = (
+            "Média das médias individuais das trajetórias que começaram abaixo "
+            "do P05 e terminaram na primeira leitura exatamente igual a 0,00 mca. "
+            "A leitura zero está incluída; cada episódio tem o mesmo peso."
+        )
     h.metric(
         "Pressão de Referência Crítica",
-        f"{referencia:.0f} mca" if referencia is not None else "Sem padrão consistente",
-        help=(
-            "Maior patamar inteiro em que todos os episódios que o atingiram "
-            "progrediram até 1 mca ou menos antes de recuperar, com pelo menos "
-            "cinco episódios e nenhum desfecho inconclusivo nesse patamar."
-        ),
+        valor_referencia,
+        help=ajuda_referencia,
     )
 
     st.caption(
@@ -721,44 +736,56 @@ def _faixa_operacional():
         f"medições em {resultado['dias']} dias."
     )
 
-    if resultado["pressao_referencia_critica_mca"] is not None:
+    if resultado["minimo"] <= 0.0:
         st.info(
-            f"Referência histórica identificada em {referencia:.0f} mca: "
-            f"{resultado['episodios_evidencia_referencia']} episódios atingiram "
-            "esse patamar e todos progrediram até 1 mca ou menos antes de "
-            "recuperar. Episódios recuperados cuja menor pressão seja igual ou "
-            f"inferior a {referencia:.0f} mca não entram no tempo médio de recuperação. "
-            f"Foram incluídos {resultado['episodios_incluidos_tempo_recuperacao']} "
-            f"e excluídos {resultado['episodios_excluidos_criticidade']} episódios."
+            "P05 igual a 0,00 mca: não é apontada pressão de referência crítica "
+            "para este logger."
         )
+    elif referencia is not None:
+        st.info(
+            f"Referência calculada pela média de "
+            f"{resultado['episodios_perda_total_com_trajetoria']} trajetórias "
+            f"que terminaram exatamente em 0,00 mca. Episódios recuperados cuja "
+            f"menor pressão seja igual ou inferior a {fnumero(referencia)} mca "
+            "não entram no cálculo do tempo de recuperação. Foram incluídos "
+            f"{resultado['episodios_incluidos_tempo_recuperacao']} episódios "
+            f"e excluídos {resultado['episodios_excluidos_criticidade']}."
+        )
+        if resultado["episodios_perda_total_sem_trajetoria"] > 0:
+            st.warning(
+                f"{resultado['episodios_perda_total_sem_trajetoria']} ocorrência(s) "
+                "atingiram 0,00 mca sem leitura positiva anterior dentro do episódio; "
+                "por isso, não contribuíram para a média das trajetórias."
+            )
     else:
         st.info(
-            f"Não foi identificado patamar com progressão crítica em 100% de pelo "
-            f"menos {resultado['minimo_episodios_evidencia_critica']} episódios "
-            "com desfecho conhecido e sem casos inconclusivos. A curva e a tabela "
-            "abaixo mostram as evidências por pressão. Sem referência consistente, "
-            "os tempos de todos os episódios recuperados são mantidos sem filtro."
+            f"Não foi possível calcular a referência: foram identificados "
+            f"{resultado['episodios_perda_total']} episódio(s) com 0,00 mca, "
+            "mas nenhum contém uma trajetória positiva válida antes do zero. "
+            "Sem referência, os episódios recuperados são mantidos no resumo "
+            "temporal sem filtro."
         )
 
     if resultado["progressao_por_patamar"]:
-        st.markdown("#### Progressão das quedas por patamar de pressão")
+        st.markdown("#### Progressão para perda total por patamar")
         dados_progressao = pd.DataFrame(resultado["progressao_por_patamar"])
         fig_progressao = px.line(
             dados_progressao,
             x="patamar_mca",
-            y="percentual_progressao_critica",
+            y="percentual_perda_total",
             markers=True,
-            title="Percentual de episódios que chegaram a 1 mca ou menos",
+            title="Percentual de episódios que chegaram exatamente a 0,00 mca",
             labels={
                 "patamar_mca": "Patamar atingido (mca)",
-                "percentual_progressao_critica": "Progressão crítica (%)",
+                "percentual_perda_total": "Progressão para perda total (%)",
             },
             hover_data={
                 "episodios_que_atingiram": True,
                 "episodios_com_desfecho_conhecido": True,
-                "progressões_ate_1_mca": True,
+                "episodios_com_perda_total": True,
+                "recuperaram_antes_de_zero": True,
                 "episodios_inconclusivos": True,
-                "percentual_progressao_critica": ":.1f",
+                "percentual_perda_total": ":.1f",
             },
         )
         fig_progressao.update_yaxes(range=[0, 100], ticksuffix="%")
@@ -769,7 +796,7 @@ def _faixa_operacional():
                 x=referencia,
                 line_dash="dash",
                 line_color="#DC2626",
-                annotation_text=f"Referência: {referencia:.0f} mca",
+                annotation_text=f"Pressão de referência: {fnumero(referencia)}",
                 annotation_position="top",
             )
         st.plotly_chart(fig_progressao, use_container_width=True)
@@ -778,12 +805,10 @@ def _faixa_operacional():
             "patamar_mca": "Patamar de pressão (mca)",
             "episodios_que_atingiram": "Episódios que atingiram",
             "episodios_com_desfecho_conhecido": "Desfechos conhecidos",
-            "progressões_ate_1_mca": "Progressões até 1 mca ou menos",
-            "recuperaram_sem_atingir_1_mca": "Recuperaram sem chegar a 1 mca",
+            "episodios_com_perda_total": "Episódios com perda total (0,00)",
+            "recuperaram_antes_de_zero": "Recuperaram antes de zero",
             "episodios_inconclusivos": "Inconclusivos",
-            "percentual_progressao_critica": "Progressão crítica (%)",
-            "evidencia_suficiente": "Amostra mínima atingida",
-            "padrao_critico_consistente": "Padrão crítico consistente",
+            "percentual_perda_total": "Perda total (%)",
         })
         st.dataframe(tabela, hide_index=True, use_container_width=True)
 
@@ -793,7 +818,7 @@ def _faixa_operacional():
             f"abaixo do P05: {resultado['episodios_recuperados']} chegaram à média; "
             f"{resultado['episodios_incluidos_tempo_recuperacao']} são elegíveis "
             f"para o cálculo e {resultado['episodios_excluidos_criticidade']} "
-            "foram excluídos por atingirem a referência crítica (quando disponível). "
+            "foram excluídos pela pressão de referência crítica, quando disponível. "
             "São necessários pelo menos três episódios elegíveis."
         )
     else:
@@ -818,18 +843,14 @@ def _faixa_operacional():
         annotation_text="Mínimo padrão (P05)",
     )
     fig.add_hline(
-        y=resultado["media"], line_dash="dot", line_color="#7C3AED",
-        annotation_text="Média padrão",
+        y=0.0, line_dash="dot", line_color="#DC2626",
+        annotation_text="Perda total (0,00 mca)",
     )
-    fig.add_hline(
-        y=resultado["maximo"], line_dash="dash", line_color="#2563EB",
-        annotation_text="Máximo padrão (P95)",
-    )
-    fig.add_hline(
-        y=resultado["pressao_progressao_critica_mca"],
-        line_dash="dot", line_color="#DC2626",
-        annotation_text="Zona próxima de zero (1 mca)",
-    )
+    if referencia is not None:
+        fig.add_hline(
+            y=referencia, line_dash="dash", line_color="#DC2626",
+            annotation_text=f"Referência crítica ({fnumero(referencia)} mca)",
+        )
     fig.update_layout(hovermode="x unified", height=440)
     st.plotly_chart(fig, use_container_width=True)
 
@@ -843,8 +864,11 @@ def _faixa_operacional():
             "recuperacao": "Retorno à média",
             "tempo_observado_min": "Tempo observado (min)",
             "tempo_recuperacao_min": "Tempo até a média (min)",
-            "progrediu_zona_critica": "Atingiu 1 mca ou menos",
-            "desfecho_progressao": "Desfecho da progressão",
+            "data_perda_total": "Momento da perda total",
+            "pressao_media_trajetoria_perda_total_mca": "Média da trajetória até zero (mca)",
+            "medicoes_trajetoria_ate_zero": "Medições até zero",
+            "perda_total": "Atingiu exatamente 0,00 mca",
+            "desfecho_progressao": "Desfecho da queda",
             "acima_pressao_referencia_critica": "Acima da referência crítica",
             "incluido_tempo_recuperacao": "Entra no cálculo do tempo",
             "status": "Situação do episódio",
@@ -863,16 +887,14 @@ def _faixa_operacional():
         }]), hide_index=True, use_container_width=True)
 
     st.caption(
-        "Critérios: faixa padrão = P05/média/P95. Cada episódio começa abaixo "
-        "do P05 e termina na primeira medição igual ou superior à média padrão. "
-        "Progressão crítica significa atingir 1 mca ou menos antes de recuperar. "
-        "A tabela avalia patamares inteiros; episódios que atingem um patamar "
-        "são os que registram pressão mínima igual ou inferior a ele. A referência "
-        "é o maior patamar em que todos os episódios que o atingiram progrediram "
-        "até 1 mca ou menos, com pelo menos cinco evidências e nenhum desfecho "
-        "inconclusivo. Lacunas superiores a 30 minutos tornam o episódio "
-        "inconclusivo quando ele não atingiu a zona crítica. A ferramenta não "
-        "define nem dispara alarmes."
+        "Critérios: P05 = pressão mínima padrão; o episódio começa na primeira "
+        "medição abaixo do P05 e termina na primeira leitura igual ou superior "
+        "à média operacional. Perda total significa exclusivamente 0,00 mca. "
+        "Para cada episódio com perda total, calcula-se a média de todas as "
+        "leituras desde o início da queda até o primeiro zero, inclusive; a "
+        "referência é a média dessas médias por episódio. Quando P05 = 0,00 mca, "
+        "não se calcula referência crítica. Lacunas acima de 30 minutos "
+        "interrompem episódios. A ferramenta não define nem dispara alarmes."
     )
 
     resumo = pd.DataFrame([{
@@ -885,13 +907,13 @@ def _faixa_operacional():
         "Medições abaixo do P05": resultado["medicoes_abaixo_minimo"],
         "Medições abaixo do P05 (%)": resultado["percentual_medicoes_abaixo_minimo"],
         "Pressão de Referência Crítica (mca)": resultado["pressao_referencia_critica_mca"],
-        "Progressão crítica no patamar de referência (%)": resultado["taxa_progressao_referencia_pct"],
-        "Episódios que sustentam a referência": resultado["episodios_evidencia_referencia"],
-        "Episódios que atingiram 1 mca ou menos": resultado["episodios_progressao_critica"],
-        "Episódios com progressão inconclusiva": resultado["episodios_progressao_inconclusiva"],
+        "Episódios com perda total (0,00 mca)": resultado["episodios_perda_total"],
+        "Trajetórias válidas até perda total": resultado["episodios_perda_total_com_trajetoria"],
+        "Perdas totais sem trajetória válida": resultado["episodios_perda_total_sem_trajetoria"],
         "Episódios recuperados até a média": resultado["episodios_recuperados"],
         "Episódios incluídos no tempo de recuperação": resultado["episodios_incluidos_tempo_recuperacao"],
         "Episódios excluídos por criticidade": resultado["episodios_excluidos_criticidade"],
+        "Episódios com desfecho inconclusivo": resultado["episodios_progressao_inconclusiva"],
         "Tempo médio até a média (min)": resultado["tempo_medio_recuperacao_min"],
         "Tempo mediano até a média (min)": resultado["tempo_mediano_recuperacao_min"],
         "P90 do tempo até a média (min)": resultado["tempo_p90_recuperacao_min"],
@@ -908,13 +930,13 @@ def _faixa_operacional():
     )
     if resultado["progressao_por_patamar"]:
         st.download_button(
-            "⬇️ Exportar progressão por patamar (CSV)",
+            "⬇️ Exportar progressão para perda total por patamar (CSV)",
             data=pd.DataFrame(resultado["progressao_por_patamar"]).to_csv(
                 index=False, sep=";", decimal=","
             ).encode("utf-8-sig"),
-            file_name=f"faixa_operacional_progressao_{escolhido.replace('/', '_')}.csv",
+            file_name=f"faixa_operacional_progressao_zero_{escolhido.replace('/', '_')}.csv",
             mime="text/csv",
-            key="m4_logger_download_progressao_faixa_operacional",
+            key="m4_logger_download_progressao_zero_faixa_operacional",
         )
     if resultado["episodios"]:
         st.download_button(

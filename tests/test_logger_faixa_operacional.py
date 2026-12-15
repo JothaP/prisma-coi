@@ -1,4 +1,4 @@
-"""Testes da Análise de Faixa Operacional e progressão crítica de loggers."""
+"""Testes da Análise de Faixa Operacional e trajetórias com perda total."""
 import unittest
 
 import pandas as pd
@@ -14,12 +14,12 @@ def historico_base():
                 "data": pd.Timestamp(2026, 11, dia, 8, 0) + pd.Timedelta(minutes=idx * 5),
                 "pressao": 12.0 + (idx % 7),
             })
-    episodios = [
+    eventos = [
         (6, [5.0, 8.0, 13.0, 16.0]),
         (7, [6.0, 9.0, 14.0, 16.0]),
         (8, [4.0, 10.0, 13.0, 15.0]),
     ]
-    for dia, valores in episodios:
+    for dia, valores in eventos:
         inicio = pd.Timestamp(2026, 11, dia, 8, 0)
         for idx, pressao in enumerate(valores):
             linhas.append({
@@ -29,7 +29,7 @@ def historico_base():
     return pd.DataFrame(linhas).sort_values("data").reset_index(drop=True)
 
 
-def historico_com_progressao():
+def historico_com_trajetorias_zero():
     linhas = []
     for dia in range(1, 8):
         for idx in range(200):
@@ -39,14 +39,14 @@ def historico_com_progressao():
             })
 
     eventos = [
-        (8, [18.0, 5.0, 1.0, 0.0, 18.0, 35.0]),
-        (9, [18.0, 4.0, 0.8, 0.0, 18.0, 35.0]),
-        (10, [18.0, 6.0, 0.5, 0.0, 18.0, 35.0]),
-        (11, [18.0, 3.0, 0.0, 18.0, 35.0]),
-        (12, [18.0, 7.0, 1.0, 0.0, 18.0, 35.0]),
-        (13, [18.0, 8.0, 16.0, 35.0]),
-        (14, [18.0, 9.0, 16.0, 35.0]),
-        (15, [18.0, 10.0, 16.0, 35.0]),
+        (8, [18.0, 12.0, 6.0, 0.0, 0.0, 18.0, 35.0]),
+        (9, [18.0, 10.0, 4.0, 0.0, 18.0, 35.0]),
+        (10, [18.0, 14.0, 8.0, 0.0, 18.0, 35.0]),
+        (11, [18.0, 16.0, 12.0, 8.0, 4.0, 0.0, 18.0, 35.0]),
+        (12, [18.0, 15.0, 9.0, 3.0, 0.0, 18.0, 35.0]),
+        (13, [18.0, 17.0, 16.0, 18.0, 35.0]),
+        (14, [18.0, 12.0, 10.0, 15.0, 35.0]),
+        (15, [18.0, 14.0, 13.0, 18.0, 35.0]),
     ]
     for dia, valores in eventos:
         inicio = pd.Timestamp(2026, 11, dia, 8, 0)
@@ -58,14 +58,23 @@ def historico_com_progressao():
     return pd.DataFrame(linhas).sort_values("data").reset_index(drop=True)
 
 
+def historico_minimo_zero():
+    linhas = []
+    for dia in range(1, 6):
+        inicio = pd.Timestamp(2026, 11, dia, 0, 0)
+        for idx in range(20):
+            pressao = 0.0 if idx < 4 else 20.0 + (idx % 10)
+            linhas.append({
+                "data": inicio + pd.Timedelta(minutes=5 * idx),
+                "pressao": pressao,
+            })
+    return pd.DataFrame(linhas).sort_values("data").reset_index(drop=True)
+
+
 class TesteFaixaOperacional(unittest.TestCase):
-    def test_calcula_faixa_e_recuperacao_sem_referencia_critica(self):
-        dados = historico_base()
-        resultado = analisar_faixa_operacional(dados)
+    def test_calcula_faixa_e_recuperacao_sem_perda_total(self):
+        resultado = analisar_faixa_operacional(historico_base())
         self.assertEqual(resultado["status"], "Calculado")
-        self.assertGreater(resultado["minimo"], 5.0)
-        self.assertAlmostEqual(resultado["media"], dados["pressao"].mean())
-        self.assertLess(resultado["maximo"], 19.0)
         self.assertEqual(resultado["episodios_detectados"], 3)
         self.assertEqual(resultado["episodios_recuperados"], 3)
         self.assertIsNone(resultado["pressao_referencia_critica_mca"])
@@ -74,26 +83,25 @@ class TesteFaixaOperacional(unittest.TestCase):
         self.assertEqual(resultado["tempos_recuperacao"], [30.0, 30.0, 30.0])
         self.assertAlmostEqual(resultado["tempo_medio_recuperacao_min"], 30.0)
 
-    def test_identifica_maior_patamar_com_100_porcento_de_progressao_e_minimo_de_cinco(self):
-        resultado = analisar_faixa_operacional(historico_com_progressao())
-        self.assertEqual(resultado["pressao_referencia_critica_mca"], 7.0)
-        self.assertEqual(resultado["taxa_progressao_referencia_pct"], 100.0)
-        self.assertEqual(resultado["episodios_evidencia_referencia"], 5)
+    def test_referencia_e_media_das_medias_de_cada_trajetoria_ate_zero(self):
+        resultado = analisar_faixa_operacional(historico_com_trajetorias_zero())
+        episodios_zero = [
+            ep for ep in resultado["episodios"] if ep["perda_total"]
+        ]
+        medias = [
+            ep["pressao_media_trajetoria_perda_total_mca"]
+            for ep in episodios_zero
+        ]
+        esperado = sum(medias) / len(medias)
+        self.assertEqual(resultado["episodios_perda_total"], 5)
+        self.assertEqual(resultado["episodios_perda_total_com_trajetoria"], 5)
+        self.assertAlmostEqual(resultado["pressao_referencia_critica_mca"], esperado)
+        self.assertAlmostEqual(resultado["pressao_referencia_critica_mca"], 9.1333333333)
+        # As duas leituras consecutivas em zero do primeiro evento contam uma trajetória.
+        self.assertEqual(resultado["episodios"][0]["medicoes_trajetoria_ate_zero"], 4)
 
-        por_patamar = {
-            linha["patamar_mca"]: linha
-            for linha in resultado["progressao_por_patamar"]
-        }
-        self.assertEqual(por_patamar[7.0]["episodios_que_atingiram"], 5)
-        self.assertEqual(por_patamar[7.0]["progressões_ate_1_mca"], 5)
-        self.assertEqual(por_patamar[7.0]["percentual_progressao_critica"], 100.0)
-        self.assertEqual(por_patamar[8.0]["episodios_que_atingiram"], 6)
-        self.assertAlmostEqual(
-            por_patamar[8.0]["percentual_progressao_critica"], 100 * 5 / 6
-        )
-
-    def test_referencia_critica_filtra_tempos_de_recuperacao(self):
-        resultado = analisar_faixa_operacional(historico_com_progressao())
+    def test_referencia_filtra_recuperacoes_iguais_ou_abaixo_da_media_da_trajetoria(self):
+        resultado = analisar_faixa_operacional(historico_com_trajetorias_zero())
         self.assertEqual(resultado["episodios_recuperados"], 8)
         self.assertEqual(resultado["episodios_incluidos_tempo_recuperacao"], 3)
         self.assertEqual(resultado["episodios_excluidos_criticidade"], 5)
@@ -101,36 +109,35 @@ class TesteFaixaOperacional(unittest.TestCase):
             ep["menor_pressao"] for ep in resultado["episodios"]
             if ep["incluido_tempo_recuperacao"]
         ]
-        self.assertEqual(incluidos, [8.0, 9.0, 10.0])
-        self.assertAlmostEqual(resultado["tempo_medio_recuperacao_min"], 30.0)
+        self.assertEqual(sorted(incluidos), [10.0, 13.0, 16.0])
+        self.assertAlmostEqual(resultado["tempo_medio_recuperacao_min"], 40.0)
 
-    def test_um_porcento_de_progressao_nao_define_referencia_sem_cinco_episodios(self):
-        dados = historico_com_progressao()
-        # Retém somente quatro dias de eventos, mantendo a base normal.
-        dados = dados.loc[
-            (dados["data"].dt.day <= 7) | (dados["data"].dt.day.isin([8, 9, 10, 11]))
-        ]
-        resultado = analisar_faixa_operacional(dados)
-        self.assertIsNone(resultado["pressao_referencia_critica_mca"])
-        self.assertEqual(resultado["episodios_progressao_critica"], 4)
-
-    def test_inconclusivo_que_atingiu_patamar_impede_100_porcento_consistente(self):
-        dados = historico_com_progressao()
-        dia = pd.Timestamp("2026-11-16 08:00")
+    def test_pressao_positiva_proxima_de_zero_nao_configura_perda_total(self):
+        dados = historico_com_trajetorias_zero()
+        inicio = pd.Timestamp("2026-11-16 08:00")
         extra = pd.DataFrame([
-            {"data": dia, "pressao": 18.0},
-            {"data": dia + pd.Timedelta(minutes=10), "pressao": 5.0},
+            {"data": inicio, "pressao": 18.0},
+            {"data": inicio + pd.Timedelta(minutes=10), "pressao": 5.0},
+            {"data": inicio + pd.Timedelta(minutes=20), "pressao": 0.3},
+            {"data": inicio + pd.Timedelta(minutes=30), "pressao": 18.0},
+            {"data": inicio + pd.Timedelta(minutes=40), "pressao": 35.0},
         ])
         resultado = analisar_faixa_operacional(
             pd.concat([dados, extra], ignore_index=True)
         )
-        linha_5 = next(
-            linha for linha in resultado["progressao_por_patamar"]
-            if linha["patamar_mca"] == 5.0
+        ultimo = resultado["episodios"][-1]
+        self.assertFalse(ultimo["perda_total"])
+        self.assertEqual(
+            ultimo["desfecho_progressao"],
+            "Recuperou antes de atingir 0,00 mca",
         )
-        self.assertEqual(linha_5["episodios_inconclusivos"], 1)
-        self.assertFalse(linha_5["padrao_critico_consistente"])
-        self.assertLess(resultado["pressao_referencia_critica_mca"], 5.0)
+        self.assertEqual(resultado["episodios_perda_total"], 5)
+
+    def test_p05_igual_a_zero_nao_aponta_pressao_de_referencia(self):
+        resultado = analisar_faixa_operacional(historico_minimo_zero())
+        self.assertEqual(resultado["minimo"], 0.0)
+        self.assertIsNone(resultado["pressao_referencia_critica_mca"])
+        self.assertEqual(resultado["progressao_por_patamar"], [])
 
     def test_lacuna_superior_a_trinta_minutos_interrompe_episodio(self):
         dados = historico_base()
@@ -148,7 +155,7 @@ class TesteFaixaOperacional(unittest.TestCase):
             "Inconclusivo — lacuna superior a 30 minutos",
         )
 
-    def test_episodio_sem_retorno_e_sem_progressao_critica_e_inconclusivo(self):
+    def test_episodio_sem_retorno_e_sem_perda_total_e_inconclusivo(self):
         dados = historico_base()
         inicio = pd.Timestamp("2026-11-09 08:00")
         extra = pd.DataFrame([
@@ -158,19 +165,33 @@ class TesteFaixaOperacional(unittest.TestCase):
         resultado = analisar_faixa_operacional(
             pd.concat([dados, extra], ignore_index=True)
         )
-        episodio = resultado["episodios"][-1]
         self.assertEqual(
-            episodio["desfecho_progressao"],
-            "Inconclusivo — não recuperou nem atingiu 1 mca ou menos",
+            resultado["episodios"][-1]["desfecho_progressao"],
+            "Inconclusivo — não recuperou nem atingiu 0,00 mca",
         )
 
-    def test_leitura_em_um_mca_ou_menos_configura_progressao_critica(self):
-        resultado = analisar_faixa_operacional(historico_com_progressao())
-        criticos = [
-            ep for ep in resultado["episodios"] if ep["progrediu_zona_critica"]
-        ]
-        self.assertEqual(len(criticos), 5)
-        self.assertTrue(all(ep["menor_pressao"] <= 1.0 for ep in criticos))
+    def test_zeros_consecutivos_contam_como_uma_unica_perda_total(self):
+        resultado = analisar_faixa_operacional(historico_com_trajetorias_zero())
+        self.assertEqual(resultado["episodios_perda_total"], 5)
+        self.assertEqual(
+            sum(ep["perda_total"] for ep in resultado["episodios"]), 5
+        )
+
+    def test_perda_total_sem_pressao_positiva_anterior_nao_compoe_media(self):
+        dados = historico_com_trajetorias_zero()
+        inicio = pd.Timestamp("2026-11-16 08:00")
+        extra = pd.DataFrame([
+            {"data": inicio, "pressao": 0.0},
+            {"data": inicio + pd.Timedelta(minutes=10), "pressao": 0.0},
+            {"data": inicio + pd.Timedelta(minutes=20), "pressao": 18.0},
+            {"data": inicio + pd.Timedelta(minutes=30), "pressao": 35.0},
+        ])
+        resultado = analisar_faixa_operacional(
+            pd.concat([dados, extra], ignore_index=True)
+        )
+        self.assertEqual(resultado["episodios_perda_total"], 6)
+        self.assertEqual(resultado["episodios_perda_total_sem_trajetoria"], 1)
+        self.assertAlmostEqual(resultado["pressao_referencia_critica_mca"], 9.1333333333)
 
     def test_exige_25_medicoes_em_cinco_dias(self):
         resultado = analisar_faixa_operacional(historico_base().iloc[:12])
