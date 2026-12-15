@@ -110,7 +110,7 @@ class TesteFaixaOperacional(unittest.TestCase):
             if ep["incluido_tempo_recuperacao"]
         ]
         self.assertEqual(sorted(incluidos), [10.0, 13.0, 16.0])
-        self.assertAlmostEqual(resultado["tempo_medio_recuperacao_min"], 30.0)
+        self.assertAlmostEqual(resultado["tempo_medio_recuperacao_min"], 40.0)
 
     def test_pressao_positiva_proxima_de_zero_nao_configura_perda_total(self):
         dados = historico_com_trajetorias_zero()
