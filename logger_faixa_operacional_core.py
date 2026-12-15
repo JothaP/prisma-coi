@@ -30,6 +30,11 @@ def _resultado_insuficiente(quantidade, dias):
         "tempo_p90_recuperacao_min": None,
         "tempo_maximo_recuperacao_min": None,
         "profundidade_media_quedas_mca": None,
+        "reducao_maxima_considerada_mca": None,
+        "pressao_minima_elegivel_recuperacao_mca": None,
+        "episodios_incluidos_tempo_recuperacao": 0,
+        "episodios_excluidos_queda_intensa": 0,
+        "tolerancia_reducao_percentual": 15.0,
         "minimo_episodios_media": MIN_EPISODIOS_RECUPERADOS,
         "lacuna_maxima_min": LACUNA_MAXIMA_MIN,
     }
@@ -138,12 +143,51 @@ def analisar_faixa_operacional(dados):
             "Sem retorno à média até o fim do histórico",
         ))
 
+    # A redução média é calculada sobre a profundidade observada de todos
+    # os episódios. A tolerância de 15% define quais quedas podem compor
+    # a referência temporal; episódios mais profundos continuam no histórico.
+    profundidades = [ep["reducao_abaixo_minimo"] for ep in episodios]
+    profundidade_media = (
+        float(pd.Series(profundidades).mean()) if profundidades else None
+    )
+    reducao_maxima_considerada = (
+        float(profundidade_media * 1.15)
+        if profundidade_media is not None else None
+    )
+    pressao_minima_elegivel = (
+        float(minimo - reducao_maxima_considerada)
+        if reducao_maxima_considerada is not None else None
+    )
+
+    for episodio in episodios:
+        dentro_tolerancia = (
+            reducao_maxima_considerada is not None
+            and episodio["reducao_abaixo_minimo"] <= reducao_maxima_considerada
+        )
+        recuperado = episodio["tempo_recuperacao_min"] is not None
+        episodio["dentro_tolerancia_reducao"] = bool(dentro_tolerancia)
+        episodio["incluido_tempo_recuperacao"] = bool(
+            recuperado and dentro_tolerancia
+        )
+        if recuperado and not dentro_tolerancia:
+            episodio["status"] = (
+                "Recuperado até a média padrão — excluído do tempo médio "
+                "por queda acima da tolerância"
+            )
+
     recuperados = [
         ep for ep in episodios if ep["tempo_recuperacao_min"] is not None
     ]
-    tempos = [float(ep["tempo_recuperacao_min"]) for ep in recuperados]
+    recuperados_elegiveis = [
+        ep for ep in episodios if ep["incluido_tempo_recuperacao"]
+    ]
+    tempos = [
+        float(ep["tempo_recuperacao_min"]) for ep in recuperados_elegiveis
+    ]
     amostra_suficiente = len(tempos) >= MIN_EPISODIOS_RECUPERADOS
-    profundidades = [ep["reducao_abaixo_minimo"] for ep in episodios]
+    episodios_excluidos_queda_intensa = sum(
+        not ep["dentro_tolerancia_reducao"] for ep in episodios
+    )
 
     return {
         "status": "Calculado",
@@ -172,9 +216,12 @@ def analisar_faixa_operacional(dados):
         "tempo_maximo_recuperacao_min": (
             float(max(tempos)) if amostra_suficiente else None
         ),
-        "profundidade_media_quedas_mca": (
-            float(pd.Series(profundidades).mean()) if profundidades else None
-        ),
+        "profundidade_media_quedas_mca": profundidade_media,
+        "reducao_maxima_considerada_mca": reducao_maxima_considerada,
+        "pressao_minima_elegivel_recuperacao_mca": pressao_minima_elegivel,
+        "episodios_incluidos_tempo_recuperacao": len(recuperados_elegiveis),
+        "episodios_excluidos_queda_intensa": episodios_excluidos_queda_intensa,
+        "tolerancia_reducao_percentual": 15.0,
         "minimo_episodios_media": MIN_EPISODIOS_RECUPERADOS,
         "lacuna_maxima_min": LACUNA_MAXIMA_MIN,
     }

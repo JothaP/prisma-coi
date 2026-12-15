@@ -692,7 +692,7 @@ def _faixa_operacional():
         help=(
             "Intervalo entre a primeira medição abaixo do P05 e a primeira "
             "medição que alcança ou supera a média do histórico. Exige pelo "
-            "menos três episódios recuperados e observados sem lacunas acima de 30 minutos."
+            "menos três episódios elegíveis, recuperados e observados sem lacunas acima de 30 minutos."
         ),
     )
 
@@ -717,12 +717,28 @@ def _faixa_operacional():
         f"medições em {resultado['dias']} dias. A média de recuperação só é "
         f"resumida após {resultado['minimo_episodios_media']} episódios recuperados."
     )
+
+    if resultado["reducao_maxima_considerada_mca"] is not None:
+        st.info(
+            f"Critério de elegibilidade do tempo de recuperação: redução de até "
+            f"{fnumero(resultado['reducao_maxima_considerada_mca'])} abaixo do P05 "
+            f"(redução média + 15%). Isso equivale a considerar episódios cuja "
+            f"menor pressão foi igual ou superior a "
+            f"{fnumero(resultado['pressao_minima_elegivel_recuperacao_mca'])}. "
+            f"Foram incluídos {resultado['episodios_incluidos_tempo_recuperacao']} "
+            f"episódios recuperados e excluídos "
+            f"{resultado['episodios_excluidos_queda_intensa']} episódios por "
+            "queda mais profunda que a tolerância."
+        )
     if media is None:
         st.info(
             f"Foram identificados {resultado['episodios_detectados']} episódios "
-            f"abaixo do P05: {resultado['episodios_recuperados']} chegaram à média "
-            f"e {resultado['episodios_incompletos']} ficaram inconclusivos ou sem "
-            f"retorno observado. Ainda não há amostra mínima para resumir os tempos."
+            f"abaixo do P05: {resultado['episodios_recuperados']} chegaram à média; "
+            f"{resultado['episodios_incluidos_tempo_recuperacao']} são elegíveis para "
+            f"o cálculo, {resultado['episodios_excluidos_queda_intensa']} foram "
+            f"excluídos por intensidade e {resultado['episodios_incompletos']} "
+            "ficaram inconclusivos ou sem retorno. Ainda não há três episódios "
+            "elegíveis para resumir os tempos."
         )
     else:
         st.success(
@@ -766,6 +782,8 @@ def _faixa_operacional():
             "recuperacao": "Retorno à média",
             "tempo_observado_min": "Tempo observado (min)",
             "tempo_recuperacao_min": "Tempo até a média (min)",
+            "dentro_tolerancia_reducao": "Dentro da tolerância de redução",
+            "incluido_tempo_recuperacao": "Entra no cálculo do tempo",
             "status": "Situação do episódio",
         })
         st.dataframe(episodios, hide_index=True, use_container_width=True)
@@ -801,7 +819,11 @@ def _faixa_operacional():
         "Medições abaixo do P05": resultado["medicoes_abaixo_minimo"],
         "Medições abaixo do P05 (%)": resultado["percentual_medicoes_abaixo_minimo"],
         "Redução média por episódio abaixo do P05 (mca)": resultado["profundidade_media_quedas_mca"],
+        "Tolerância máxima de redução (mca)": resultado["reducao_maxima_considerada_mca"],
+        "Pressão mínima elegível para recuperação (mca)": resultado["pressao_minima_elegivel_recuperacao_mca"],
         "Episódios recuperados até a média": resultado["episodios_recuperados"],
+        "Episódios incluídos no tempo de recuperação": resultado["episodios_incluidos_tempo_recuperacao"],
+        "Episódios excluídos por queda intensa": resultado["episodios_excluidos_queda_intensa"],
         "Episódios inconclusivos": resultado["episodios_incompletos"],
         "Tempo médio até a média (min)": resultado["tempo_medio_recuperacao_min"],
         "Tempo mediano até a média (min)": resultado["tempo_mediano_recuperacao_min"],
