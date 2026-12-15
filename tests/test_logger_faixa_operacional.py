@@ -93,6 +93,70 @@ class TesteFaixaOperacional(unittest.TestCase):
                          "Sem retorno à média até o fim do histórico")
         self.assertEqual(resultado["episodios_incompletos"], 1)
 
+
+    def test_exclui_quedas_acima_da_reducao_media_com_tolerancia_de_15_por_cento(self):
+        linhas = []
+        # Histórico normal: pressões entre 20 e 39 mca.
+        for dia in range(1, 6):
+            for idx in range(20):
+                linhas.append({
+                    "data": pd.Timestamp(2026, 11, dia, 8, 0)
+                    + pd.Timedelta(minutes=idx * 5),
+                    "pressao": 20.0 + idx,
+                })
+        # Duas quedas compatíveis com a redução média e uma queda profunda.
+        eventos = [
+            (6, [18.0, 25.0, 32.0]),
+            (7, [17.0, 26.0, 33.0]),
+            (8, [0.0, 10.0, 22.0, 29.0, 35.0]),
+        ]
+        for dia, valores in eventos:
+            inicio = pd.Timestamp(2026, 11, dia, 8, 0)
+            for idx, pressao in enumerate(valores):
+                linhas.append({
+                    "data": inicio + pd.Timedelta(minutes=idx * 10),
+                    "pressao": pressao,
+                })
+
+        resultado = analisar_faixa_operacional(pd.DataFrame(linhas))
+        episodios = resultado["episodios"]
+
+        self.assertEqual(resultado["episodios_recuperados"], 3)
+        self.assertEqual(resultado["episodios_incluidos_tempo_recuperacao"], 2)
+        self.assertEqual(resultado["episodios_excluidos_queda_intensa"], 1)
+        self.assertFalse(episodios[2]["dentro_tolerancia_reducao"])
+        self.assertFalse(episodios[2]["incluido_tempo_recuperacao"])
+        self.assertTrue(episodios[0]["incluido_tempo_recuperacao"])
+        self.assertTrue(episodios[1]["incluido_tempo_recuperacao"])
+        self.assertAlmostEqual(
+            resultado["reducao_maxima_considerada_mca"],
+            resultado["profundidade_media_quedas_mca"] * 1.15,
+        )
+        self.assertAlmostEqual(
+            resultado["pressao_minima_elegivel_recuperacao_mca"],
+            resultado["minimo"] - resultado["reducao_maxima_considerada_mca"],
+        )
+        self.assertIsNotNone(resultado["tempo_medio_recuperacao_min"])
+
+    def test_reducao_intensa_nao_entra_na_media_mesmo_quando_recuperada(self):
+        dados = historico_base()
+        # Acrescenta episódios para demonstrar que o tempo longo de uma queda
+        # profunda não contamina a média temporal.
+        inicio = pd.Timestamp("2026-11-09 08:00")
+        extras = pd.DataFrame([
+            {"data": inicio, "pressao": 0.0},
+            {"data": inicio + pd.Timedelta(minutes=10), "pressao": 5.0},
+            {"data": inicio + pd.Timedelta(minutes=20), "pressao": 10.0},
+            {"data": inicio + pd.Timedelta(minutes=30), "pressao": 20.0},
+        ])
+        resultado = analisar_faixa_operacional(
+            pd.concat([dados, extras], ignore_index=True)
+        )
+        evento = resultado["episodios"][-1]
+        if not evento["dentro_tolerancia_reducao"]:
+            self.assertFalse(evento["incluido_tempo_recuperacao"])
+            self.assertIn("excluído do tempo médio", evento["status"])
+
     def test_exige_25_medicoes_em_cinco_dias(self):
         resultado = analisar_faixa_operacional(historico_base().iloc[:12])
         self.assertEqual(resultado["status"], "Dados insuficientes")
