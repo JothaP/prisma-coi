@@ -109,6 +109,7 @@ class TesteFaixaOperacional(unittest.TestCase):
             (6, [18.0, 25.0, 32.0]),
             (7, [17.0, 26.0, 33.0]),
             (8, [0.0, 10.0, 22.0, 29.0, 35.0]),
+            (9, [19.0, 26.0, 33.0]),
         ]
         for dia, valores in eventos:
             inicio = pd.Timestamp(2026, 11, dia, 8, 0)
@@ -121,13 +122,14 @@ class TesteFaixaOperacional(unittest.TestCase):
         resultado = analisar_faixa_operacional(pd.DataFrame(linhas))
         episodios = resultado["episodios"]
 
-        self.assertEqual(resultado["episodios_recuperados"], 3)
-        self.assertEqual(resultado["episodios_incluidos_tempo_recuperacao"], 2)
+        self.assertEqual(resultado["episodios_recuperados"], 4)
+        self.assertEqual(resultado["episodios_incluidos_tempo_recuperacao"], 3)
         self.assertEqual(resultado["episodios_excluidos_queda_intensa"], 1)
         self.assertFalse(episodios[2]["dentro_tolerancia_reducao"])
         self.assertFalse(episodios[2]["incluido_tempo_recuperacao"])
         self.assertTrue(episodios[0]["incluido_tempo_recuperacao"])
         self.assertTrue(episodios[1]["incluido_tempo_recuperacao"])
+        self.assertTrue(episodios[3]["incluido_tempo_recuperacao"])
         self.assertAlmostEqual(
             resultado["reducao_maxima_considerada_mca"],
             resultado["profundidade_media_quedas_mca"] * 1.15,
