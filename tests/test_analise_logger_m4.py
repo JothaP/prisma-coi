@@ -229,12 +229,10 @@ def historico_base():
 
 
 class TesteFaixaOperacional(unittest.TestCase):
-    def test_sem_episodios_zero_todos_os_recuperados_sao_mantidos(self):
+    def test_sem_progressao_critica_mantem_todos_os_tempos_recuperados(self):
         resultado = analisar_faixa_operacional(historico_base())
-        self.assertEqual(resultado["episodios_recuperados"], 3)
-        self.assertIsNone(resultado["media_criticidade_mca"])
+        self.assertIsNone(resultado["pressao_referencia_critica_mca"])
         self.assertEqual(resultado["episodios_incluidos_tempo_recuperacao"], 3)
-        self.assertEqual(resultado["episodios_excluidos_criticidade"], 0)
         self.assertEqual(resultado["tempos_recuperacao"], [30.0, 30.0, 30.0])
         self.assertAlmostEqual(resultado["tempo_medio_recuperacao_min"], 30.0)
 
@@ -242,6 +240,7 @@ class TesteFaixaOperacional(unittest.TestCase):
         resultado = analisar_faixa_operacional(historico_base().iloc[:12])
         self.assertEqual(resultado["status"], "Dados insuficientes")
         self.assertIsNone(resultado["minimo"])
+        self.assertIsNone(resultado["pressao_referencia_critica_mca"])
         self.assertIsNone(resultado["tempo_medio_recuperacao_min"])
 
 
