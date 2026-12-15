@@ -704,11 +704,15 @@ def _faixa_operacional():
         help=f"{resultado['percentual_medicoes_abaixo_minimo']:.1f}% das medições válidas do histórico.",
     )
     g.metric("Menor pressão observada", fnumero(resultado["menor_pressao_observada"]))
-    profundidade = resultado["profundidade_media_quedas_mca"]
+    criticidade = resultado["media_criticidade_mca"]
     h.metric(
-        "Redução média abaixo do P05",
-        fnumero(profundidade) if profundidade is not None else "—",
-        help="Média, por episódio, da diferença entre o P05 e a menor pressão atingida naquele episódio.",
+        "Média de Criticidade",
+        fnumero(criticidade) if criticidade is not None else "Sem referência",
+        help=(
+            "Média das últimas pressões válidas registradas antes de cada episódio "
+            "em que o logger atingiu pressão próxima de zero (≤0,5 mca). "
+            "A leitura anterior precisa estar a até 30 minutos do início do episódio."
+        ),
     )
 
     st.caption(
@@ -718,17 +722,23 @@ def _faixa_operacional():
         f"resumida após {resultado['minimo_episodios_media']} episódios recuperados."
     )
 
-    if resultado["reducao_maxima_considerada_mca"] is not None:
+    if resultado["tem_referencia_criticidade"]:
         st.info(
-            f"Critério de elegibilidade do tempo de recuperação: redução de até "
-            f"{fnumero(resultado['reducao_maxima_considerada_mca'])} abaixo do P05 "
-            f"(redução média + 15%). Isso equivale a considerar episódios cuja "
-            f"menor pressão foi igual ou superior a "
-            f"{fnumero(resultado['pressao_minima_elegivel_recuperacao_mca'])}. "
-            f"Foram incluídos {resultado['episodios_incluidos_tempo_recuperacao']} "
-            f"episódios recuperados e excluídos "
-            f"{resultado['episodios_excluidos_queda_intensa']} episódios por "
-            "queda mais profunda que a tolerância."
+            f"Média de criticidade: {fnumero(criticidade)}, calculada a partir de "
+            f"{resultado['episodios_zero_com_referencia']} ocorrência(s) de pressão "
+            f"próxima de zero com leitura antecedente válida. Episódios cuja menor "
+            f"pressão seja igual ou inferior a essa média ficam fora do cálculo "
+            f"do tempo de recuperação. Foram incluídos "
+            f"{resultado['episodios_incluidos_tempo_recuperacao']} episódio(s) "
+            f"e excluídos {resultado['episodios_excluidos_criticidade']} por criticidade."
+        )
+    else:
+        st.info(
+            f"Não há referência de criticidade calculável: foram detectadas "
+            f"{resultado['episodios_zero_detectados']} ocorrência(s) próximas de "
+            f"zero, com {resultado['episodios_zero_com_referencia']} antecedente(s) "
+            "válido(s). Sem essa referência, os episódios recuperados são mantidos "
+            "no resumo temporal sem filtro de criticidade."
         )
     if media is None:
         st.info(
@@ -773,6 +783,18 @@ def _faixa_operacional():
     st.plotly_chart(fig, use_container_width=True)
 
     st.markdown("#### Episódios de queda e recuperação")
+    if resultado["episodios_zero"]:
+        with st.expander("Ver ocorrências próximas de zero e pressões anteriores"):
+            zeros = pd.DataFrame(resultado["episodios_zero"]).rename(columns={
+                "inicio_zero": "Início da ocorrência de zero",
+                "pressao_anterior_mca": "Pressão anterior (mca)",
+                "data_pressao_anterior": "Data da pressão anterior",
+                "intervalo_anterior_min": "Intervalo até zero (min)",
+                "referencia_valida": "Referência válida",
+                "motivo": "Observação",
+            })
+            st.dataframe(zeros, hide_index=True, use_container_width=True)
+
     if resultado["episodios"]:
         episodios = pd.DataFrame(resultado["episodios"]).rename(columns={
             "inicio": "Início da queda",
@@ -782,7 +804,8 @@ def _faixa_operacional():
             "recuperacao": "Retorno à média",
             "tempo_observado_min": "Tempo observado (min)",
             "tempo_recuperacao_min": "Tempo até a média (min)",
-            "dentro_tolerancia_reducao": "Dentro da tolerância de redução",
+            "acima_media_criticidade": "Acima da média de criticidade",
+            "criterio_criticidade": "Critério de criticidade",
             "incluido_tempo_recuperacao": "Entra no cálculo do tempo",
             "status": "Situação do episódio",
         })
@@ -801,12 +824,15 @@ def _faixa_operacional():
 
     st.caption(
         "Critérios: mínimo padrão = P05; média padrão = média aritmética do "
-        "histórico; máximo padrão = P95. O episódio começa na primeira medição "
-        "abaixo do P05 e só termina quando uma medição alcança ou supera a média. "
-        "Lacunas superiores a 30 minutos interrompem o episódio, que fica "
-        "inconclusivo; não há interpolação. Os resumos temporais exigem pelo "
-        "menos três episódios recuperados. Os indicadores descrevem o histórico "
-        "e não definem limites críticos nem alarmes."
+        "histórico; máximo padrão = P95. A criticidade é a média das últimas "
+        "pressões válidas antes de episódios em que o logger atingiu ≤0,5 mca; "
+        "o antecedente precisa estar a até 30 minutos do zero. Quando há "
+        "referência, episódios com menor pressão igual ou inferior à média de "
+        "criticidade não entram no tempo de recuperação. Sem referência, não "
+        "se aplica o filtro. O episódio de recuperação começa abaixo do P05 "
+        "e termina ao alcançar a média padrão. Lacunas superiores a 30 minutos "
+        "interrompem o episódio; não há interpolação. São exigidos pelo menos "
+        "três episódios elegíveis. A ferramenta não define nem dispara alarmes."
     )
 
     resumo = pd.DataFrame([{
@@ -818,12 +844,12 @@ def _faixa_operacional():
         "Episódios abaixo do P05": resultado["episodios_detectados"],
         "Medições abaixo do P05": resultado["medicoes_abaixo_minimo"],
         "Medições abaixo do P05 (%)": resultado["percentual_medicoes_abaixo_minimo"],
-        "Redução média por episódio abaixo do P05 (mca)": resultado["profundidade_media_quedas_mca"],
-        "Tolerância máxima de redução (mca)": resultado["reducao_maxima_considerada_mca"],
-        "Pressão mínima elegível para recuperação (mca)": resultado["pressao_minima_elegivel_recuperacao_mca"],
+        "Média de Criticidade (mca)": resultado["media_criticidade_mca"],
+        "Ocorrências próximas de zero": resultado["episodios_zero_detectados"],
+        "Ocorrências com pressão anterior válida": resultado["episodios_zero_com_referencia"],
         "Episódios recuperados até a média": resultado["episodios_recuperados"],
         "Episódios incluídos no tempo de recuperação": resultado["episodios_incluidos_tempo_recuperacao"],
-        "Episódios excluídos por queda intensa": resultado["episodios_excluidos_queda_intensa"],
+        "Episódios excluídos por criticidade": resultado["episodios_excluidos_criticidade"],
         "Episódios inconclusivos": resultado["episodios_incompletos"],
         "Tempo médio até a média (min)": resultado["tempo_medio_recuperacao_min"],
         "Tempo mediano até a média (min)": resultado["tempo_mediano_recuperacao_min"],
@@ -839,6 +865,16 @@ def _faixa_operacional():
         mime="text/csv",
         key="m4_logger_download_faixa_operacional",
     )
+    if resultado["episodios_zero"]:
+        st.download_button(
+            "⬇️ Exportar ocorrências próximas de zero (CSV)",
+            data=pd.DataFrame(resultado["episodios_zero"]).to_csv(
+                index=False, sep=";", decimal=","
+            ).encode("utf-8-sig"),
+            file_name=f"faixa_operacional_criticidade_{escolhido.replace('/', '_')}.csv",
+            mime="text/csv",
+            key="m4_logger_download_criticidade_faixa_operacional",
+        )
     if resultado["episodios"]:
         st.download_button(
             "⬇️ Exportar episódios de queda e recuperação (CSV)",
