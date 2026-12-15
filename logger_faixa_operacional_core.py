@@ -1,4 +1,4 @@
-"""Faixa operacional individual e tempo de recuperação de loggers."""
+"""Faixa operacional individual e diagnóstico descritivo de recuperação de loggers."""
 from __future__ import annotations
 
 import pandas as pd
@@ -9,12 +9,61 @@ LACUNA_MAXIMA_MIN = 30
 MIN_EPISODIOS_RECUPERADOS = 3
 
 
-def analisar_faixa_operacional(dados):
-    """Calcula P05/P95 do histórico completo e recuperação após queda abaixo do P05.
+def _resultado_insuficiente(quantidade, dias):
+    return {
+        "status": "Dados insuficientes",
+        "quantidade": quantidade,
+        "dias": dias,
+        "minimo": None,
+        "media": None,
+        "maximo": None,
+        "menor_pressao_observada": None,
+        "medicoes_abaixo_minimo": 0,
+        "percentual_medicoes_abaixo_minimo": None,
+        "episodios_detectados": 0,
+        "episodios_recuperados": 0,
+        "episodios_incompletos": 0,
+        "episodios": [],
+        "tempos_recuperacao": [],
+        "tempo_medio_recuperacao_min": None,
+        "tempo_mediano_recuperacao_min": None,
+        "tempo_p90_recuperacao_min": None,
+        "tempo_maximo_recuperacao_min": None,
+        "profundidade_media_quedas_mca": None,
+        "minimo_episodios_media": MIN_EPISODIOS_RECUPERADOS,
+        "lacuna_maxima_min": LACUNA_MAXIMA_MIN,
+    }
 
-    Episódios só são contínuos quando não há lacuna superior a 30 minutos.
-    Apenas episódios que retornam ao P05 são considerados recuperados.
-    A média só é apresentada com pelo menos três recuperações observadas.
+
+def _fechar_episodio(inicio, menor_pressao, minimo, fim_observado, status, recuperacao=None):
+    tempo_observado = max(
+        0.0, (fim_observado - inicio).total_seconds() / 60
+    )
+    tempo_recuperacao = (
+        max(0.0, (recuperacao - inicio).total_seconds() / 60)
+        if recuperacao is not None else None
+    )
+    return {
+        "inicio": inicio,
+        "menor_pressao": float(menor_pressao),
+        "reducao_abaixo_minimo": float(max(0.0, minimo - menor_pressao)),
+        "fim_observado": fim_observado,
+        "recuperacao": recuperacao,
+        "tempo_observado_min": float(tempo_observado),
+        "tempo_recuperacao_min": (
+            float(tempo_recuperacao) if tempo_recuperacao is not None else None
+        ),
+        "status": status,
+    }
+
+
+def analisar_faixa_operacional(dados):
+    """Calcula P05/P95, média operacional e recuperações até a média.
+
+    Um episódio começa na primeira medição abaixo do P05 e só é considerado
+    recuperado na primeira medição igual ou superior à média do histórico.
+    Lacunas superiores a 30 minutos interrompem a observação e tornam o
+    episódio inconclusivo; nenhuma pressão é interpolada ou extrapolada.
     """
     if dados is None or dados.empty:
         raise ValueError("O histórico não contém medições.")
@@ -37,59 +86,65 @@ def analisar_faixa_operacional(dados):
     dias = int(serie["data"].dt.date.nunique())
     quantidade = int(len(serie))
     if quantidade < MIN_MEDICOES or dias < MIN_DIAS:
-        return {
-            "status": "Dados insuficientes",
-            "quantidade": quantidade,
-            "dias": dias,
-            "minimo": None,
-            "media": None,
-            "maximo": None,
-            "episodios_detectados": 0,
-            "episodios_recuperados": 0,
-            "episodios_incompletos": 0,
-            "tempos_recuperacao": [],
-            "tempo_medio_recuperacao_min": None,
-            "minimo_episodios_media": MIN_EPISODIOS_RECUPERADOS,
-            "lacuna_maxima_min": LACUNA_MAXIMA_MIN,
-        }
+        return _resultado_insuficiente(quantidade, dias)
 
     minimo = float(serie["pressao"].quantile(0.05))
     media_padrao = float(serie["pressao"].mean())
     maximo = float(serie["pressao"].quantile(0.95))
-    tempos = []
-    detectados = 0
-    incompletos = 0
+    menor_pressao_observada = float(serie["pressao"].min())
+    abaixo = serie["pressao"] < minimo
+    medicoes_abaixo = int(abaixo.sum())
+    percentual_abaixo = float(100.0 * medicoes_abaixo / quantidade)
+
+    episodios = []
     inicio = None
+    menor_pressao = None
     anterior = None
 
     for linha in serie.itertuples(index=False):
         instante = linha.data
         pressao = float(linha.pressao)
-        if anterior is not None:
+
+        if anterior is not None and inicio is not None:
             lacuna = (instante - anterior.data).total_seconds() / 60
-            if lacuna > LACUNA_MAXIMA_MIN and inicio is not None:
-                incompletos += 1
+            if lacuna > LACUNA_MAXIMA_MIN:
+                episodios.append(_fechar_episodio(
+                    inicio, menor_pressao, minimo, anterior.data,
+                    "Inconclusivo — lacuna superior a 30 minutos",
+                ))
                 inicio = None
+                menor_pressao = None
 
         if inicio is None:
             if pressao < minimo:
                 inicio = instante
-                detectados += 1
-        elif pressao >= minimo:
-            duracao = (instante - inicio).total_seconds() / 60
-            if duracao >= 0:
-                tempos.append(float(duracao))
-            inicio = None
+                menor_pressao = pressao
+        else:
+            menor_pressao = min(menor_pressao, pressao)
+            if pressao >= media_padrao:
+                episodios.append(_fechar_episodio(
+                    inicio, menor_pressao, minimo, instante,
+                    "Recuperado até a média padrão",
+                    recuperacao=instante,
+                ))
+                inicio = None
+                menor_pressao = None
 
         anterior = linha
 
     if inicio is not None:
-        incompletos += 1
+        episodios.append(_fechar_episodio(
+            inicio, menor_pressao, minimo, anterior.data,
+            "Sem retorno à média até o fim do histórico",
+        ))
 
-    media = (
-        float(sum(tempos) / len(tempos))
-        if len(tempos) >= MIN_EPISODIOS_RECUPERADOS else None
-    )
+    recuperados = [
+        ep for ep in episodios if ep["tempo_recuperacao_min"] is not None
+    ]
+    tempos = [float(ep["tempo_recuperacao_min"]) for ep in recuperados]
+    amostra_suficiente = len(tempos) >= MIN_EPISODIOS_RECUPERADOS
+    profundidades = [ep["reducao_abaixo_minimo"] for ep in episodios]
+
     return {
         "status": "Calculado",
         "quantidade": quantidade,
@@ -97,11 +152,29 @@ def analisar_faixa_operacional(dados):
         "minimo": minimo,
         "media": media_padrao,
         "maximo": maximo,
-        "episodios_detectados": detectados,
-        "episodios_recuperados": len(tempos),
-        "episodios_incompletos": incompletos,
+        "menor_pressao_observada": menor_pressao_observada,
+        "medicoes_abaixo_minimo": medicoes_abaixo,
+        "percentual_medicoes_abaixo_minimo": percentual_abaixo,
+        "episodios_detectados": len(episodios),
+        "episodios_recuperados": len(recuperados),
+        "episodios_incompletos": len(episodios) - len(recuperados),
+        "episodios": episodios,
         "tempos_recuperacao": tempos,
-        "tempo_medio_recuperacao_min": media,
+        "tempo_medio_recuperacao_min": (
+            float(pd.Series(tempos).mean()) if amostra_suficiente else None
+        ),
+        "tempo_mediano_recuperacao_min": (
+            float(pd.Series(tempos).median()) if amostra_suficiente else None
+        ),
+        "tempo_p90_recuperacao_min": (
+            float(pd.Series(tempos).quantile(0.90)) if amostra_suficiente else None
+        ),
+        "tempo_maximo_recuperacao_min": (
+            float(max(tempos)) if amostra_suficiente else None
+        ),
+        "profundidade_media_quedas_mca": (
+            float(pd.Series(profundidades).mean()) if profundidades else None
+        ),
         "minimo_episodios_media": MIN_EPISODIOS_RECUPERADOS,
         "lacuna_maxima_min": LACUNA_MAXIMA_MIN,
     }
