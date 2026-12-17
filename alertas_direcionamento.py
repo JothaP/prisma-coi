@@ -105,6 +105,10 @@ _ESTILO = """
 """
 
 
+INTERVALO_ALERTAS = 30 * 60
+
+
+# O pulso leve preserva o prazo entre trocas de página e cliques no sino.
 @st.fragment(run_every=60)
 def central():
     from auth import tem_acesso_modulo
@@ -112,17 +116,25 @@ def central():
         return
     usuario = str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", ""))
     estado = st.session_state.setdefault("pd_alertas", {})
-    falha = False
-    try:
-        pedidos, medidas, _, versao = bases()
-        hoje = datetime.now(ZoneInfo("America/Fortaleza")).date()
-        atuais = sinais(hoje, versao, pedidos, medidas)
-        registros = {m: itens for (u, m), itens in st.session_state.get("pd_comunicados", {}).items()
-                     if u == usuario}
-        atualizar(estado, atuais, registros, hoje, time())
-    except Exception:
-        logging.exception("Consulta dos alertas do Painel de Direcionamento indisponível")
-        falha = True
+    agora = time()
+    registros = {m: itens for (u, m), itens in st.session_state.get("pd_comunicados", {}).items()
+                 if u == usuario}
+    if agora >= estado.get("proxima_consulta", 0):
+        try:
+            pedidos, medidas, _, versao = bases()
+            hoje = datetime.now(ZoneInfo("America/Fortaleza")).date()
+            atuais = sinais(hoje, versao, pedidos, medidas)
+            estado["falha"] = False
+        except Exception:
+            logging.exception("Consulta dos alertas do Painel de Direcionamento indisponível")
+            estado["falha"] = True
+        else:
+            atualizar(estado, atuais, registros, hoje, time())
+        estado["proxima_consulta"] = agora + INTERVALO_ALERTAS
+    elif "anteriores" in estado:
+        # Baixar pendências locais sem consultar novamente os módulos 1 e 3.
+        atualizar(estado, estado["anteriores"], registros, estado["dia"], agora)
+    falha = estado.get("falha", False)
 
     pendentes = estado.get("pendentes", {})
     agora = time()
