@@ -533,6 +533,121 @@ def _mostrar_diagnostico(dados, diagnostico, logger_id=None):
     )
 
 
+def _resumo_30min(dados, inicio, limite):
+    """Intervalos semiabertos, identificados pela data de início inclusive na virada do dia."""
+    from logger_diagnostico_operacional import LIMIAR_ZERO_MCA, DURACAO_MIN
+
+    fim = inicio + pd.Timedelta(minutes=30)
+    base = dados.loc[dados.data < fim, ["data", "pressao"]].dropna().sort_values("data")
+    base = base.drop_duplicates("data", keep="last").reset_index(drop=True)
+    trecho = base.loc[base.data >= inicio].copy()
+    if len(trecho) < 2:
+        raise ValueError(f"Faixa com {len(trecho)} leitura(s). Selecione 30 minutos com pelo menos duas medições distintas.")
+    anteriores = base.loc[base.data < inicio].copy()
+    deslocado = anteriores.data - (inicio - inicio.normalize())
+    historico = anteriores.loc[deslocado.dt.hour.eq(0) & deslocado.dt.minute.lt(30)]
+    diarios = historico.groupby(deslocado.loc[historico.index].dt.date).pressao.agg(["mean", "size"])
+    diarios = diarios.loc[diarios["size"] >= 2]
+    medias = diarios["mean"]
+    total = int(diarios["size"].sum())
+    media = float(trecho.pressao.mean())
+    minima = float(trecho.pressao.min())
+    mediana = desvio = None
+    situacao = "Referência insuficiente"
+    if len(medias) >= 5 and total >= 25:
+        mediana = float(medias.median())
+        desvio = media - mediana
+        baixo, alto = medias.quantile([.05, .95])
+        margem = max(.8, .07 * (alto - baixo))
+        if media < baixo - margem:
+            situacao = "Abaixo do padrão"
+        elif media > alto + margem:
+            situacao = "Acima do padrão"
+        elif (medias.sub(media).abs() <= margem).mean() < .10:
+            situacao = "Atípico dentro da faixa"
+        else:
+            situacao = "Dentro do padrão"
+
+    perto_zero = trecho.pressao <= LIMIAR_ZERO_MCA
+    blocos = trecho.loc[perto_zero].groupby((~perto_zero).cumsum()).data.agg(["min", "max", "size"])
+    persistente = ((blocos["size"] >= 3) & ((blocos["max"] - blocos["min"]) >= pd.Timedelta(minutes=DURACAO_MIN))).any()
+    motivo = situacao + "."
+    if persistente:
+        prioridade = "Alta prioridade"
+        motivo += f" Houve pressão próxima de zero por pelo menos {DURACAO_MIN} minutos consecutivos."
+    elif media <= LIMIAR_ZERO_MCA or (limite is not None and media < limite):
+        prioridade = "Atenção"
+        motivo += " A média está próxima de zero." if media <= LIMIAR_ZERO_MCA else " A média ficou abaixo do limite local."
+    elif situacao == "Abaixo do padrão":
+        prioridade = "Atenção"
+    elif minima <= LIMIAR_ZERO_MCA or (limite is not None and minima < limite):
+        prioridade = "Monitorar"
+        motivo += " Houve leitura próxima de zero." if minima <= LIMIAR_ZERO_MCA else " Houve leitura abaixo do limite local."
+    elif mediana is None:
+        prioridade = situacao
+    elif situacao == "Dentro do padrão":
+        prioridade = "Sem sinal histórico de queda"
+    else:
+        prioridade = "Monitorar"
+    return trecho, media, minima, mediana, desvio, prioridade, motivo, len(medias), total
+
+
+def _mostrar_30min(dados, logger, limite):
+    import datetime as dt
+    dias = sorted(dados.data.dt.date.unique(), reverse=True)
+    a, b = st.columns(2)
+    dia = a.selectbox("Data da análise", dias, format_func=lambda d: d.strftime("%d/%m/%Y"),
+                      key=f"m44_dia_{logger}")
+    padrao = (dados.data.max() - pd.Timedelta(minutes=29)).floor("5min")
+    hora = b.time_input("Início da faixa", value=padrao.time() if padrao.date() == dias[0] else dt.time(0, 0), step=300, key=f"m44_hora_{logger}")
+    if hora is None:
+        return
+    inicio = pd.Timestamp(dt.datetime.combine(dia, hora), tz=dados.data.dt.tz)
+    fim = inicio + pd.Timedelta(minutes=30)
+    rotulo = f"{inicio:%d/%m/%Y %H:%M} até {fim:%d/%m/%Y %H:%M}"
+    st.caption(f"{rotulo} · A leitura no horário final pertence à próxima faixa.")
+    try:
+        trecho, media, minima, mediana, desvio, prioridade, motivo, dias_ref, total = _resumo_30min(dados, inicio, limite)
+    except ValueError as erro:
+        st.warning(str(erro))
+        return
+    metricas = [
+        ("Pressão média", fnumero(media)), ("Pressão mínima", fnumero(minima)),
+        ("Mediana histórica", fnumero(mediana)), ("Desvio da mediana", fnumero(desvio, com_sinal=True)),
+        ("Prioridade investigativa", prioridade),
+    ]
+    for coluna, (nome, valor) in zip(st.columns([1, 1, 1, 1, 1.35]), metricas):
+        coluna.metric(nome, valor)
+    st.markdown("#### Diagnóstico operacional")
+    st.write(motivo)
+    referencia = (f"{len(trecho)} leituras de {trecho.data.min():%H:%M} a {trecho.data.max():%H:%M}. "
+                  f"Referência histórica de {dias_ref} dias anteriores e {total} medições. "
+                  "Cada dia contribui com a média da mesma faixa de 30 minutos.")
+    st.caption(referencia)
+    avisos = []
+    if mediana is None:
+        avisos.append("A comparação exige 5 dias e 25 medições históricas, com ao menos duas por dia na faixa.")
+    lacunas = pd.Series([inicio, *trecho.data, fim]).diff()
+    if lacunas.max() > pd.Timedelta(minutes=10) or fim > dados.data.max() + dados.data.sort_values().diff().median():
+        avisos.append("Cobertura parcial ou espaçada. Confira os horários antes de interpretar a média.")
+    for aviso in avisos:
+        st.warning(aviso)
+    entorno = dados.loc[dados.data.between(inicio - pd.Timedelta(hours=1), fim + pd.Timedelta(hours=1))]
+    fig = px.line(entorno, x="data", y="pressao", markers=True, title=f"Pressão — {logger}",
+                  labels={"data": "Data/hora", "pressao": "Pressão (mca)"})
+    fig.add_vrect(x0=inicio.to_pydatetime(), x1=fim.to_pydatetime(), fillcolor="#16b8ac", opacity=.22, line_width=0)
+    fig.update_layout(hovermode="x unified", height=420)
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption("A área destacada indica as leituras analisadas. Os pontos externos dão contexto à curva.")
+    with st.expander("Ver medições da faixa"):
+        st.dataframe(trecho.rename(columns={"data":"Data/hora", "pressao":"Pressão (mca)"}),
+                     hide_index=True, use_container_width=True)
+    texto = "\n".join([f"Análise de comportamento — {logger}", rotulo + " (fim exclusivo)",
+                      *[f"{nome}: {valor}" for nome, valor in metricas], motivo, referencia, *avisos])
+    st.download_button("⬇️ Exportar diagnóstico individual (TXT)", data=texto.encode("utf-8"),
+                       file_name=f"analise_faixa_{inicio:%Y%m%d_%H%M}.txt", mime="text/plain", key="m44_txt_faixa")
+
+
 def _comportamento():
     st.markdown("### 📉 Análise de Comportamento")
     st.caption(
@@ -620,7 +735,12 @@ def _comportamento():
         "Confirme que os valores originais estão em mca. "
         "A ferramenta não converte automaticamente valores de bar."
     )
-    _mostrar_diagnostico(dados, diagnostico, escolhido)
+    modo = st.radio("Período de análise", ["Última leitura", "Faixa de 30 minutos"],
+                    horizontal=True, key="m44_periodo_comportamento")
+    if modo == "Faixa de 30 minutos":
+        _mostrar_30min(dados, escolhido, limite)
+    else:
+        _mostrar_diagnostico(dados, diagnostico, escolhido)
 
 
 
