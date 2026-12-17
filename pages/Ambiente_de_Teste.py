@@ -63,18 +63,27 @@ def quadro(valores, colunas):
         columns=colunas).fillna("")
 
 
-@st.cache_data(ttl=60, max_entries=2, show_spinner=False)
-def fontes():
+@st.cache_resource(ttl=300, show_spinner=False)
+def cliente_leitura():
     import gspread
     from google.oauth2.service_account import Credentials
-    from historico_pressao_supabase import combinar_modulo1
-    from farol_coordenadas_os import NOME_ABA, interpretar_historico, aplicar_correcoes
 
     conf = st.secrets["gcp_json"]
     cliente = gspread.authorize(Credentials.from_service_account_info(
         json.loads(conf) if isinstance(conf, str) else dict(conf),
         scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"]))
-    farol = cliente.open_by_key(st.secrets["farol_producao_spreadsheet_id"])
+    return cliente
+
+
+def planilha_farol():
+    return cliente_leitura().open_by_key(st.secrets["farol_producao_spreadsheet_id"])
+
+
+@st.cache_data(ttl=60, max_entries=2, show_spinner=False)
+def pedidos_farol():
+    import gspread
+    from farol_coordenadas_os import NOME_ABA, interpretar_historico, aplicar_correcoes
+    farol = planilha_farol()
     pedidos = quadro(farol.worksheet("PONTOS").get_all_values(),
                      ["Cidade", "Bairro", "Dt. Emissão"] +
                      [c for c in CABECALHO_PONTOS if c not in ("Cidade", "Bairro", "Dt. Emissão")])
@@ -82,11 +91,17 @@ def fontes():
         correcoes = interpretar_historico(farol.worksheet(NOME_ABA).get_all_values())
     except gspread.WorksheetNotFound:
         correcoes = {}
-    pedidos = aplicar_correcoes(pedidos, correcoes, chave_os)
+    return aplicar_correcoes(pedidos, correcoes, chave_os)
+
+
+@st.cache_data(ttl=60, max_entries=2, show_spinner=False)
+def medidas_pressao():
+    from historico_pressao_supabase import combinar_modulo1
+    cliente = cliente_leitura()
     planilha = cliente.open_by_key("15iN3YEGyxk3l1ZKaHJJp-BvTfVHqpd7gL1GX3RbAKUU")
     valores, _ = combinar_modulo1(planilha.worksheet("baixa_pressao").get_all_values())
     medidas = quadro(valores, ["Municipio", "Data", "Pressao_MCA", "Bairro", "Latitude", "Longitude", "ID"])
-    return pedidos, medidas, datetime.now(ZoneInfo("America/Fortaleza"))
+    return medidas, datetime.now(ZoneInfo("America/Fortaleza"))
 
 
 @lru_cache(maxsize=8192)
@@ -138,7 +153,7 @@ def localizador(feicoes, municipio):
 def cruzar(_pedidos, _medidas, _feicoes, municipio, nomes, inicio, fim, versao):
     pedidos, medidas, feicoes = _pedidos, _medidas, _feicoes
     localizar = localizador(feicoes, municipio)
-    resumo = {n: {"os":0, "baixas":0, "minima":None} for n in nomes}
+    resumo = {n: {"protocolos":set(), "os":0, "baixas":0, "minima":None} for n in nomes}
     sem_area = [0, 0]
     for i, (base, cidade, data) in enumerate(((pedidos,"Cidade","Dt. Emissão"), (medidas,"Municipio","Data"))):
         recorte = base.loc[base[cidade].map(normalizar_municipio) == municipio]
@@ -166,7 +181,99 @@ def cruzar(_pedidos, _medidas, _feicoes, municipio, nomes, inicio, fim, versao):
             else:
                 vistos.add(chave)
                 r["os"] += 1
+                if chave.startswith("OS:"):
+                    r["protocolos"].add(chave[3:])
     return resumo, sem_area
+
+
+@st.cache_data(ttl=45, max_entries=2, show_spinner=False)
+def notas_concentracoes():
+    import gspread
+    try:
+        aba = planilha_farol().worksheet("OBS_CONCENTRACOES")
+    except gspread.WorksheetNotFound:
+        return []
+    return aba.get_all_records(numericise_ignore=["all"])
+
+
+def ids_do_bairro(vinculos, bairro, municipio, protocolos, hoje):
+    ids = set()
+    for vinculo in vinculos:
+        if normalizar_municipio(vinculo.get("municipio")) != municipio:
+            continue
+        origem = {normalizar_texto(n) for n in str(vinculo.get("os_origem") or "").split(";") if n.strip()}
+        # O identificador visual C001 pode ser reutilizado. Priorizar as O.S. do dia.
+        if origem:
+            if not origem.intersection(protocolos):
+                continue
+        else:
+            nomes = {limpar_nome_bairro(n) for n in re.split(r"[,;]", str(vinculo.get("bairros") or ""))}
+            if dia_base(vinculo.get("criado_em")) != hoje or limpar_nome_bairro(bairro) not in nomes:
+                continue
+        if vinculo.get("evento_id"):
+            ids.add(str(vinculo["evento_id"]))
+    return sorted(ids)
+
+
+@st.cache_data(ttl=45, max_entries=128, show_spinner=False)
+def movimentos_ficha(eid):
+    from integracao_acompanhamento_producao import historico_evento
+    return historico_evento(eid)
+
+
+def observacoes_bairro(feicoes, bairro, municipio, protocolos, hoje):
+    import logging
+    notas, avisos = [], []
+    def adicionar(origem, data, texto):
+        texto = str(texto or "").strip()
+        if texto and texto.lower() not in {"nan","none","null"}:
+            nota = (origem, str(data or "").strip(), texto)
+            if nota not in notas:
+                notas.append(nota)
+
+    try:
+        from integracao_acompanhamento_producao import listar_vinculos, dados_acompanhamento
+        ids = ids_do_bairro(listar_vinculos(), bairro, municipio, protocolos, hoje)
+        fichas = dados_acompanhamento() if ids else {}
+        for eid in ids:
+            ficha = fichas.get(eid)
+            if not ficha:
+                avisos.append("Uma ficha vinculada não está disponível.")
+                continue
+            titulo = str(ficha.get("titulo") or "Ficha " + eid)
+            observacao = ficha.get("observacao") or ficha.get("OBSERVACAO") or ficha.get("Observação")
+            if observacao and observacao != ficha.get("descricao"):
+                adicionar(titulo + " · Observação", ficha.get("ultima_atualizacao"), observacao)
+            adicionar(titulo + " · Relato", ficha.get("ultima_atualizacao"), ficha.get("descricao"))
+            try:
+                for mov in movimentos_ficha(eid):
+                    texto = str(mov.get("descricao") or "").strip()
+                    if texto.startswith(("Registro inicial criado. Relato:", "Ficha atualizada:",
+                                         "Ficha revisada, sem alteração", "Status atualizado para:")):
+                        continue
+                    if texto == "Acompanhamento concluído.":
+                        continue
+                    adicionar(titulo + " · Movimentação", mov.get("data_hora"), texto)
+            except Exception:
+                logging.exception("Falha nas movimentações do Farol")
+                avisos.append("Algumas movimentações estão indisponíveis.")
+    except Exception:
+        logging.exception("Falha na consulta de fichas do Farol")
+        avisos.append("Não foi possível consultar as fichas do Farol.")
+    try:
+        localizar = None
+        for nota in notas_concentracoes():
+            if (normalizar_municipio(nota.get("MUNICIPIO")) != municipio
+                    or dia_base(nota.get("ATUALIZADO_EM")) != hoje):
+                continue
+            if localizar is None:
+                localizar = localizador(feicoes, municipio)
+            if localizar({"Latitude":nota.get("LATITUDE"), "Longitude":nota.get("LONGITUDE"), "Bairro":""}) == bairro:
+                adicionar("Observação da concentração", nota["ATUALIZADO_EM"], nota.get("OBSERVACAO"))
+    except Exception:
+        logging.exception("Falha nas observações de concentrações")
+        avisos.append("Não foi possível consultar as observações das concentrações.")
+    return notas, avisos
 
 
 def geometria_visual(linha, linhas, sinalizados):
@@ -634,7 +741,8 @@ def painel():
     if tem_acesso_modulo("1") and tem_acesso_modulo("3"):
         try:
             with st.spinner("Consultando reclamações e medições..."):
-                pedidos, medidas, hora = fontes()
+                pedidos = pedidos_farol()
+                medidas, hora = medidas_pressao()
                 resumo, sem_area = cruzar(pedidos, medidas, feicoes, municipio, nomes, hoje, hoje, hora.isoformat())
         except Exception:
             import logging
@@ -755,6 +863,26 @@ def painel():
                     st.caption(f"Menor pressão registrada · {info['minima']:.2f} mca".replace(".", ","))
                 if bairro in sinalizados:
                     st.info("Reclamação e baixa pressão hoje.")
+            if tem_acesso_modulo("3"):
+                try:
+                    if resumo is not None:
+                        protocolos = resumo[bairro]["protocolos"]
+                    else:
+                        localizar = localizador(feicoes, municipio)
+                        protocolos = {normalizar_texto(r["Nº da O.S"]) for r in pedidos_farol().to_dict("records")
+                                      if normalizar_municipio(r["Cidade"]) == municipio
+                                      and dia_base(r["Dt. Emissão"]) == hoje and localizar(r) == bairro}
+                    notas, avisos = observacoes_bairro(feicoes, bairro, municipio, protocolos, hoje)
+                except Exception:
+                    notas, avisos = [], ["As observações do Farol estão temporariamente indisponíveis."]
+                if notas:
+                    with st.container(border=True):
+                        st.markdown("**Observações do Farol Operacional**")
+                        for origem, data, texto in notas:
+                            st.caption(" · ".join(filter(None, [origem, data])))
+                            st.text(texto)
+                for aviso in dict.fromkeys(avisos):
+                    st.caption(aviso)
             indices = [i for i, r in enumerate(registros) if r["Bairro"] == bairro]
             if estados[bairro] == "A direcionar" and not por_bairro.get(bairro):
                 botao_direcionar(registros, bairro, usuario, municipio)
