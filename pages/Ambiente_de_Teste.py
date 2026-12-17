@@ -534,6 +534,7 @@ def marcador_ponto(geom, nome, itens, pendente=False):
     for i, (equipe, lista) in enumerate(grupos.items()):
         detalhes = " · ".join(" ".join(filter(None,[r["Ativo"],r["Status"]])) for r in lista)
         saida.append({"posicao":[ponto.x,ponto.y], "bairro":nome, "equipe":equipe,
+                      "tamanho":28 if equipe == "A direcionar" else 48,
                       "icone":pin(equipe,len(lista)), "status":equipe+(" · "+detalhes if detalhes else ""),
                       "deslocamento":[(i-(len(grupos)-1)/2)*37,0]})
     return saida
@@ -662,7 +663,7 @@ def painel():
         if pins:
             camadas.append(pdk.Layer("IconLayer", id="equipes", data=pins,
                 get_position="posicao", get_icon="icone", get_pixel_offset="deslocamento",
-                get_size=48, size_units="'pixels'", billboard=True, pickable=True))
+                get_size="tamanho", size_units="'pixels'", billboard=True, pickable=True))
         deck = pdk.Deck(layers=camadas, initial_view_state=enquadramento(linhas),
                         map_provider="carto", map_style="light",
                         tooltip={"text": "{bairro}\n{status}"})
