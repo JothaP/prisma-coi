@@ -20,7 +20,9 @@ from ficha_operacional_bairros import listar_bairros_teresina
 from ficha_operacional_economias import consultar_economias, normalizar_bairro
 from ficha_operacional_integracoes_ui import cadastro_equivalencias, indicadores, seletor_ativos
 from ficha_operacional_territorio import salvar_equivalencia
-from ficha_operacional_navegacao import ABAS, aba_editor, separar_atividades, rotulo_concluidas, editores_do_projeto, rascunhos_pendentes
+from ficha_operacional_navegacao import (ABAS, aba_editor, separar_atividades, rotulo_concluidas,
+    editores_do_projeto, rascunhos_pendentes, GRUPOS_RESUMO, agrupar_acompanhamentos,
+    status_resumo, selecionar_resumos, fichas_dos_bairros, recorte_relatorio)
 from ficha_operacional_backend import (
     listar_projetos, abrir_projeto, listar_historico, abrir_revisao, gravar_projeto, listar_snapshots,
 )
@@ -211,7 +213,11 @@ def pdf_area(p,k):
         return
     emissao=hoje_operacional()
     st.caption("Competência automática da capa: "+data_str(emissao))
-    token=(k,emissao.isoformat())
+    assinatura=hashlib.sha256(json.dumps(p,ensure_ascii=False,sort_keys=True).encode("utf-8")).hexdigest()
+    token=(k,emissao.isoformat(),assinatura)
+    if S.get("fo_pdf") and S["fo_pdf"][0]!=token:
+        S.pop("fo_pdf",None)
+        S.pop(k+"_page",None)
     if st.button("Gerar e pré-visualizar PDF",key=k+"_generate",type="primary"):
         exigir_acao("4","relatorios")
         try:
@@ -461,8 +467,9 @@ with st.sidebar:
 # instanciar o widget, evitando reset para a primeira aba em um rerun.
 destino=S.pop("fo_nav_destino",None)
 if destino in ABAS:S["fo_aba_ativa"]=destino
+elif S.get("fo_aba_ativa")=="Histórico":S["fo_aba_ativa"]="Relatório PDF"
 elif S.get("fo_aba_ativa") not in ABAS:S["fo_aba_ativa"]=ABAS[0]
-tab_summary,tab_detail,tab_history,tab_pdf=st.tabs(ABAS,key="fo_aba_ativa",on_change="rerun")
+tab_summary,tab_detail,tab_pdf=st.tabs(ABAS,key="fo_aba_ativa",on_change="rerun")
 resumos=p["resumos"]
 records=p["fichas"]
 summary_names={r["id"]:r["bairro"] for r in resumos}
@@ -496,14 +503,14 @@ def fechar_editor(chave,prefixo=None):
     if aba_editor(chave):S["fo_nav_destino"]=aba_editor(chave)
     st.rerun()
 
-def lista_registros(lista,colecao,chave,consulta):
+def lista_registros(lista,colecao,chave,consulta,grupo=""):
     """Lista compacta, uma ação direta por registro; páginas de 12 linhas."""
     import math
     total=max(1,math.ceil(len(lista)/12))
-    pgkey=lista_prefix+"_"+colecao+"_pag"
+    pgkey=lista_prefix+"_"+colecao+"_pag"+("_"+grupo if grupo else "")
     lembrar_widget(pgkey,1)
     if S[pgkey]>total:S[pgkey]=total
-    pg=st.number_input("Página da lista",min_value=1,max_value=total,step=1,key=pgkey,disabled=total==1) if total>1 else 1
+    pg=st.number_input("Página da lista"+(" · "+grupo if grupo else ""),min_value=1,max_value=total,step=1,key=pgkey,disabled=total==1) if total>1 else 1
     memorizar_widget(pgkey,pg)
     if not lista:
         st.caption("Nenhum registro encontrado.");return
@@ -521,7 +528,8 @@ def lista_registros(lista,colecao,chave,consulta):
                 sinal={"Pendente":"🔴","Em andamento":"🔵","Não informado":"⚪"}[atividade["status"]]
                 c.text(f"{sinal} {atividade['descricao']} ({atividade['status']})")
             if concluidas:
-                with c.expander("🟢 "+rotulo_concluidas(len(concluidas))):
+                # Popover compacto, sem expansores aninhados nos grupos de status.
+                with c.popover("🟢 "+rotulo_concluidas(len(concluidas))):
                     for atividade in concluidas:st.text("✓ "+atividade["descricao"])
             if not itens:c.caption("Sem atividades")
             d.caption(sr["data_atualizacao"] or "Sem data")
@@ -629,13 +637,26 @@ with tab_summary:
     cols=st.columns(4)
     cols[0].metric("Total",len(resumos))
     for col,sit in zip(cols[1:],STATUS_OPTIONS):col.metric(sit,sum(r["resumo"]["status"]==sit for r in resumos))
-    filtros=st.columns([2,1])
-    busca_key=lista_prefix+"_summary_search";filtro_key=lista_prefix+"_summary_filter"
-    lembrar_widget(busca_key,"");lembrar_widget(filtro_key,[])
-    with filtros[0]:busca=memorizar_widget(busca_key,st.text_input("Pesquisar acompanhamentos por bairro",key=busca_key))
-    with filtros[1]:status_filter=memorizar_widget(filtro_key,st.multiselect("Filtrar status",STATUS_OPTIONS,key=filtro_key,placeholder="Selecione os status"))
-    visiveis=[r for r in sorted_records(resumos) if (not busca or bairro_key(busca) in bairro_key(r["bairro"])) and (not status_filter or r["resumo"]["status"] in status_filter)]
-    lista_registros(visiveis,"resumos",summary_editor,busca)
+    busca_key=lista_prefix+"_summary_search"
+    lembrar_widget(busca_key,"")
+    busca=memorizar_widget(busca_key,st.text_input("Pesquisar acompanhamentos por bairro",key=busca_key))
+    visiveis=[r for r in sorted_records(resumos) if not busca or bairro_key(busca) in bairro_key(r["bairro"])]
+    grupos=agrupar_acompanhamentos(visiveis)
+    totais=agrupar_acompanhamentos(resumos)
+    if busca:st.caption(f"{len(visiveis)} de {len(resumos)} acompanhamento(s) encontrado(s).")
+    for situacao,rotulo,icone in GRUPOS_RESUMO:
+        registros_grupo=grupos[situacao]
+        if situacao=="Não informado" and not totais[situacao]:continue
+        chave_grupo=lista_prefix+"_grupo_"+situacao
+        aberto_padrao=situacao in ("Pendente","Em andamento","Não informado")
+        lembrar_widget(chave_grupo,aberto_padrao)
+        quantidade=str(len(registros_grupo)) if not busca else f"{len(registros_grupo)} de {len(totais[situacao])}"
+        grupo=st.expander(f"{icone} {rotulo} ({quantidade})",expanded=aberto_padrao,key=chave_grupo,on_change="rerun")
+        memorizar_widget(chave_grupo,S.get(chave_grupo,aberto_padrao))
+        # Mantém os widgets de edição acessíveis ao AppTest e o estado nativo
+        # da seção; fechada, somente o cabeçalho aparece no navegador.
+        with grupo:
+            lista_registros(registros_grupo,"resumos",summary_editor,busca,grupo=situacao)
 
 def carregar_equivalencias_sessao(k):
     from ficha_operacional_integracoes_ui import listar_equivalencias
@@ -859,7 +880,7 @@ with tab_detail:
                     except ValidationError as e: notice(e)
 
 
-with tab_history:
+def consultar_versoes_pdf():
     st.subheader("Histórico de revisões")
     st.caption("Cada gravação cria uma versão completa e independente do projeto. A consulta não modifica a versão atual.")
     try:
@@ -872,6 +893,7 @@ with tab_history:
             st.dataframe(pd.DataFrame([{"Revisão":h["revisao"],"Registrado em":formatar_instante(h["registrado_em"]),
                 "Ação":h["acao"]} for h in hist]),hide_index=True,use_container_width=True)
             rev=st.selectbox("Consultar revisão", [h["revisao"] for h in hist],key=revprefix+"_rev")
+            if S.get("fo_pdf") and S["fo_pdf"][0][0]!=revprefix+"_history_"+str(rev):S.pop("fo_pdf",None)
             if st.button("Abrir revisão",key=revprefix+"_openrev"):
                 S["fo_hist_snapshot"]=(pid,rev,abrir_revisao(pid,rev)["dados"])
             snapshot=S.get("fo_hist_snapshot")
@@ -890,14 +912,81 @@ with tab_history:
                 pdf_area(past,revprefix+"_history_"+str(rev))
     except (ErroPRISMA,ValidationError) as e:
         notice(e)
+
+def preparar_selecao_pdf(chave,opcoes,padrao):
+    """Descarta IDs removidos e não reinclui automaticamente exclusões manuais."""
+    lembrar_widget(chave,list(padrao))
+    validos=[x for x in S[chave] if x in opcoes]
+    if list(S[chave])!=validos:S[chave]=validos
+
+def filtros_pdf():
+    st.caption("Escolha os registros desta emissão. Os demais permanecem salvos no projeto.")
+    k=lista_prefix+"_pdf"
+    resumo_por_id={r["id"]:r for r in sorted_records(resumos)}
+    ficha_por_id={r["id"]:r for r in sorted(records,key=lambda r:bairro_key(r["bairro"]))}
+    rs=list(resumo_por_id);fs=list(ficha_por_id)
+    srkey=k+"_resumos";fdkey=k+"_fichas";stkey=k+"_status"
+    status_opcoes=[*STATUS_OPTIONS,"Não informado"]
+    preparar_selecao_pdf(srkey,rs,rs)
+    preparar_selecao_pdf(fdkey,fs,fs)
+    preparar_selecao_pdf(stkey,status_opcoes,status_opcoes)
+    # Callbacks alteram o estado antes dos widgets, sem criar uma revisão.
+    def todos_resumos():
+        S[srkey]=list(rs);S[stkey]=list(status_opcoes)
+    def nao_concluidos():
+        S[srkey]=list(rs);S[stkey]=[s for s in status_opcoes if s!="Concluído"]
+    st.markdown("#### Resumo Geral")
+    a,b,c=st.columns(3)
+    a.button("Todos os acompanhamentos",key=k+"_rs_todos",on_click=todos_resumos,use_container_width=True)
+    b.button("Não concluídos",key=k+"_rs_abertos",on_click=nao_concluidos,use_container_width=True)
+    c.button("Limpar resumo",key=k+"_rs_limpar",on_click=lambda:S.__setitem__(srkey,[]),use_container_width=True)
+    status=memorizar_widget(stkey,st.multiselect("Status incluídos no resumo",status_opcoes,key=stkey,placeholder="Selecione os status"))
+    sr=memorizar_widget(srkey,st.multiselect("Acompanhamentos no PDF",rs,key=srkey,
+        format_func=lambda rid:resumo_por_id[rid]["bairro"]+" · "+status_resumo(resumo_por_id[rid]),
+        placeholder="Pesquisar ou selecionar bairros"))
+    ids_resumos=selecionar_resumos(resumos,sr,status)
+    if len(ids_resumos)!=len(sr):
+        st.caption(f"{len(sr)-len(ids_resumos)} acompanhamento(s) selecionado(s) não serão incluídos por causa do filtro de status.")
+    st.markdown("#### Fichas Detalhadas")
+    a,b,c=st.columns(3)
+    a.button("Todas as fichas",key=k+"_fd_todos",on_click=lambda:S.__setitem__(fdkey,list(fs)),use_container_width=True)
+    def usar_bairros():
+        # Os IDs de resumo e de ficha são independentes, mesmo em bairros iguais.
+        selecionados=selecionar_resumos(resumos,S.get(srkey,[]),S.get(stkey,[]))
+        S[fdkey]=fichas_dos_bairros(resumos,records,selecionados)
+    b.button("Usar bairros do resumo",key=k+"_fd_bairros",on_click=usar_bairros,use_container_width=True,
+        help="Seleciona fichas com pelo menos um bairro em comum; a ficha inteira será incluída.")
+    c.button("Limpar fichas",key=k+"_fd_limpar",on_click=lambda:S.__setitem__(fdkey,[]),use_container_width=True)
+    ids_fichas=memorizar_widget(fdkey,st.multiselect("Fichas detalhadas no PDF",fs,key=fdkey,
+        format_func=lambda rid:ficha_por_id[rid]["bairro"],placeholder="Pesquisar ou selecionar bairros"))
+    st.caption("Cada registro é incluído integralmente, inclusive quando abrange mais de um bairro. A seleção das fichas é independente do status do resumo.")
+    recorte=recorte_relatorio(p,ids_resumos,ids_fichas)
+    a,b=st.columns(2)
+    a.metric("Acompanhamentos incluídos",f"{len(recorte['resumos'])} de {len(resumos)}")
+    b.metric("Fichas incluídas",f"{len(recorte['fichas'])} de {len(records)}")
+    if not recorte["resumos"] and not recorte["fichas"]:
+        S.pop("fo_pdf",None)
+        st.warning("Selecione pelo menos um acompanhamento ou uma ficha para gerar o PDF.")
+        return
+    st.caption("Os indicadores e a paginação do PDF serão calculados com os registros desta seleção. O PDF usa apenas informações salvas.")
+    pdf_area(recorte,revprefix+"_current")
+
 with tab_pdf:
     st.subheader("Relatório consolidado")
     st.caption("A4 paisagem · Capa · Resumo Geral · Fichas detalhadas · Paginação dinâmica.")
-    st.write(f"{len(resumos)} acompanhamento(s) e {len(records)} ficha(s) detalhada(s) salvos serão consolidados no PDF.")
-    st.caption("O PDF utiliza somente as informações salvas. A competência da capa é a data da emissão, inclusive na reexportação histórica.")
-    if int(meta[pid]["revisao"]) != int(row["revisao"]):
-        st.warning("O projeto foi atualizado em outra sessão. Recarregue antes de emitir a versão atual.")
-    pdf_area(p,revprefix+"_current")
+    st.caption("A competência da capa é a data da emissão, inclusive na reexportação histórica.")
+    modo_key=lista_prefix+"_pdf_modo"
+    lembrar_widget(modo_key,"Emissão atual")
+    modo=memorizar_widget(modo_key,st.radio("Versão do relatório",["Emissão atual","Consultar versões anteriores"],
+        key=modo_key,horizontal=True))
+    if modo=="Consultar versões anteriores":
+        if S.get("fo_pdf") and "_current" in S["fo_pdf"][0][0]:S.pop("fo_pdf",None)
+        consultar_versoes_pdf()
+    else:
+        if int(meta[pid]["revisao"])!=int(row["revisao"]):
+            st.warning("O projeto foi atualizado em outra sessão. Recarregue antes de emitir a versão atual.")
+        if allowed("relatorios"):filtros_pdf()
+        else:st.caption("Seu perfil não possui permissão para gerar relatórios.")
 
 # Apenas um diálogo por execução. O popup fica independente da listagem.
 if summary_editor in S:

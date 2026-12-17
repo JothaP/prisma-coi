@@ -237,7 +237,7 @@ def test_resumo_pendencias_e_concluidas(monkeypatch):
     assert any("Mapeamento (Pendente)" in x for x in textos)
     assert any("Verificar ativo (Em andamento)" in x for x in textos)
     assert any("Legada (Não informado)" in x for x in textos)
-    assert any("2 atividades concluídas" in x.label for x in at.expander)
+    assert any("2 atividades concluídas" in x.proto.label for x in at.get("popover"))
     assert not any("Finalizada A (Concluído)" in x for x in textos)
     assert mem["dados"]==p
 
@@ -250,3 +250,82 @@ def test_separar_atividades():
     assert rotulo_concluidas(1)=="1 atividade concluída"
     assert separar_atividades(feitas)==([],feitas)
     assert dados[0]["status"]=="Concluído"
+
+
+def test_grupos_resumo_e_historico_sob_demanda(monkeypatch):
+    p=new_project()
+    for b,s in [("PEND_A","Pendente"),("AND_B","Em andamento"),("CON_C","Concluído"),("LEG_D","")]:
+        p,_=upsert_record(p,{"bairros":[b],"resumo":{"status":s}},collection="resumos")
+    at,mem=instalar(monkeypatch,p)
+    backend=sys.modules["ficha_operacional_backend"]
+    original=backend.listar_historico
+    chamadas=[]
+    def consultar(pid):
+        chamadas.append(pid);return original(pid)
+    monkeypatch.setattr(backend,"listar_historico",consultar)
+    rodar(at)
+    assert [x.label for x in at.tabs]==["Resumo Geral","Ficha Detalhada","Relatório PDF"]
+    labels=[x.label for x in at.expander]
+    assert all(any(t in l for l in labels) for t in ["Pendentes (1)","Em andamento (1)","Concluídos (1)","Sem status informado (1)"])
+    assert not chamadas
+    assert not any(x.label=="Filtrar status" for x in at.multiselect)
+    widget(at.text_input,"Pesquisar acompanhamentos por bairro").set_value("PEND");rodar(at)
+    labels=[x.label for x in at.expander]
+    assert any("Pendentes (1 de 1)" in l for l in labels)
+    assert any("Concluídos (0 de 1)" in l for l in labels)
+    widget(at.radio,"Versão do relatório").set_value("Consultar versões anteriores");rodar(at)
+    assert chamadas==["projeto-teste"]
+    widget(at.button,"Abrir revisão").click();rodar(at)
+    assert any(x.label=="Gerar e pré-visualizar PDF" for x in at.button)
+    assert mem["dados"]==p
+
+def test_filtros_pdf_independentes_e_invalidacao(monkeypatch):
+    import fitz
+    p=new_project()
+    p,a=upsert_record(p,{"bairros":["AREA_A"],"resumo":{"status":"Em andamento","atividades":["TAREFA_A"]}},collection="resumos")
+    p,b=upsert_record(p,{"bairros":["AREA_B"],"resumo":{"status":"Concluído","atividades":["TAREFA_B"]}},collection="resumos")
+    p,fa=upsert_record(p,{"bairros":["AREA_A","AREA_C"],"detalhes":{"observacoes":"DETALHE_AC"}})
+    p,fb=upsert_record(p,{"bairros":["AREA_B"],"detalhes":{"observacoes":"DETALHE_B"}})
+    at,mem=instalar(monkeypatch,p);rodar(at)
+    widget(at.button,"Não concluídos").click();rodar(at)
+    assert "Concluído" not in widget(at.multiselect,"Status incluídos no resumo").value
+    # Atalho do resumo usa o conjunto efetivo e nunca recorta uma ficha de vários bairros.
+    widget(at.button,"Usar bairros do resumo").click();rodar(at)
+    assert widget(at.multiselect,"Fichas detalhadas no PDF").value==[fa]
+    widget(at.button,"Gerar e pré-visualizar PDF").click();rodar(at)
+    with fitz.open(stream=at.session_state["fo_pdf"][1],filetype="pdf") as doc:
+        txt="\n".join(pg.get_text() for pg in doc)
+        assert "TAREFA_A" in txt and "TAREFA_B" not in txt
+        assert "DETALHE_AC" in txt and "DETALHE_B" not in txt and "AREA_C" in txt
+    assert mem["dados"]==p and mem["revisao"]==1
+    widget(at.multiselect,"Fichas detalhadas no PDF").set_value([fb]);rodar(at)
+    assert "fo_pdf" not in at.session_state
+    widget(at.button,"Gerar e pré-visualizar PDF").click();rodar(at)
+    with fitz.open(stream=at.session_state["fo_pdf"][1],filetype="pdf") as doc:
+        txt="\n".join(pg.get_text() for pg in doc)
+        assert "TAREFA_A" in txt and "TAREFA_B" not in txt
+        assert "DETALHE_B" in txt and "DETALHE_AC" not in txt
+    widget(at.button,"Limpar resumo").click();rodar(at)
+    widget(at.button,"Limpar fichas").click();rodar(at)
+    assert not any(x.label=="Gerar e pré-visualizar PDF" for x in at.button)
+    assert "fo_pdf" not in at.session_state
+    widget(at.button,"Todos os acompanhamentos").click();rodar(at)
+    widget(at.button,"Todas as fichas").click();rodar(at)
+    assert set(widget(at.multiselect,"Acompanhamentos no PDF").value)=={a,b}
+    assert set(widget(at.multiselect,"Fichas detalhadas no PDF").value)=={fa,fb}
+    assert mem["dados"]==p and mem["revisao"]==1
+
+def test_recorte_pdf_sem_inferir_subarea():
+    from ficha_operacional_navegacao import fichas_dos_bairros,recorte_relatorio,selecionar_resumos,agrupar_acompanhamentos
+    p=new_project()
+    p,s=upsert_record(p,{"bairros":["Itararé II"],"resumo":{"status":"Em andamento"}},collection="resumos")
+    p,f=upsert_record(p,{"bairros":["Itararé"],"detalhes":{"economias_ativas":500}})
+    p,g=upsert_record(p,{"bairros":["Itararé II","Outro"],"detalhes":{"economias_ativas":100}})
+    assert fichas_dos_bairros(p["resumos"],p["fichas"],[s])==[g]
+    assert selecionar_resumos(p["resumos"],[s],["Concluído"])==[]
+    assert len(agrupar_acompanhamentos(p["resumos"])["Em andamento"])==1
+    copia=recorte_relatorio(p,[],[g])
+    assert not copia["resumos"] and len(copia["fichas"])==1
+    assert copia["fichas"][0]["bairros"]==["Itararé II","Outro"]
+    copia["fichas"][0]["detalhes"]["economias_ativas"]=999
+    assert p["fichas"][1]["detalhes"]["economias_ativas"]==100
