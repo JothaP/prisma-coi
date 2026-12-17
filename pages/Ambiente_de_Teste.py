@@ -27,163 +27,10 @@ from farol_eventos_relatorio_integrado import (
 )
 
 PASTEL = [255, 169, 139, 172]
-CABECALHO_PONTOS = [
-    "Nº da O.S",
-    "Matrícula",
-    "Cidade",
-    "Bairro",
-    "Latitude",
-    "Longitude",
-    "Status OS",
-    "Dt. Emissão",
-    "Serviço Executado",
-    "Endereço",
-]
-
-
-def chave_os(reg):
-    numero = normalizar_texto(reg.get("Nº da O.S"))
-    if numero:
-        return "OS:" + numero
-    base = "|".join(normalizar_texto(reg.get(c, "")) for c in CABECALHO_PONTOS)
-    return "HASH:" + hashlib.sha1(base.encode()).hexdigest()
-
-
-def quadro(valores, colunas):
-    if not valores:
-        raise ValueError("Base sem cabeçalho")
-    aliases = {normalizar_cabecalho(c): c for c in colunas}
-    aliases.update({"LAT":"Latitude", "LON":"Longitude", "LONG":"Longitude",
-                    "PRESSAO":"Pressao_MCA", "MCA":"Pressao_MCA"})
-    cab = [aliases.get(normalizar_cabecalho(c)) for c in valores[0]]
-    if not set(colunas[:3]).issubset(cab):
-        raise ValueError("Campos obrigatórios ausentes")
-    return pd.DataFrame.from_records(
-        [{k:v for k,v in zip(cab, linha) if k} for linha in valores[1:] if any(linha)],
-        columns=colunas).fillna("")
-
-
-@st.cache_resource(ttl=300, show_spinner=False)
-def cliente_leitura():
-    import gspread
-    from google.oauth2.service_account import Credentials
-
-    conf = st.secrets["gcp_json"]
-    cliente = gspread.authorize(Credentials.from_service_account_info(
-        json.loads(conf) if isinstance(conf, str) else dict(conf),
-        scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"]))
-    return cliente
-
-
-def planilha_farol():
-    return cliente_leitura().open_by_key(st.secrets["farol_producao_spreadsheet_id"])
-
-
-@st.cache_data(ttl=60, max_entries=2, show_spinner=False)
-def pedidos_farol():
-    import gspread
-    from farol_coordenadas_os import NOME_ABA, interpretar_historico, aplicar_correcoes
-    farol = planilha_farol()
-    pedidos = quadro(farol.worksheet("PONTOS").get_all_values(),
-                     ["Cidade", "Bairro", "Dt. Emissão"] +
-                     [c for c in CABECALHO_PONTOS if c not in ("Cidade", "Bairro", "Dt. Emissão")])
-    try:
-        correcoes = interpretar_historico(farol.worksheet(NOME_ABA).get_all_values())
-    except gspread.WorksheetNotFound:
-        correcoes = {}
-    return aplicar_correcoes(pedidos, correcoes, chave_os)
-
-
-@st.cache_data(ttl=60, max_entries=2, show_spinner=False)
-def medidas_pressao():
-    from historico_pressao_supabase import combinar_modulo1
-    cliente = cliente_leitura()
-    planilha = cliente.open_by_key("15iN3YEGyxk3l1ZKaHJJp-BvTfVHqpd7gL1GX3RbAKUU")
-    valores, _ = combinar_modulo1(planilha.worksheet("baixa_pressao").get_all_values())
-    medidas = quadro(valores, ["Municipio", "Data", "Pressao_MCA", "Bairro", "Latitude", "Longitude", "ID"])
-    return medidas, datetime.now(ZoneInfo("America/Fortaleza"))
-
-
-@lru_cache(maxsize=8192)
-def dia_base(valor):
-    texto = str(valor).strip()
-    if not texto:
-        return None
-    numero = parse_float(texto)
-    if numero is not None and 20000 <= numero <= 90000:
-        return (pd.Timestamp("1899-12-30") + pd.Timedelta(days=int(numero))).date()
-    data = pd.to_datetime(texto, dayfirst=not (len(texto) >= 5 and texto[:4].isdigit()),
-                          errors="coerce")
-    return None if pd.isna(data) else data.date()
-
-
-def localizador(feicoes, municipio):
-    diretos, aliases, zonas = {}, {}, []
-    for item in feicoes:
-        if item.get("municipio") != municipio:
-            continue
-        nome = str(item.get("nome") or "").strip()
-        if not nome:
-            continue
-        diretos[limpar_nome_bairro(nome)] = nome
-        for alias in nomes_reconhecidos_feicao(item):
-            aliases.setdefault(alias, set()).add(nome)
-        for parte in item.get("aneis_por_poligono") or [[p] for p in item["poligonos"]]:
-            if not parte or len(parte[0]) < 3:
-                continue
-            p = parte[0]
-            area = abs(sum(x*b-y*a for (x,y),(a,b) in zip(p, p[1:]+p[:1])))
-            ys, xs = zip(*p)
-            zonas.append((area, min(ys), max(ys), min(xs), max(xs), nome, {"aneis_por_poligono":[parte]}))
-    zonas.sort(key=lambda z: z[0])
-
-    def localizar(reg):
-        lat, lon = parse_float(reg["Latitude"]), parse_float(reg["Longitude"])
-        if lat and lon:
-            for _, sul, norte, oeste, leste, nome, forma in zonas:
-                if sul <= lat <= norte and oeste <= lon <= leste and ponto_em_bairro(lat, lon, forma):
-                    return nome
-        chave = limpar_nome_bairro(reg["Bairro"])
-        opcoes = aliases.get(chave, set())
-        return diretos.get(chave) or (next(iter(opcoes)) if len(opcoes)==1 else None)
-    return localizar
-
-
-@st.cache_data(ttl=60, max_entries=16, show_spinner=False)
-def cruzar(_pedidos, _medidas, _feicoes, municipio, nomes, inicio, fim, versao):
-    pedidos, medidas, feicoes = _pedidos, _medidas, _feicoes
-    localizar = localizador(feicoes, municipio)
-    resumo = {n: {"protocolos":set(), "os":0, "baixas":0, "minima":None} for n in nomes}
-    sem_area = [0, 0]
-    for i, (base, cidade, data) in enumerate(((pedidos,"Cidade","Dt. Emissão"), (medidas,"Municipio","Data"))):
-        recorte = base.loc[base[cidade].map(normalizar_municipio) == municipio]
-        vistos = set()
-        for reg in recorte.to_dict("records"):
-            dia = dia_base(reg[data])
-            if dia is None or not inicio <= dia <= fim:
-                continue
-            if i:
-                pressao = parse_float(str(reg["Pressao_MCA"]).lower().removesuffix("mca").strip())
-                if pressao is None or not 0 <= pressao < 10:
-                    continue
-            else:
-                chave = chave_os(reg)
-                if chave in vistos:
-                    continue
-            nome = localizar(reg)
-            if nome not in resumo:
-                sem_area[i] += 1
-                continue
-            r = resumo[nome]
-            if i:
-                r["baixas"] += 1
-                r["minima"] = pressao if r["minima"] is None else min(r["minima"], pressao)
-            else:
-                vistos.add(chave)
-                r["os"] += 1
-                if chave.startswith("OS:"):
-                    r["protocolos"].add(chave[3:])
-    return resumo, sem_area
+from direcionamento_dados import (
+    bases, pedidos_farol, planilha_farol, cruzar, dia_base, localizador,
+    preparar_mapa, grupo_pontos, PENDENTE,
+)
 
 
 @st.cache_data(ttl=45, max_entries=2, show_spinner=False)
@@ -306,28 +153,6 @@ CORES = {
 }
 
 
-def preparar_mapa(feicoes, municipio):
-    linhas = []
-    for item in feicoes:
-        if item.get("municipio") != municipio:
-            continue
-        nome = str(item.get("nome") or "").strip()
-        origem = item.get("aneis_mapa") or item.get("aneis_por_poligono") or [
-            [p] for p in item.get("poligonos", [])
-        ]
-        for parte in origem:
-            if not nome or not parte or len(parte[0]) < 3:
-                continue
-            aneis = [[[lon, lat] for lat, lon in anel] for anel in parte if len(anel) >= 3]
-            linhas.append({"bairro": nome, "poligono": aneis})
-    # O PyDeck prioriza a última feição desenhada. Subáreas ficam sobre os bairros.
-    def area_externa(linha):
-        anel = linha["poligono"][0]
-        return abs(sum(x * b - y * a for (x, y), (a, b) in zip(anel, anel[1:] + anel[:1])))
-
-    return sorted(linhas, key=area_externa, reverse=True)
-
-
 def enquadramento(linhas):
     pontos = [p for linha in linhas for p in linha["poligono"][0]]
     xs, ys = zip(*pontos)
@@ -382,7 +207,6 @@ def listar_pontos(resumo, sinalizados, estados, campo):
 
 import re
 
-PENDENTE = "Pendente de direcionamento"
 FASES = [PENDENTE, "Programado", "Em rota", "Em execução", "Aguardando resultado", "Em recuperação", "Concluído"]
 ICONES = {
     "EMEC": ("#ffbd38","#ca5504","#813005","M14 2 4 14h7l-1 8 10-12h-7Z"),
@@ -624,13 +448,9 @@ def cartao(lista, indice, usuario, municipio):
                         st.rerun()
 
 
-def grupo_pontos(usuario, municipio):
-    return st.session_state.setdefault("pd_comunicados", {}).setdefault((usuario,municipio), [])
-
-
 @st.dialog("Pontos de Atenção Operacionais", width="large")
 def janela_pontos(usuario, municipio, nomes):
-    exigir_acesso_modulo("teste")
+    exigir_acesso_modulo("teste", montar_alertas=False)
     salvos = grupo_pontos(usuario, municipio)
     prefixo = f"pd_import_{usuario}_{municipio}"
     modo = st.radio("Operação", ["Importar comunicado","Revisar registros"], horizontal=True, key=prefixo+"_modo")
@@ -713,7 +533,7 @@ def marcador_ponto(geom, nome, itens, pendente=False):
 
 @st.fragment(run_every=60)
 def painel():
-    exigir_acesso_modulo("teste")
+    exigir_acesso_modulo("teste", montar_alertas=False)
     if st.button("← Voltar ao Menu Principal", key="laboratorio_voltar_menu"):
         st.switch_page("app.py")
     st.caption("PRISMA COI   /   AMBIENTE DE TESTE")
@@ -725,13 +545,21 @@ def painel():
         st.error("Nenhum bairro carregado. Confira os arquivos em geodados/municipios.")
         return
     a, b = st.columns([1, 2])
-    municipio = a.selectbox("Município", cidades, index=cidades.index("TERESINA") if "TERESINA" in cidades else 0)
+    destino = st.session_state.pop("pd_destino_alerta", None)
+    if destino and destino[0] in cidades:
+        st.session_state["pd_municipio"] = destino[0]
+    if st.session_state.get("pd_municipio") not in cidades:
+        st.session_state["pd_municipio"] = "TERESINA" if "TERESINA" in cidades else cidades[0]
+    municipio = a.selectbox("Município", cidades, key="pd_municipio")
     linhas = preparar_mapa(feicoes, municipio)
     nomes = sorted({linha["bairro"] for linha in linhas})
     if not nomes:
         st.warning("Não há polígonos disponíveis para este município.")
         return
     campo = f"pd_bairro_{municipio}"
+    if destino and destino[0] == municipio and destino[1] in nomes:
+        st.session_state[campo] = destino[1]
+        st.session_state["pd_foco_alerta"] = destino
     bairro = b.selectbox("Bairro", nomes, index=None, placeholder="Pesquise ou clique no mapa", key=campo)
     usuario = str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", ""))
     estados = dict.fromkeys(nomes, "Sem registro")
@@ -741,9 +569,8 @@ def painel():
     if tem_acesso_modulo("1") and tem_acesso_modulo("3"):
         try:
             with st.spinner("Consultando reclamações e medições..."):
-                pedidos = pedidos_farol()
-                medidas, hora = medidas_pressao()
-                resumo, sem_area = cruzar(pedidos, medidas, feicoes, municipio, nomes, hoje, hoje, hora.isoformat())
+                pedidos, medidas, hora, versao = bases()
+                resumo, sem_area = cruzar(pedidos, medidas, feicoes, municipio, nomes, hoje, hoje, versao)
         except Exception:
             import logging
             logging.exception("Falha na leitura integrada do Painel de Direcionamento")
@@ -773,6 +600,10 @@ def painel():
             por_bairro.setdefault(r["Bairro"], []).append(r)
     for n, itens in por_bairro.items():
         estados[n] = "A direcionar" if any(i["Status"]==PENDENTE for i in itens) else "Direcionado"
+    recorrentes = st.session_state.get("pd_alertas", {}).get("recorrentes", set())
+    for nome in sinalizados:
+        if estados[nome] == "Resolvido" and (municipio, nome) in recorrentes:
+            estados[nome] = "A direcionar"
     pintados = sinalizados | set(por_bairro)
     colunas = st.columns(4)
     for col, (titulo, valor) in zip(colunas, [
@@ -836,10 +667,15 @@ def painel():
             camadas.append(pdk.Layer("IconLayer", id="equipes", data=pins,
                 get_position="posicao", get_icon="icone", get_pixel_offset="deslocamento",
                 get_size="tamanho", size_units="'pixels'", billboard=True, pickable=True))
-        deck = pdk.Deck(layers=camadas, initial_view_state=enquadramento(linhas),
+        foco = st.session_state.get("pd_foco_alerta")
+        if foco != (municipio, bairro):
+            st.session_state.pop("pd_foco_alerta", None)
+            foco = None
+        recorte = [l for l in linhas if l["bairro"] == bairro] if foco else linhas
+        deck = pdk.Deck(layers=camadas, initial_view_state=enquadramento(recorte),
                         map_provider="carto", map_style="light",
                         tooltip={"text": "{bairro}\n{status}"})
-        chave = f"pd_mapa_v2_{municipio}"
+        chave = f"pd_mapa_v2_{municipio}" + (f"_alerta_{bairro}" if foco else "")
         ordem = tuple(l["bairro"] for l in linhas)
         st.pydeck_chart(deck, height=530, key=chave, selection_mode="single-object",
                         on_select=lambda: selecionar_mapa(chave, campo, ordem, tuple(p["bairro"] for p in pins)))
@@ -869,7 +705,7 @@ def painel():
                         protocolos = resumo[bairro]["protocolos"]
                     else:
                         localizar = localizador(feicoes, municipio)
-                        protocolos = {normalizar_texto(r["Nº da O.S"]) for r in pedidos_farol().to_dict("records")
+                        protocolos = {normalizar_texto(r["Nº da O.S"]) for r in pedidos_farol()[0].to_dict("records")
                                       if normalizar_municipio(r["Cidade"]) == municipio
                                       and dia_base(r["Dt. Emissão"]) == hoje and localizar(r) == bairro}
                     notas, avisos = observacoes_bairro(feicoes, bairro, municipio, protocolos, hoje)

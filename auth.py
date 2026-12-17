@@ -18,7 +18,7 @@ _PULSO_SESSAO="120s"
 def _limpar():
     for k in (
         "prisma_tokens", "prisma_ultima_validacao", "prisma_usuario_id",
-        "prisma_permissoes", "prisma_erro_temporario",
+        "prisma_permissoes", "prisma_erro_temporario", "pd_alertas", "pd_destino_alerta", "pd_foco_alerta",
     ):
         st.session_state.pop(k, None)
     for k in ("autenticado", "perfil", "modulos", "usuario_logado"):
@@ -141,10 +141,27 @@ def verificar_autenticacao(forcar=False):
 
 
 @st.fragment(run_every=_PULSO_SESSAO)
-def monitorar_sessao_autenticada():
+def _pulso_autenticado():
     """Mantém a renovação/validação em abas abertas sem rerun do módulo."""
     if not verificar_autenticacao():
         st.rerun(scope="app")
+
+
+def monitorar_sessao_autenticada():
+    _pulso_autenticado()
+    # O painel e os diálogos revalidam o acesso dentro de fragmentos.
+    # A central deve ser montada uma única vez, na página principal.
+    try:
+        from streamlit.runtime.scriptrunner import get_script_run_ctx
+        ctx = get_script_run_ctx()
+        if ctx and (getattr(ctx, "current_fragment_id", None) or "pd_central" in getattr(ctx, "widget_user_keys_this_run", ())):
+            return
+        if tem_acesso_modulo("teste"):
+            from alertas_direcionamento import central
+            central()
+    except Exception:
+        import logging
+        logging.exception("Não foi possível montar a central de alertas")
 
 
 @st.fragment(run_every=_PULSO_SESSAO)
@@ -199,7 +216,7 @@ def pode_executar_acao(modulo,acao):
         and st.session_state.get("prisma_permissoes",{}).get((str(modulo),"visualizar"),False)
     )
 
-def exigir_acesso_modulo(modulo):
+def exigir_acesso_modulo(modulo, *, montar_alertas=True):
     if not verificar_autenticacao():
         if sessao_temporariamente_indisponivel():
             exibir_sessao_indisponivel()
@@ -215,7 +232,10 @@ def exigir_acesso_modulo(modulo):
             exibir_sessao_indisponivel()
         st.error("Você não possui autorização para acessar este módulo.")
         st.stop()
-    monitorar_sessao_autenticada()
+    if montar_alertas:
+        monitorar_sessao_autenticada()
+    else:
+        _pulso_autenticado()
 
 def exigir_acao(modulo,acao):
     if not pode_executar_acao(modulo,acao):
