@@ -1,10 +1,4 @@
-"""Cópia funcional em leitura do Farol M3 para testes cartográficos PyDeck.
-
-Não substitui a página de produção. Entradas de escrita são intencionalmente
-bloqueadas enquanto não houver persistência de laboratório independente.
-O único tipo de mapa interativo é PyDeck; Folium serve como estrutura
-cartográfica interna e para renderização de PDFs existentes.
-"""
+"""Cópia de consulta do M3 com simulações locais."""
 import io
 import csv
 import json
@@ -47,7 +41,7 @@ from reportlab.graphics.shapes import Drawing, Circle, String, Rect, PolyLine
 from reportlab.pdfbase.ttfonts import TTFont
 
 from google.oauth2.service_account import Credentials
-from farol_pydeck_compat import st_folium
+from streamlit_folium import st_folium
 from branca.element import Element
 
 # Importações de módulos auxiliares na raiz do repositório Streamlit.
@@ -56,7 +50,7 @@ if _RAIZ_IMPORT not in sys.path:
     sys.path.insert(0, _RAIZ_IMPORT)
 
 from auth import verificar_autenticacao, tem_acesso_modulo, pode_executar_acao
-from farol_pydeck_aux import (
+from farol_graficos_temporarios import (
     data_hoje as dia_graficos, indice_do_dia, salvar_grafico, excluir_grafico,
     chave_logger, rotulo_logger, filtrar_loggers,
 )
@@ -67,6 +61,7 @@ from integracao_acompanhamento_producao import (
     contar_vinculos_ativos_por_ficha,
 )
 from farol_acomp_supabase_backend import fonte_supabase
+from farol_recipientes_identidade import reconhecer_recipientes
 from farol_limpeza_acompanhamentos import excluir_fichas_acompanhamento_admin
 from farol_ocorrencias_persistentes import resumir_eventos_concentracoes
 from farol_vinculos_os_manuais import (
@@ -90,12 +85,11 @@ from farol_coordenadas_os import (
     registrar_correcao,
 )
 from acompanhamento_operacional_farol import popup_acompanhamento_farol
-from farol_pydeck_seletor_coordenadas import selecionar_coordenadas
 # ============================================================
 # CONFIGURAÇÃO
 # ============================================================
 
-# A configuração da página é realizada pelo Ambiente de Teste.
+from farol_pydeck_seletor_coordenadas import selecionar_coordenadas
 
 from auth import exigir_acesso_modulo as _prisma_exigir_acesso
 _prisma_exigir_acesso("teste")
@@ -111,9 +105,6 @@ if PERFIL_FAROL not in {"admin", "usuario", "operador"}:
     st.error("Seu perfil não está autorizado a acessar o Farol Operacional.")
     st.stop()
 
-# A base conectada é a de produção. NÃO autorizar alterações por esta cópia.
-# A interface consultiva completa permanece disponível, mas sem executar
-# mutações nas tabelas Supabase, planilhas Google ou fichas em produção.
 PODE_EDITAR_FAROL = False
 
 def exigir_edicao_farol():
@@ -136,7 +127,6 @@ if not ID_PLANILHA_ACOMP or ID_PLANILHA_ACOMP == SPREADSHEET_ID:
 # Remove sinalizadores de navegação da versão antiga (tela com abas).
 # Eles podem sobreviver na sessão após a implantação de uma nova versão.
 st.session_state.pop("farol_pydeck_lab_exibir_acompanhamento", None)
-# Não apagar chaves de navegação de produção ao abrir o laboratório.
 
 NOME_ABA_POCOS = "POCOS"
 NOME_ABA_LOGGERS = "LOGGERS"
@@ -488,6 +478,9 @@ def obter_cliente_google():
     _exigir_permissao_m3()
     return _cliente_sheets_readonly()
 
+def obter_planilha_para_escrita(spreadsheet_id):
+    raise PermissionError("Gravação bloqueada no laboratório.")
+
 
 @st.cache_data(ttl=300, max_entries=2, show_spinner=False)
 def carregar_regionais_api_modulo5():
@@ -515,8 +508,8 @@ def obter_planilha(spreadsheet_id):
     return planilha
 
 
-def obter_aba(nome, cabecalho):
-    planilha = obter_planilha(SPREADSHEET_ID)
+def obter_aba(nome, cabecalho, *, planilha_escrita=None):
+    planilha = planilha_escrita or obter_planilha(SPREADSHEET_ID)
     if planilha.id != SPREADSHEET_ID:
         st.error("Conexão bloqueada: planilha diferente da configurada para o Farol.")
         st.stop()
@@ -724,7 +717,7 @@ def registrar_atualizacao_base(tipo):
     if tipo not in {"PONTOS", "EVENTOS"}:
         raise ValueError("Tipo de base desconhecido.")
     autor = responsavel_importacao_farol()
-    planilha = obter_planilha(SPREADSHEET_ID)
+    planilha = obter_planilha_para_escrita(SPREADSHEET_ID)
     try:
         aba = planilha.worksheet(NOME_ABA_ATUALIZACOES)
     except gspread.WorksheetNotFound:
@@ -788,7 +781,6 @@ def exibir_atualizacoes_abaixo_mapa():
 
 
 def limpar_dados_operacionais_admin():
-    """Proteção adicional: limpeza nunca permitida no Ambiente de Teste."""
     exigir_edicao_farol()
     if not verificar_autenticacao() or str(st.session_state.get("perfil", "")).strip().lower() != "admin" or not pode_executar_acao("3", "excluir"):
         raise PermissionError("Somente administradores podem limpar os dados operacionais.")
@@ -819,9 +811,6 @@ def limpar_dados_operacionais_admin():
 
 @st.dialog("🗑️ Limpar dados operacionais")
 def modal_limpar_dados_operacionais():
-    if not PODE_EDITAR_FAROL:
-        st.error("A limpeza de dados da produção não está disponível no Ambiente de Teste.")
-        return
     if str(st.session_state.get("perfil", "")).strip().lower() != "admin" or not verificar_autenticacao():
         st.error("Operação exclusiva do administrador.")
         st.stop()
@@ -904,8 +893,8 @@ def modal_limpar_dados_operacionais():
                     )
 
 
-def garantir_cabecalho_exato(nome, cabecalho):
-    aba = obter_aba(nome, cabecalho)
+def garantir_cabecalho_exato(nome, cabecalho, *, planilha_escrita=None):
+    aba = obter_aba(nome, cabecalho, planilha_escrita=planilha_escrita)
     valores = aba.get_all_values()
     if not valores:
         if PODE_EDITAR_FAROL:
@@ -928,16 +917,47 @@ def append_dataframe(nome, cabecalho, df):
 
 def substituir_aba(nome, cabecalho, df):
     exigir_edicao_farol()
-    aba = garantir_cabecalho_exato(nome, cabecalho)
+    # Nunca usar o cliente de leitura em cache para substituir PONTOS/EVENTOS.
+    # Uma credencial nova é criada com os escopos de edição requeridos.
+    planilha_escrita = obter_planilha_para_escrita(SPREADSHEET_ID)
+    aba = garantir_cabecalho_exato(
+        nome, cabecalho, planilha_escrita=planilha_escrita
+    )
     df = df.reindex(columns=cabecalho).fillna("")
-    linhas = [cabecalho] + [[limpar_valor(v) for v in row] for row in df.itertuples(index=False, name=None)]
-    aba.clear()
-    aba.resize(rows=max(1000, len(linhas) + 20), cols=max(len(cabecalho) + 5, 20))
+    linhas = [cabecalho] + [
+        [limpar_valor(v) for v in row]
+        for row in df.itertuples(index=False, name=None)
+    ]
+    # Se faltar espaço, apenas EXPANDIR antes de gravar. Não apagar ou
+    # reduzir a aba antes de provar que o token pode fazer uma atualização.
+    linhas_alvo = max(1000, len(linhas) + 20)
+    colunas_alvo = max(len(cabecalho) + 5, 20)
+    if aba.row_count < linhas_alvo or aba.col_count < colunas_alvo:
+        aba.resize(
+            rows=max(aba.row_count, linhas_alvo),
+            cols=max(aba.col_count, colunas_alvo),
+        )
     # PONTOS: RAW preserva o ponto decimal como texto literal.
-    # USER_ENTERED interpreta o ponto como separador de milhar em planilhas pt-BR,
-    # convertendo -5.038017 em -5.038.017 e invalidando a coordenada.
+    # USER_ENTERED interpreta o ponto como separador de milhar em pt-BR.
     modo_escrita = "RAW" if nome == NOME_ABA_PONTOS else "USER_ENTERED"
     aba.update("A1", linhas, value_input_option=modo_escrita)
+
+    # Somente DEPOIS de atualizar os registros, remover o conteúdo antigo
+    # fora do novo retângulo. Erros de OAuth durante o update não deixam
+    # a planilha vazia, como ocorria quando aba.clear() vinha primeiro.
+    from gspread.utils import rowcol_to_a1
+    intervalos_excedentes = []
+    if len(linhas) < aba.row_count:
+        intervalos_excedentes.append(
+            f"A{len(linhas) + 1}:{rowcol_to_a1(aba.row_count, aba.col_count)}"
+        )
+    if len(cabecalho) < aba.col_count:
+        intervalos_excedentes.append(
+            f"{rowcol_to_a1(1, len(cabecalho) + 1)}:"
+            f"{rowcol_to_a1(len(linhas), aba.col_count)}"
+        )
+    if intervalos_excedentes:
+        aba.batch_clear(intervalos_excedentes)
     invalidar_cache()
 
 
@@ -2677,7 +2697,7 @@ def eventos_georreferenciados(eventos, bairros_kmz):
         cidade_bairro = normalizar_municipio(bairro.get("municipio", ""))
         for nome in nomes_reconhecidos_feicao(bairro):
             indice.setdefault((cidade_bairro, nome), []).append(bairro)
-    for _, evento in eventos.iterrows():
+    for indice_evento, (_, evento) in enumerate(eventos.iterrows()):
         # Eventos encerrados permanecem na base, mas não geram feições no mapa.
         categoria_status, _ = classificar_status_evento(evento.get("Status", ""))
         if categoria_status == "Finalizado":
@@ -2711,6 +2731,9 @@ def eventos_georreferenciados(eventos, bairros_kmz):
                 saida.append({
                     "bairro": bairro,
                     "nome_area_evento": nome,
+                    # Chave interna consumida pelo PyDeck para dissolver áreas
+                    # da mesma linha de EVENTOS; o desenho Folium não a utiliza.
+                    "chave_evento_mapa": indice_evento,
                     "evento": evento.to_dict(),
                     "parcial": area["parcial"],
                     "categoria": categoria,
@@ -3684,6 +3707,31 @@ def mapa_exclusivo_concentracao(concentracao, os_grupo, ativos):
     return mapa
 
 
+def vinculo_recipiente_para_relatorio(concentracao):
+    """Resolve a etiqueta persistente para PDF, inclusive após troca de O.S.
+
+    A referência da ficha só é passada após reconciliação exclusiva na
+    montagem do Farol. Nunca grava ou atribui uma ficha nova.
+    """
+    chave = str(concentracao.get("CHAVE_ACOMPANHAMENTO", "") or "")
+    vinculos = listar_vinculos()
+    exato = next(
+        (v for v in vinculos if str(v.get("chave", "")) == chave), None
+    ) if chave else None
+    if exato:
+        return exato
+    id_etiqueta = str(
+        concentracao.get("FICHA_ACOMPANHAMENTO_ID", "") or ""
+    ).strip()
+    if not id_etiqueta or id_etiqueta.casefold() in {"nan", "none"}:
+        return None
+    anterior = next(
+        (v for v in vinculos
+         if str(v.get("evento_id", "")) == id_etiqueta), None
+    )
+    return dict(anterior, chave=chave) if anterior else None
+
+
 def secao_pdf_acompanhamento(concentracao, largura=26.6*cm):
     """Acompanhamento compacto abaixo da ficha com mapa, sem alterar a cartografia.
 
@@ -3691,8 +3739,7 @@ def secao_pdf_acompanhamento(concentracao, largura=26.6*cm):
     Histórico de movimentações não é incluído no PDF, liberando espaço
     para a descrição e para as evidências dos loggers.
     """
-    chave = str(concentracao.get("CHAVE_ACOMPANHAMENTO", "") or "")
-    vinculo = next((v for v in listar_vinculos() if v["chave"] == chave), None) if chave else None
+    vinculo = vinculo_recipiente_para_relatorio(concentracao)
     dados = dados_acompanhamento().get(str(vinculo["evento_id"])) if vinculo else None
 
     azul = colors.HexColor("#193C65")
@@ -3784,10 +3831,7 @@ def secao_pdf_acompanhamento(concentracao, largura=26.6*cm):
 
 def texto_acompanhamento_relatorio(concentracao):
     """Consulta em tempo de geração, sem reutilizar dados de sessão obsoletos."""
-    chave = str(concentracao.get("CHAVE_ACOMPANHAMENTO", "") or "")
-    if not chave:
-        return "Acompanhamento operacional: não iniciado."
-    vinculo = next((v for v in listar_vinculos() if v["chave"] == chave), None)
+    vinculo = vinculo_recipiente_para_relatorio(concentracao)
     if not vinculo:
         return "Acompanhamento operacional: não iniciado."
     dados = dados_acompanhamento().get(str(vinculo["evento_id"]))
@@ -4459,16 +4503,43 @@ def modal_importacao():
                     "na aba PONTOS, respeitando a janela móvel de 8 dias se o histórico estiver ativo."
                 )
                 if st.button("Importar O.S. para PONTOS", type="primary", key="btn_importar_os"):
-                    # Valida o lote completo ANTES de executar qualquer escrita.
-                    if ler_controle_historico_v2().get("ativo") == "SIM":
-                        preparados = validar_importacao_diaria_v2(preparados)
-                    inseridas, total = upsert_pontos(preparados)
-                    registrar_atualizacao_base("PONTOS")
-                    st.success(
-                        f"Importação concluída: {inseridas:,} O.S. únicas processadas "
-                        f"de {len(arquivos_os)} arquivo(s). PONTOS contém {total:,} registros."
-                    )
-                    st.rerun()
+                    etapa_importacao_os = "validação do histórico"
+                    try:
+                        # Valida o lote completo ANTES de executar qualquer escrita.
+                        if ler_controle_historico_v2().get("ativo") == "SIM":
+                            preparados = validar_importacao_diaria_v2(preparados)
+                        etapa_importacao_os = "gravação de PONTOS"
+                        inseridas, total = upsert_pontos(preparados)
+                        etapa_importacao_os = "registro da última atualização"
+                        registrar_atualizacao_base("PONTOS")
+                    except gspread.exceptions.APIError as erro_google:
+                        if "insufficient authentication scopes" in str(erro_google).lower():
+                            st.error(
+                                "O Google Sheets recusou uma operação de escrita: "
+                                "HTTP 403 — escopos de autenticação insuficientes."
+                            )
+                            st.info(
+                                "O código já solicita escopos de escrita. Verifique a "
+                                "credencial gcp_json no painel Secrets do Streamlit Cloud, "
+                                "se a conta de serviço continua autorizada na planilha "
+                                "do Farol e reinicie a aplicação após corrigir as "
+                                "credenciais. Não compartilhe o conteúdo de gcp_json."
+                            )
+                        else:
+                            st.error(f"Erro de comunicação com o Google Sheets: {erro_google}")
+                        st.caption(f"Operação interrompida em: {etapa_importacao_os}.")
+                        if etapa_importacao_os != "validação do histórico":
+                            st.warning(
+                                "Antes de repetir a importação, confira a aba PONTOS: "
+                                "a gravação pode ter sido parcial ou concluída antes "
+                                "da falha de uma operação subsequente."
+                            )
+                    else:
+                        st.success(
+                            f"Importação concluída: {inseridas:,} O.S. únicas processadas "
+                            f"de {len(arquivos_os)} arquivo(s). PONTOS contém {total:,} registros."
+                        )
+                        st.rerun()
             except Exception as erro:
                 st.error(f"Erro no lote de O.S.: {erro}")
 
@@ -5453,16 +5524,16 @@ def renderizar_painel_acionamentos_farol(municipios, bairros, total_os):
 
     st.markdown("""
         <style>
-        .st-key-farol_acionamentos_lateral .stButton > button {
+        .st-key-farol_pydeck_lab_acionamentos_lateral .stButton > button {
             text-align: left; justify-content: flex-start;
             min-height: 1.85rem; padding: .16rem .27rem;
             line-height: 1.12; font-size: .75rem;
             font-weight: 600; border-radius: 4px;
         }
-        .st-key-farol_acionamentos_lateral .stButton > button:hover {
+        .st-key-farol_pydeck_lab_acionamentos_lateral .stButton > button:hover {
             color: #0A35B8; background: rgba(13, 67, 190, .07);
         }
-        .st-key-farol_acionamentos_lateral [data-testid="stHorizontalBlock"] {gap: .28rem;}
+        .st-key-farol_pydeck_lab_acionamentos_lateral [data-testid="stHorizontalBlock"] {gap: .28rem;}
         </style>
     """, unsafe_allow_html=True)
 
@@ -5569,24 +5640,19 @@ def renderizar_painel_acionamentos_farol(municipios, bairros, total_os):
 # INTERFACE
 # ============================================================
 
-# Mapas operacionais NATIVOS PyDeck (não instanciam Folium).
-# Os mapas de PDF e o seletor de coordenadas permanecem na camada de
-# compatibilidade, preservando os demais fluxos de consulta.
-from farol_pydeck_nativo import (
-    criar_mapa as criar_mapa_nativo_pydeck,
-    criar_mapa_panorama_v2 as criar_panorama_nativo_pydeck,
-    COR_RAIO_OS, FUNDO_RAIO_OS, focar_concentracao,
-)
-criar_mapa = criar_mapa_nativo_pydeck
-criar_mapa_panorama_v2 = criar_panorama_nativo_pydeck
+def exibir_mapa_pydeck_teste(mapa, versao_foco=0, altura=650):
+    """Mantém as seleções do laboratório separadas do M3."""
+    from farol_pydeck_compat import st_folium as renderizar_pydeck
+    return renderizar_pydeck(
+        mapa, width=None, height=altura,
+        returned_objects=["last_object_clicked", "last_object_clicked_tooltip"],
+        key="farol_pydeck_lab_m3_pydeck_unificado",
+        versao_foco=int(versao_foco),
+    )
 
-st.title("🧪 Farol Operacional — PyDeck")
-st.caption("Ambiente de Teste: interface integral de consulta do Módulo 3 com mapa WebGL.")
-st.warning(
-    "O laboratório consulta os mesmos dados operacionais, mas as ações que "
-    "gravariam em produção estão bloqueadas. O Farol M3 permanece inalterado. "
-    "A edição no teste exigirá uma base de dados isolada."
-)
+
+st.title("🧪 Farol Operacional — Ambiente de Teste")
+st.caption("Dados do Módulo 3 em modo de leitura. As simulações ficam nesta sessão.")
 
 # Carregamento automático de polígonos de todos os municípios disponíveis.
 # A ausência de arquivo geográfico é normal e não gera avisos no mapa.
@@ -5692,7 +5758,7 @@ if historico_v2_ativo:
 # ============================================================
 
 with st.sidebar:
-    st.markdown("### 🧪 Farol PyDeck — Ambiente de Teste")
+    st.markdown("### 🧪 Farol — Ambiente de Teste")
     st.markdown("### 🧭 Navegação")
     if "farol_pydeck_lab_tela" not in st.session_state:
         st.session_state["farol_pydeck_lab_tela"] = "mapa"
@@ -5743,7 +5809,7 @@ with st.sidebar:
         st.session_state["farol_pydeck_lab_tela"] = "cadastros"
         st.rerun()
     if not PODE_EDITAR_FAROL:
-        st.caption("🔒 Perfil Operador: somente visualização e downloads.")
+        st.caption("🔒 Ambiente de Teste: somente visualização e downloads.")
 
     st.divider()
     st.markdown("### 📅 Calendário")
@@ -5786,6 +5852,22 @@ with st.sidebar:
                     st.error(f"Não foi possível ativar o histórico: {erro}")
     st.divider()
     st.markdown("### ⚙️ Configuração")
+    # Motor nativo WebGL por padrão; o Folium antigo permanece acessível
+    # imediatamente, sem trocar de página, importar ou alterar bases.
+    if st.session_state.get("farol_pydeck_lab_m3_motor_mapa", "PyDeck") not in ("PyDeck", "Folium"):
+        st.session_state["farol_pydeck_lab_m3_motor_mapa"] = "PyDeck"
+    motor_mapa = st.radio(
+        "Motor cartográfico",
+        options=("PyDeck", "Folium"),
+        index=0, horizontal=True,
+        key="farol_pydeck_lab_m3_motor_mapa",
+        help="PyDeck é o padrão. Use Folium para retornar ao mapa anterior sem perder dados.",
+    )
+    if motor_mapa == "PyDeck":
+        st.caption("⚡ PyDeck ativo · mapa WebGL contínuo.")
+    else:
+        st.caption("↩️ Folium ativo · modo cartográfico anterior.")
+
     raio_operacional = st.number_input(
         "Raio operacional (m)", min_value=50, max_value=5000,
         value=RAIO_OPERACIONAL_PADRAO, step=50,
@@ -5800,19 +5882,29 @@ with st.sidebar:
         f"mínimo de {minimo_os} O.S. por concentração."
     )
 
-    # O PyDeck não transmite o viewport ao Python durante zoom/pan.
-    # Não reativar a sincronização legada do Folium: ela causava reruns.
-    sincronizar_mapa_pdf = False
-    st.caption(
-        "🖱️ Zoom e arrasto são locais no navegador. "
-        "O PDF continua disponível sem sincronização automática do enquadramento."
-    )
+    # Desativado por padrão: o navegador move o mapa sem enviar centro/zoom
+    # ao Python a cada arrasto. Ative apenas para registrar o enquadramento
+    # exato que será usado no relatório PDF.
+    if motor_mapa == "Folium":
+        sincronizar_mapa_pdf = st.checkbox(
+            "Sincronizar enquadramento para PDF",
+            value=False,
+            key="farol_pydeck_lab_sincronizar_mapa_pdf",
+            help="Ative antes de ajustar o mapa para o PDF. Enquanto ativo, arrastar/zoom pode recarregar a página.",
+        )
+        if sincronizar_mapa_pdf:
+            st.caption("Modo PDF ativo: centro e zoom serão registrados. Para navegar sem recarregamentos, desmarque esta opção.")
+    else:
+        # st.pydeck_chart não envia a câmera ao Python. Os PDFs permanecem
+        # no renderizador cartográfico original, centrados na concentração.
+        sincronizar_mapa_pdf = False
+        st.caption("PDF preservado: o PyDeck não sincroniza zoom/arrasto com o relatório. Para enquadramento manual exato, selecione Folium.")
 
     mensagem_limpeza = st.session_state.pop("farol_pydeck_lab_mensagem_limpeza", None)
     if mensagem_limpeza:
         st.success(mensagem_limpeza)
     espaco_relatorio_operacional = st.empty()
-    if PERFIL_FAROL == "admin" and PODE_EDITAR_FAROL:
+    if PODE_EDITAR_FAROL and PERFIL_FAROL == "admin":
         if st.button("🗑️ Limpar dados (opção de incluir fichas)",
                      width="stretch", key="abrir_limpeza_farol"):
             modal_limpar_dados_operacionais()
@@ -5857,39 +5949,68 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
         df_pontos.reindex(columns=["Cidade", "Bairro"], fill_value="")
     )
     _tempo_resumo_acionamentos = tempo_execucao.perf_counter() - _inicio_resumo_acionamentos
-    eventos_mapeados, eventos_sem_geometria = [], []
-    st.subheader("🗺️ Farol PyDeck — mapa operacional contínuo")
+    eventos_mapeados, eventos_sem_geometria = [], []  # V2: eventos geográficos somente no detalhe
+    st.subheader(
+        "🗺️ Farol Operacional — PyDeck" if motor_mapa == "PyDeck"
+        else "🗺️ Farol V2 — Panorama e concentrações"
+    )
 
     st.caption("Eventos: vermelho = em andamento · amarelo = programado · verde = finalizado · cinza = outro status. "
                "As áreas destacadas representam os bairros inteiros dos arquivos geográficos, inclusive quando o evento informa impacto parcial.")
 
     if df_pontos.empty:
         st.warning("A aba PONTOS ainda não possui dados.")
-        ativos_pocos = df_pocos
-        ativos_loggers = df_loggers
+        ativos_pocos = ativos_pocos_cidade
+        ativos_loggers = ativos_loggers_cidade
         col_mapa_vazio, col_acionamentos_vazio = st.columns([4.15, 1.65], gap="small")
         with col_mapa_vazio:
-            mapa = criar_mapa(
-                bairros, df_pontos, ativos_pocos, ativos_loggers,
-                pd.DataFrame(), pd.DataFrame(), mostrar_bairros=bool(bairros),
-                eventos_mapeados=eventos_mapeados,
-            )
-            if st.session_state.get("farol_pydeck_lab_foco_concentracao"):
-                lat_foco, lon_foco = st.session_state["farol_pydeck_lab_foco_concentracao"]
-                mapa.location = [lat_foco, lon_foco]
-                mapa.options["zoom"] = 15
-                mapa.fit_bounds([[lat_foco - .007, lon_foco - .007], [lat_foco + .007, lon_foco + .007]])
-            estado_mapa = st_folium(
-                mapa, width=None, height=650,
-                returned_objects=[],
-                key="farol_pydeck_lab_mapa_unificado",
-            )
+            pydeck_vazio_indisponivel = False
+            if motor_mapa == "PyDeck":
+                try:
+                    from farol_m3_pydeck_integracao import (
+                        preparar_mapa_pydeck,
+                    )
+                    mapa_vazio_pydeck = preparar_mapa_pydeck(
+                        bairros, df_pontos, ativos_pocos, ativos_loggers,
+                        pd.DataFrame(), pd.DataFrame(), eventos_mapeados,
+                        raio_concentracao, raio_operacional,
+                    )
+                    exibir_mapa_pydeck_teste(
+                        mapa_vazio_pydeck,
+                        versao_foco=st.session_state.get(
+                            "farol_pydeck_lab_m3_pydeck_versao_foco", 0
+                        ),
+                    )
+                except Exception:
+                    import logging
+                    logging.exception("Falha no mapa PyDeck sem O.S. do Módulo 3")
+                    st.warning(
+                        "Mapa PyDeck indisponível neste carregamento. "
+                        "Exibindo Folium como contingência."
+                    )
+                    pydeck_vazio_indisponivel = True
+            if motor_mapa == "Folium" or pydeck_vazio_indisponivel:
+                mapa = criar_mapa(
+                    bairros, df_pontos, ativos_pocos, ativos_loggers,
+                    pd.DataFrame(), pd.DataFrame(), mostrar_bairros=bool(bairros),
+                    eventos_mapeados=eventos_mapeados,
+                )
+                if st.session_state.get("farol_pydeck_lab_foco_concentracao"):
+                    lat_foco, lon_foco = st.session_state["farol_pydeck_lab_foco_concentracao"]
+                    mapa.location = [lat_foco, lon_foco]
+                    mapa.options["zoom"] = 15
+                    mapa.fit_bounds([[lat_foco - .007, lon_foco - .007], [lat_foco + .007, lon_foco + .007]])
+                estado_mapa = st_folium(
+                    mapa, width=None, height=650,
+                    returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
+                    key="farol_pydeck_lab_mapa_principal",
+                )
+                if sincronizar_mapa_pdf and estado_mapa:
+                    if estado_mapa.get("center") is not None:
+                        st.session_state["farol_pydeck_lab_ultimo_centro_mapa"] = estado_mapa["center"]
+                    if estado_mapa.get("zoom") is not None:
+                        st.session_state["farol_pydeck_lab_ultimo_zoom_mapa"] = estado_mapa["zoom"]
             exibir_atualizacoes_abaixo_mapa()
-            if sincronizar_mapa_pdf and estado_mapa:
-                if estado_mapa.get("center") is not None:
-                    st.session_state["farol_pydeck_lab_ultimo_centro_mapa"] = estado_mapa["center"]
-                if estado_mapa.get("zoom") is not None:
-                    st.session_state["farol_pydeck_lab_ultimo_zoom_mapa"] = estado_mapa["zoom"]
         with col_acionamentos_vazio:
             renderizar_painel_acionamentos_farol(
                 _resumo_cidades, _resumo_bairros, _total_acionamentos
@@ -6026,14 +6147,10 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                     else:
                         st.warning("Mais de uma O.S. com este número. Confira o período.")
 
-        # As O.S. e as concentrações compartilham a mesma cena cartográfica.
-        st.caption(
-            "O.S. individuais: azul = reclamação; laranja = informação 146005. "
-            "Bandeiras roxas = concentrações; gotas azuis = poços/ativos; "
-            "ícones laranja = loggers. Áreas coloridas = eventos; "
-            "polígonos cinza = bairros. Clique em uma O.S. para abrir seu raio "
-            "operacional e visualizar os equipamentos próximos."
-        )
+        # As O.S. são exibidas no panorama independentemente de agrupamentos.
+        st.caption("Panorama: O.S. individuais (azul = reclamação; laranja = informação 146005), "
+                   "concentrações e áreas de eventos. Clique em uma O.S. para analisar o raio operacional; "
+                   "clique no centro de uma concentração para abrir seu detalhamento.")
         _inicio_renderizacao = tempo_execucao.perf_counter()
         # A seleção anterior pode ter deixado um ID em sessão mesmo quando
         # o dia consultado já não contém nenhuma concentração.
@@ -6054,206 +6171,417 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
 
         col_mapa_farol, col_acionamentos_farol = st.columns([4.15, 1.65], gap="small")
         with col_mapa_farol:
-            # Mapa SEM modos: a mesma cena PyDeck é preservada ao selecionar
-            # O.S., concentrações, poços ou loggers. Só o painel muda.
-            mapa = criar_mapa(
-                bairros_panorama, analise, df_pocos, df_loggers,
-                concentracoes, proximidades,
-                mostrar_bairros=True,
-                eventos_mapeados=eventos_panorama,
-                raio_circulo=raio_concentracao,
-                rotulos_equipamentos=True,
-            )
-
-            # Somente o clique na bandeira da concentração agenda um novo
-            # enquadramento. Abrir fichas, detalhes, camadas ou selecionar O.S.
-            # não modifica a câmera por iniciativa do backend.
-            codigo_foco_icone = st.session_state.get(
-                "farol_pydeck_lab_foco_icone_concentracao", ""
-            )
-            if codigo_foco_icone and not focar_concentracao(
-                mapa, concentracoes, codigo_foco_icone, zoom=15
-            ):
-                st.session_state.pop("farol_pydeck_lab_foco_icone_concentracao", None)
-
-            if os_aberta is not None:
-                # Destaca o raio sem substituir o mapa completo e, sobretudo,
-                # sem fit_bounds/zoom automático que tiraria o usuário do local.
-                lat_foco = normalizar_coordenada(os_aberta.get("Latitude"), "lat")
-                lon_foco = normalizar_coordenada(os_aberta.get("Longitude"), "lon")
-                if lat_foco is not None and lon_foco is not None:
-                    from farol_pydeck_estilos import icone_svg
-                    mapa.raios.append({
-                        "latitude": float(lat_foco), "longitude": float(lon_foco),
-                        "radius": float(raio_operacional),
-                        "cor": COR_RAIO_OS, "preenchimento": FUNDO_RAIO_OS,
-                        "grupo": "Raio da O.S.",
-                        "titulo": "Raio operacional da O.S.",
-                    })
-                    mapa.pontos.append({
-                        "latitude": float(lat_foco), "longitude": float(lon_foco),
-                        "titulo": f"O.S. {os_aberta.get('Nº da O.S', '—')} — em análise",
-                        "grupo": "O.S. analisada",
-                        "detalhe": f"Raio operacional de {int(raio_operacional)} m",
-                        "camada": "O.S. em análise",
-                        "icone": icone_svg("os_em_analise"),
-                        "cor": COR_RAIO_OS,
-                    })
-
-            estado_mapa = st_folium(
-                mapa, width=None, height=650,
-                returned_objects=["last_object_clicked", "last_object_clicked_tooltip"],
-                key="farol_pydeck_lab_mapa_unificado",
-                versao_foco=st.session_state.get(
-                    "farol_pydeck_lab_foco_icone_versao", 0
-                ),
-            )
-            objeto = (estado_mapa or {}).get("objeto_selecionado")
-            if isinstance(objeto, dict):
-                camada = str((estado_mapa or {}).get("tipo_objeto") or "")
-                codigo = str(objeto.get("codigo_concentracao") or "").strip()
-                numero = str(objeto.get("numero_os") or "").strip()
-                token = (camada, codigo, numero, objeto.get("latitude"), objeto.get("longitude"))
-                if token != st.session_state.get("farol_pydeck_lab_ultima_selecao_mapa"):
-                    st.session_state["farol_pydeck_lab_ultima_selecao_mapa"] = token
-                    if camada in {"Concentrações", "Outras concentrações"} and codigo in codigos_validos:
-                        st.session_state["farol_pydeck_lab_v2_concentracao"] = codigo
-                        # Mantém o cartão/ficha sem carregar detalhes pesados.
-                        st.session_state["farol_pydeck_lab_v2_detalhe_aberto"] = ""
-                        st.session_state["farol_pydeck_lab_concentracao_expandida"] = codigo
-                        if focar_concentracao(mapa, concentracoes, codigo, zoom=15):
-                            # Uma nova chave só para o gráfico força a câmera
-                            # focar o centro da concentração. A chave das
-                            # caixas de camadas fica estável.
-                            st.session_state[
-                                "farol_pydeck_lab_foco_icone_concentracao"
-                            ] = codigo
-                            st.session_state["farol_pydeck_lab_foco_icone_versao"] = (
-                                st.session_state.get(
-                                    "farol_pydeck_lab_foco_icone_versao", 0
-                                ) + 1
+            usar_folium_neste_ciclo = motor_mapa == "Folium"
+            if not usar_folium_neste_ciclo:
+                try:
+                    # Integração isolada: importação, fichas, correções e PDFs
+                    # continuam utilizando os serviços originais do Módulo 3.
+                    from farol_m3_pydeck_integracao import (
+                        preparar_mapa_pydeck,
+                        interpretar_selecao_pydeck,
+                    )
+                    foco_codigo = st.session_state.get("farol_pydeck_lab_m3_pydeck_codigo_foco", "")
+                    if foco_codigo not in codigos_validos:
+                        foco_codigo = ""
+                        st.session_state.pop("farol_pydeck_lab_m3_pydeck_codigo_foco", None)
+                    mapa_webgl = preparar_mapa_pydeck(
+                        bairros_panorama, analise, df_pocos, df_loggers,
+                        concentracoes, proximidades, eventos_panorama,
+                        raio_concentracao, raio_operacional,
+                        os_em_analise=os_aberta, codigo_foco=foco_codigo,
+                    )
+                    estado_pydeck = exibir_mapa_pydeck_teste(
+                        mapa_webgl, versao_foco=st.session_state.get(
+                            "farol_pydeck_lab_m3_pydeck_versao_foco", 0
+                        ),
+                    )
+                    clique_pydeck = interpretar_selecao_pydeck(
+                        estado_pydeck, codigos_validos
+                    )
+                    if (clique_pydeck is not None and
+                            clique_pydeck["token"] != st.session_state.get(
+                                "farol_pydeck_lab_m3_pydeck_ultima_selecao"
+                            )):
+                        st.session_state["farol_pydeck_lab_m3_pydeck_ultima_selecao"] = (
+                            clique_pydeck["token"]
+                        )
+                        if clique_pydeck["tipo"] == "concentracao":
+                            codigo = clique_pydeck["codigo"]
+                            st.session_state["farol_pydeck_lab_v2_concentracao"] = codigo
+                            st.session_state["farol_pydeck_lab_v2_detalhe_aberto"] = ""
+                            st.session_state["farol_pydeck_lab_concentracao_expandida"] = codigo
+                            st.session_state["farol_pydeck_lab_m3_pydeck_codigo_foco"] = codigo
+                            st.session_state["farol_pydeck_lab_m3_pydeck_versao_foco"] = (
+                                st.session_state.get("farol_pydeck_lab_m3_pydeck_versao_foco", 0) + 1
                             )
-                            # Permite focar novamente o MESMO ícone após o
-                            # operador mover o mapa para outro local.
-                            st.session_state.pop(
-                                "farol_pydeck_lab_ultima_selecao_mapa", None
-                            )
+                            st.session_state.pop("farol_pydeck_lab_m3_pydeck_ultima_selecao", None)
                             st.rerun()
-                    elif camada == "O.S." and numero:
-                        # O protocolo, não a proximidade de quatro metros,
-                        # identifica a O.S. clicada; evita colisões nos pontos.
-                        encontrados = analise.loc[
-                            analise["Nº da O.S"].fillna("").astype(str).str.strip() == numero
-                        ]
-                        if not encontrados.empty:
-                            chave_nova = chave_ponto(encontrados.iloc[0])
-                            st.session_state["farol_pydeck_lab_v2_os_selecionada"] = chave_nova
-                            if st.session_state.get("farol_pydeck_lab_v2_os_raio_aberto") != chave_nova:
-                                st.session_state["farol_pydeck_lab_v2_os_raio_aberto"] = chave_nova
-                                st.session_state["farol_pydeck_lab_mapa_unificado_ativar_raio_os"] = True
-                                # O mapa já foi montado neste ciclo. Um único
-                                # rerun aplica o raio novo; o token evita loop.
-                                st.rerun()
-                    elif camada in {"Poço / Ativo", "Logger", "Eventos de desabastecimento", "Limites dos bairros"}:
-                        st.session_state["farol_pydeck_lab_elemento_inspecionado"] = {
-                            "titulo": str(objeto.get("titulo") or ""),
-                            "grupo": str(objeto.get("grupo") or camada),
-                            "detalhe": str(objeto.get("detalhe") or ""),
-                        }
+                        elif clique_pydeck["tipo"] == "os":
+                            encontrados = analise.loc[
+                                analise["Nº da O.S"].fillna("").astype(str).str.strip()
+                                == clique_pydeck["numero"]
+                            ]
+                            if not encontrados.empty:
+                                # O marcador fornece a posição para desempatar
+                                # protocolos repetidos sem inferência espacial.
+                                if len(encontrados) > 1:
+                                    lat_clique, lon_clique = clique_pydeck["token"][3:]
+                                    if lat_clique is not None and lon_clique is not None:
+                                        dist = (
+                                            (pd.to_numeric(encontrados["Latitude"], errors="coerce") - float(lat_clique)).abs()
+                                            + (pd.to_numeric(encontrados["Longitude"], errors="coerce") - float(lon_clique)).abs()
+                                        )
+                                        encontrados = encontrados.loc[[dist.idxmin()]]
+                                chave_nova = chave_ponto(encontrados.iloc[0])
+                                st.session_state["farol_pydeck_lab_v2_os_selecionada"] = chave_nova
+                                if st.session_state.get("farol_pydeck_lab_v2_os_raio_aberto") != chave_nova:
+                                    st.session_state["farol_pydeck_lab_v2_os_raio_aberto"] = chave_nova
+                                    st.session_state["farol_pydeck_lab_m3_pydeck_unificado_ativar_raio_os"] = True
+                                    st.rerun()
+                        elif clique_pydeck["tipo"] == "elemento":
+                            st.session_state["farol_pydeck_lab_m3_pydeck_elemento"] = clique_pydeck
 
-            selecionada = str(st.session_state.get("farol_pydeck_lab_v2_concentracao", "") or "")
-            os_selecionada = localizar_os_por_chave(
-                analise, st.session_state.get("farol_pydeck_lab_v2_os_selecionada", "")
-            )
-            st.caption(
-                "Mapa contínuo: zoom/arrasto no navegador sem recarregar o script. "
-                "Seleções e alterações de camadas podem atualizar os painéis Python."
-            )
-            if os_selecionada is not None:
-                numero_os = str(os_selecionada.get("Nº da O.S", "") or "—")
-                st.info(
-                    f"**O.S. {numero_os} selecionada** · "
-                    f"{os_selecionada.get('Cidade', '—')} · "
-                    f"{os_selecionada.get('Bairro', '—')} · "
-                    f"{os_selecionada.get('Status OS', '—')}"
-                )
-                chave_os = chave_ponto(os_selecionada)
-                if st.button(
-                    "🧪 Simular correção desta O.S.",
-                    key="farol_pydeck_lab_coord_sim_abrir_selecionada",
-                ):
-                    origem_selecionada = localizar_os_por_chave(
-                        df_pontos_importados, chave_os
-                    )
-                    modal_simular_correcao_coordenadas_os(
-                        os_selecionada, origem_selecionada or os_selecionada
-                    )
-                raio_ativo = str(st.session_state.get("farol_pydeck_lab_v2_os_raio_aberto", "")) == chave_os
-                if st.button(
-                    "Ocultar raio operacional da O.S." if raio_ativo
-                    else f"📍 Mostrar raio operacional de {int(raio_operacional)} m",
-                    key="farol_pydeck_lab_alternar_raio_os",
-                ):
-                    if raio_ativo:
-                        st.session_state.pop("farol_pydeck_lab_v2_os_raio_aberto", None)
-                    else:
-                        st.session_state["farol_pydeck_lab_v2_os_raio_aberto"] = chave_os
-                        st.session_state["farol_pydeck_lab_mapa_unificado_ativar_raio_os"] = True
-                    st.rerun()
-                if raio_ativo:
-                    lat_os = normalizar_coordenada(os_selecionada.get("Latitude"), "lat")
-                    lon_os = normalizar_coordenada(os_selecionada.get("Longitude"), "lon")
-                    if lat_os is not None and lon_os is not None:
-                        raio_os = int(raio_operacional)
-                        pocos_os = ativos_proximos_os(df_pocos, lat_os, lon_os, raio_os)
-                        loggers_os = ativos_proximos_os(df_loggers, lat_os, lon_os, raio_os)
-                        pontos_entorno = ordens_proximas_os(analise, lat_os, lon_os, raio_os)
-                        m1, m2, m3 = st.columns(3)
-                        m1.metric("O.S. no raio", len(pontos_entorno))
-                        m2.metric("Poços / ativos", len(pocos_os))
-                        m3.metric("Loggers", len(loggers_os))
-                        with st.expander("Equipamentos no raio operacional", expanded=True):
-                            if not pocos_os.empty:
-                                st.dataframe(
-                                    pocos_os.reindex(columns=[
-                                        "IDENTIFICACAO_ATIVO", "NOME_POCO", "MUNICIPIO",
-                                        "_DISTANCIA_M"
-                                    ]), hide_index=True, width="stretch",
-                                )
-                            if not loggers_os.empty:
-                                st.dataframe(
-                                    loggers_os.reindex(columns=[
-                                        "IDENTIFICACAO_ATIVO", "ENDERECO", "MUNICIPIO",
-                                        "_DISTANCIA_M"
-                                    ]), hide_index=True, width="stretch",
-                                )
-                            if pocos_os.empty and loggers_os.empty:
-                                st.caption("Nenhum equipamento cadastrado no raio.")
-
-            if selecionada:
-                c_selecionada = concentracoes.loc[
-                    concentracoes["ID_CONCENTRACAO"].astype(str) == selecionada
-                ]
-                if not c_selecionada.empty:
-                    conc = c_selecionada.iloc[0]
-                    st.info(
-                        f"**Concentração {selecionada}** · "
-                        f"{int(conc['QTD_OS'])} O.S. · "
-                        f"{int(conc['QTD_MATRICULAS'])} matrícula(s) · "
-                        f"{conc.get('BAIRROS', '')}"
-                    )
                     st.caption(
-                        "O detalhamento completo e a ficha permanecem na lista "
-                        "de concentrações abaixo. A seleção não altera o enquadramento."
+                        "Mapa PyDeck contínuo: clique em uma concentração para "
+                        "focar ou em uma O.S. para mostrar seu raio operacional."
                     )
+                    os_selecionada = localizar_os_por_chave(
+                        analise, st.session_state.get("farol_pydeck_lab_v2_os_selecionada", "")
+                    )
+                    if os_selecionada is not None:
+                        numero_os = str(os_selecionada.get("Nº da O.S", "") or "—")
+                        st.info(
+                            f"**O.S. {numero_os} selecionada** · "
+                            f"{os_selecionada.get('Cidade', '—')} · "
+                            f"{os_selecionada.get('Bairro', '—')}"
+                        )
+                        chave_os = chave_ponto(os_selecionada)
+                        if PODE_EDITAR_FAROL and st.button(
+                            "✏️ Corrigir localização desta O.S.",
+                            key="farol_pydeck_lab_m3_pydeck_corrigir_os",
+                        ):
+                            origem = localizar_os_por_chave(df_pontos_importados, chave_os)
+                            modal_corrigir_localizacao_os(
+                                os_selecionada, origem or os_selecionada,
+                                correcoes_coordenadas_os.get(chave_os),
+                            )
+                        raio_ativo = (
+                            st.session_state.get("farol_pydeck_lab_v2_os_raio_aberto") == chave_os
+                        )
+                        if st.button(
+                            "Ocultar raio operacional da O.S." if raio_ativo
+                            else f"📍 Mostrar raio operacional de {int(raio_operacional)} m",
+                            key="farol_pydeck_lab_m3_pydeck_alternar_raio_os",
+                        ):
+                            if raio_ativo:
+                                st.session_state.pop("farol_pydeck_lab_v2_os_raio_aberto", None)
+                            else:
+                                st.session_state["farol_pydeck_lab_v2_os_raio_aberto"] = chave_os
+                                st.session_state["farol_pydeck_lab_m3_pydeck_unificado_ativar_raio_os"] = True
+                            st.rerun()
+                        if raio_ativo:
+                            lat_os = normalizar_coordenada(os_selecionada.get("Latitude"), "lat")
+                            lon_os = normalizar_coordenada(os_selecionada.get("Longitude"), "lon")
+                            if lat_os is not None and lon_os is not None:
+                                raio_os = int(raio_operacional)
+                                pocos_os = ativos_proximos_os(df_pocos, lat_os, lon_os, raio_os)
+                                loggers_os = ativos_proximos_os(df_loggers, lat_os, lon_os, raio_os)
+                                pontos_entorno = ordens_proximas_os(
+                                    analise, lat_os, lon_os, raio_os
+                                )
+                                m1, m2, m3 = st.columns(3)
+                                m1.metric("O.S. no raio", len(pontos_entorno))
+                                m2.metric("Poços / ativos", len(pocos_os))
+                                m3.metric("Loggers", len(loggers_os))
+                                with st.expander("📍 Equipamentos no raio"):
+                                    if not pocos_os.empty:
+                                        st.dataframe(pocos_os, hide_index=True, width="stretch")
+                                    if not loggers_os.empty:
+                                        st.dataframe(loggers_os, hide_index=True, width="stretch")
+                                    if pocos_os.empty and loggers_os.empty:
+                                        st.info("Nenhum poço, ativo ou logger no raio.")
+                    exibir_atualizacoes_abaixo_mapa()
+                except Exception:
+                    import logging
+                    logging.exception("Erro do PyDeck no Módulo 3; mantendo Folium")
+                    st.error(
+                        "Falha ao renderizar o PyDeck. Folium exibido como "
+                        "contingência neste carregamento. Consulte os logs."
+                    )
+                    usar_folium_neste_ciclo = True
+            if usar_folium_neste_ciclo:
+                if os_aberta is not None:
+                    lat_os = normalizar_coordenada(os_aberta.get("Latitude"), "lat")
+                    lon_os = normalizar_coordenada(os_aberta.get("Longitude"), "lon")
+                    numero_os = str(os_aberta.get("Nº da O.S", "") or "—")
+                    st.markdown(f"### 📍 O.S. {numero_os} — Análise operacional individual")
+                    if PODE_EDITAR_FAROL and st.button(
+                        "✏️ Corrigir localização desta O.S.",
+                        key="farol_pydeck_lab_v2_editar_os_raio",
+                    ):
+                        chave_os = chave_ponto(os_aberta)
+                        ponto_original = localizar_os_por_chave(
+                            df_pontos_importados, chave_os
+                        )
+                        modal_corrigir_localizacao_os(
+                            os_aberta, ponto_original or os_aberta,
+                            correcoes_coordenadas_os.get(chave_os),
+                        )
+                    if st.button("⬅️ Voltar ao panorama", key="farol_pydeck_lab_v2_voltar_os"):
+                        st.session_state.pop("farol_pydeck_lab_v2_os_raio_aberto", None)
+                        st.session_state.pop("farol_pydeck_lab_v2_os_selecionada", None)
+                        # Nova instância: descarta último clique antigo no marcador.
+                        st.session_state["farol_pydeck_lab_v2_panorama_versao"] = (
+                            st.session_state.get("farol_pydeck_lab_v2_panorama_versao", 0) + 1
+                        )
+                        st.rerun()
 
-            inspecao = st.session_state.get("farol_pydeck_lab_elemento_inspecionado", {})
-            if inspecao:
-                st.caption(
-                    f"Elemento inspecionado: {inspecao.get('titulo', '')} · "
-                    f"{inspecao.get('grupo', '')} · {inspecao.get('detalhe', '')}"
-                )
-            exibir_atualizacoes_abaixo_mapa()
+                    raio_os = int(raio_operacional)
+                    pocos_os = ativos_proximos_os(df_pocos, lat_os, lon_os, raio_os)
+                    loggers_os = ativos_proximos_os(df_loggers, lat_os, lon_os, raio_os)
+                    pontos_entorno = ordens_proximas_os(analise, lat_os, lon_os, raio_os)
+                    cidade_os = normalizar_municipio(os_aberta.get("Cidade", ""))
+                    bairros_os = bairros_dos_municipios(bairros, {cidade_os} if cidade_os else set())
+                    eventos_os = [e for e in eventos_mapeados_todos
+                                  if normalizar_municipio(e["bairro"].get("municipio", "")) == cidade_os]
+                    mapa = criar_mapa(
+                        bairros_os, pontos_entorno, pocos_os, loggers_os,
+                        pd.DataFrame(columns=CABECALHO_CONCENTRACOES), pd.DataFrame(),
+                        mostrar_bairros=True, eventos_mapeados=eventos_os,
+                        rotulos_equipamentos=True,
+                        ponto_foco_operacional=os_aberta, raio_foco_operacional=raio_os,
+                    )
+                    delta_lat = raio_os / 111320.0
+                    delta_lon = raio_os / (111320.0 * max(.2, math.cos(math.radians(lat_os))))
+                    mapa.fit_bounds([[lat_os - delta_lat, lon_os - delta_lon],
+                                     [lat_os + delta_lat, lon_os + delta_lon]],
+                                    padding=(35, 35))
+                    estado_mapa = st_folium(
+                        mapa, width=None, height=650,
+                        returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
+                        key="farol_pydeck_lab_v2_mapa_raio_os",
+                    )
+                    if sincronizar_mapa_pdf and estado_mapa:
+                        if estado_mapa.get("center") is not None:
+                            st.session_state["farol_pydeck_lab_ultimo_centro_mapa"] = estado_mapa["center"]
+                        if estado_mapa.get("zoom") is not None:
+                            st.session_state["farol_pydeck_lab_ultimo_zoom_mapa"] = estado_mapa["zoom"]
+                    st.caption(f"Raio operacional de {raio_os} m centrado na O.S. {numero_os}; "
+                               "as concentrações não são recalculadas nem alteradas.")
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("O.S. no raio", len(pontos_entorno))
+                    m2.metric("Poços / ativos no raio", len(pocos_os))
+                    m3.metric("Loggers no raio", len(loggers_os))
+                    with st.expander("📍 Equipamentos e ativos identificados no raio", expanded=True):
+                        if pocos_os.empty and loggers_os.empty:
+                            st.info(f"Nenhum poço, ativo ou logger cadastrado a até {raio_os} m da O.S.")
+                        if not pocos_os.empty:
+                            st.markdown("**Poços / Ativos**")
+                            tabela_pocos = pocos_os[["IDENTIFICACAO_ATIVO", "NOME_POCO", "MUNICIPIO", "_DISTANCIA_M"]].copy()
+                            tabela_pocos.columns = ["Identificação", "Nome", "Município", "Distância (m)"]
+                            st.dataframe(tabela_pocos, hide_index=True, width="stretch")
+                        if not loggers_os.empty:
+                            st.markdown("**Loggers**")
+                            tabela_loggers = loggers_os[["IDENTIFICACAO_ATIVO", "ENDERECO", "MUNICIPIO", "_DISTANCIA_M"]].copy()
+                            tabela_loggers.columns = ["Identificação", "Endereço", "Município", "Distância (m)"]
+                            st.dataframe(tabela_loggers, hide_index=True, width="stretch")
+                elif selecionada:
+                    c_atual = concentracoes.loc[concentracoes["ID_CONCENTRACAO"].astype(str) == selecionada].iloc[0]
+                    st.markdown(f"### 📍 {selecionada} — Detalhamento operacional")
+                    if st.button("⬅️ Voltar ao panorama", key="farol_pydeck_lab_v2_voltar"):
+                        st.session_state["farol_pydeck_lab_v2_concentracao"] = ""
+                        st.session_state["farol_pydeck_lab_concentracao_expandida"] = ""
+                        st.session_state["farol_pydeck_lab_v2_panorama_versao"] = (
+                            st.session_state.get("farol_pydeck_lab_v2_panorama_versao", 0) + 1
+                        )
+                        st.rerun()
+                    grupo_atual = pontos_cluster.loc[pontos_cluster["_grupo"] == c_atual["GRUPO"]].copy()
+                    lat_c, lon_c = float(c_atual["LATITUDE"]), float(c_atual["LONGITUDE"])
+
+                    # Exibir as demais concentrações cujos círculos se tocam ou ficam
+                    # muito próximos. A proximidade é VISUAL: não altera a formação,
+                    # a numeração nem as contagens das concentrações originais.
+                    raio_feicao = float(raio_concentracao)
+                    tolerancia_vizinhanca_m = 75.0
+                    cidades_atual = {
+                        normalizar_texto(x) for x in grupo_atual["Cidade"].dropna().astype(str)
+                        if str(x).strip()
+                    } if "Cidade" in grupo_atual.columns else set()
+                    concentracoes_visiveis = [c_atual]
+                    for _, candidata in concentracoes.iterrows():
+                        if str(candidata["ID_CONCENTRACAO"]) == selecionada:
+                            continue
+                        # Não aproximar concentrações de municípios distintos.
+                        grupo_candidata = pontos_cluster.loc[
+                            pontos_cluster["_grupo"] == candidata["GRUPO"]
+                        ]
+                        cidades_candidata = {
+                            normalizar_texto(x) for x in grupo_candidata["Cidade"].dropna().astype(str)
+                            if str(x).strip()
+                        } if "Cidade" in grupo_candidata.columns else set()
+                        if cidades_atual and cidades_candidata and not (cidades_atual & cidades_candidata):
+                            continue
+                        distancia = distancia_metros(lat_c, lon_c, candidata["LATITUDE"], candidata["LONGITUDE"])
+                        if distancia is not None and distancia <= 2 * raio_feicao + tolerancia_vizinhanca_m:
+                            concentracoes_visiveis.append(candidata)
+
+                    concentracoes_detalhe = pd.DataFrame(concentracoes_visiveis)
+                    ids_detalhe = set(concentracoes_detalhe["ID_CONCENTRACAO"].astype(str))
+                    vizinhas = [str(c["ID_CONCENTRACAO"]) for c in concentracoes_visiveis[1:]]
+
+                    # Inclui os pontos das concentrações vizinhas e O.S. no entorno,
+                    # sem carregar as O.S. do município inteiro.
+                    raio_visual = max(raio_feicao * 1.5, 650.0)
+                    lat_os = pd.to_numeric(analise["Latitude"], errors="coerce").to_numpy(dtype=float)
+                    lon_os = pd.to_numeric(analise["Longitude"], errors="coerce").to_numpy(dtype=float)
+                    mascara_os = np.zeros(len(analise), dtype=bool)
+                    for c in concentracoes_visiveis:
+                        lat_ref = math.radians(float(c["LATITUDE"]))
+                        lon_ref = math.radians(float(c["LONGITUDE"]))
+                        dlat = np.radians(lat_os) - lat_ref
+                        dlon = np.radians(lon_os) - lon_ref
+                        h = (np.sin(dlat / 2) ** 2
+                             + np.cos(lat_ref) * np.cos(np.radians(lat_os)) * np.sin(dlon / 2) ** 2)
+                        distancias = 2 * 6371000.0 * np.arcsin(np.sqrt(np.clip(h, 0, 1)))
+                        mascara_os |= np.isfinite(distancias) & (distancias <= raio_visual)
+                    pontos_mapa = analise.loc[mascara_os].copy()
+
+                    # Equipamentos próximos de TODAS as feições visíveis, sem mudar
+                    # os equipamentos vinculados ao painel da concentração principal.
+                    proximidades_atuais = proximidades.loc[
+                        proximidades["Concentração"].astype(str).isin(ids_detalhe)
+                    ].copy() if not proximidades.empty else proximidades.copy()
+                    def _ativos_detalhe(base, tipo):
+                        if base.empty or proximidades_atuais.empty:
+                            return base.iloc[0:0].copy()
+                        ids = set(proximidades_atuais.loc[
+                            proximidades_atuais["Tipo"] == tipo, "Identificação"
+                        ].fillna("").astype(str).map(normalizar_texto))
+                        return base.loc[base["IDENTIFICACAO_ATIVO"].fillna("").astype(str).map(normalizar_texto).isin(ids)].copy()
+                    ativos_pocos = _ativos_detalhe(df_pocos, "Poço / Ativo")
+                    ativos_loggers = _ativos_detalhe(df_loggers, "Logger")
+                    # O filtro opcional da cidade acrescenta equipamentos, sem duplicações.
+                    if not ativos_pocos_cidade.empty:
+                        ativos_pocos = df_pocos.loc[df_pocos.index.isin(ativos_pocos.index.union(ativos_pocos_cidade.index))].copy()
+                    if not ativos_loggers_cidade.empty:
+                        ativos_loggers = df_loggers.loc[df_loggers.index.isin(ativos_loggers.index.union(ativos_loggers_cidade.index))].copy()
+                    # Todas as feições dos bairros do município, não apenas as
+                    # próximas ao círculo ou com evento cadastrado.
+                    cidades_detalhe = municipios_por_concentracao.get(selecionada, set())
+                    bairros_detalhe = bairros_dos_municipios(bairros, cidades_detalhe)
+                    eventos_mapeados = [e for e in eventos_mapeados_todos
+                                        if normalizar_municipio(e["bairro"].get("municipio", "")) in cidades_detalhe]
+                    # As concentrações distantes permanecem identificadas com bandeira.
+                    # As vizinhas, cujos círculos se tocam, já são desenhadas completas.
+                    outras_concentracoes = concentracoes.loc[
+                        concentracoes["ID_CONCENTRACAO"].astype(str).map(
+                            lambda cod: cod not in ids_detalhe and bool(
+                                municipios_por_concentracao.get(cod, set()) & cidades_detalhe)
+                        )
+                    ].copy()
+                    mapa = criar_mapa(
+                        bairros_detalhe, pontos_mapa, ativos_pocos, ativos_loggers,
+                        concentracoes_detalhe,
+                        proximidades_atuais, mostrar_bairros=True,
+                        eventos_mapeados=eventos_mapeados,
+                        raio_circulo=raio_concentracao,
+                        outras_concentracoes=outras_concentracoes,
+                        rotulos_equipamentos=True,
+                    )
+                    # Ajusta o enquadramento para mostrar integralmente os círculos
+                    # próximos, com margem para O.S. e equipamentos.
+                    limites = []
+                    for c in concentracoes_visiveis:
+                        lat_ref, lon_ref = float(c["LATITUDE"]), float(c["LONGITUDE"])
+                        delta_lat = raio_visual / 111320.0
+                        delta_lon = raio_visual / (111320.0 * max(.2, math.cos(math.radians(lat_ref))))
+                        limites.extend([[lat_ref - delta_lat, lon_ref - delta_lon],
+                                        [lat_ref + delta_lat, lon_ref + delta_lon]])
+                    mapa.fit_bounds(limites, padding=(25, 25))
+                    estado_mapa = st_folium(
+                        mapa, width=None, height=650,
+                        returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
+                        key="farol_pydeck_lab_v2_mapa_detalhe",
+                    )
+                    st.caption(f"Mapa detalhado: {len(pontos_mapa)} O.S. na área, "
+                               f"{len(ativos_pocos)} poço(s)/ativo(s) e {len(ativos_loggers)} logger(s).")
+                    if vizinhas:
+                        st.info("Concentração(ões) próxima(s) também visível(is): "
+                                + ", ".join(vizinhas)
+                                + ". Os agrupamentos permanecem independentes; selecione outro registro na lista para analisar seus dados.")
+                else:
+                    # Panorama de consulta: nenhuma ferramenta de desenho ou união.
+                    mapa = criar_mapa_panorama_v2(
+                        concentracoes, raio_m=raio_concentracao,
+                        bairros=bairros_panorama, eventos_mapeados=eventos_panorama,
+                        pontos_os=analise,
+                    )
+                    estado_mapa = st_folium(
+                        mapa, width=None, height=650,
+                        returned_objects=["last_object_clicked", "last_object_clicked_tooltip"],
+                        key=f"farol_pydeck_lab_v2_mapa_panorama_{st.session_state.get('farol_pydeck_lab_v2_panorama_versao', 0)}",
+                    )
+                    clique = (estado_mapa or {}).get("last_object_clicked")
+                    tooltip_clique = str((estado_mapa or {}).get("last_object_clicked_tooltip") or "")
+                    if isinstance(clique, dict):
+                        lat_clique = parse_float(clique.get("lat"))
+                        lon_clique = parse_float(clique.get("lng"))
+                        melhor_concentracao, menor_centro = "", float("inf")
+                        if lat_clique is not None and lon_clique is not None and not concentracoes.empty:
+                            for _, centro in concentracoes.iterrows():
+                                d = distancia_metros(lat_clique, lon_clique,
+                                                     centro["LATITUDE"], centro["LONGITUDE"])
+                                if d is not None and d < menor_centro:
+                                    menor_centro, melhor_concentracao = d, str(centro["ID_CONCENTRACAO"])
+                        # O tooltip diferencia o centro da concentração de uma O.S.
+                        # espacialmente coincidente, se a versão do componente informar.
+                        if melhor_concentracao and menor_centro <= 4 and not tooltip_clique.startswith("O.S. "):
+                            st.session_state["farol_pydeck_lab_v2_concentracao"] = melhor_concentracao
+                            st.session_state["farol_pydeck_lab_v2_detalhe_aberto"] = melhor_concentracao
+                            st.session_state["farol_pydeck_lab_concentracao_expandida"] = melhor_concentracao
+                            st.session_state.pop("farol_pydeck_lab_v2_os_selecionada", None)
+                            st.rerun()
+                        os_clicada = localizar_os_clicada_panorama(estado_mapa, analise)
+                        if os_clicada is not None:
+                            st.session_state["farol_pydeck_lab_v2_os_selecionada"] = chave_ponto(os_clicada)
+
+                    os_selecionada = localizar_os_por_chave(
+                        analise, st.session_state.get("farol_pydeck_lab_v2_os_selecionada", "")
+                    )
+                    if os_selecionada is not None:
+                        numero_selecionado = str(os_selecionada.get("Nº da O.S", "") or "—")
+                        cidade_selecionada = str(os_selecionada.get("Cidade", "") or "—")
+                        bairro_selecionado = str(os_selecionada.get("Bairro", "") or "—")
+                        st.info(f"**O.S. selecionada:** {numero_selecionado} · "
+                                f"{cidade_selecionada} · {bairro_selecionado}")
+                        if PODE_EDITAR_FAROL and st.button(
+                            "✏️ Corrigir localização desta O.S.",
+                            key="farol_pydeck_lab_v2_editar_coordenada_os",
+                        ):
+                            chave_os = chave_ponto(os_selecionada)
+                            ponto_original = localizar_os_por_chave(
+                                df_pontos_importados, chave_os
+                            )
+                            modal_corrigir_localizacao_os(
+                                os_selecionada, ponto_original or os_selecionada,
+                                correcoes_coordenadas_os.get(chave_os),
+                            )
+                        if st.button(
+                            f"📍 Abrir raio operacional de {int(raio_operacional)} m desta O.S.",
+                            key="farol_pydeck_lab_v2_abrir_raio_os", type="primary",
+                        ):
+                            st.session_state["farol_pydeck_lab_v2_os_raio_aberto"] = chave_ponto(os_selecionada)
+                            st.session_state["farol_pydeck_lab_v2_concentracao"] = ""
+                            st.session_state["farol_pydeck_lab_v2_detalhe_aberto"] = ""
+                            st.session_state["farol_pydeck_lab_concentracao_expandida"] = ""
+                            st.rerun()
+                    # A lista tradicional de concentrações permanece abaixo do mapa.
+                exibir_atualizacoes_abaixo_mapa()
+                if sincronizar_mapa_pdf and estado_mapa and selecionada:
+                    if estado_mapa.get("center") is not None:
+                        st.session_state["farol_pydeck_lab_ultimo_centro_mapa"] = estado_mapa["center"]
+                    if estado_mapa.get("zoom") is not None:
+                        st.session_state["farol_pydeck_lab_ultimo_zoom_mapa"] = estado_mapa["zoom"]
 
         _inicio_painel_acionamentos = tempo_execucao.perf_counter()
         with col_acionamentos_farol:
@@ -6286,8 +6614,8 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                 )
                 st.caption(
                     f"Foram encontradas {len(analise)} O.S. com coordenadas válidas. "
-                    "Os pontos permanecem visíveis no mapa contínuo e cada O.S. pode "
-                    "ser analisada individualmente, mesmo sem concentração."
+                    "Os pontos permanecem visíveis no panorama e cada O.S. pode ser "
+                    "analisada individualmente, mesmo sem concentração."
                 )
         else:
             st.markdown("### 📋 Análise das Concentrações")
@@ -6424,6 +6752,36 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                         # apenas a leitura desta execução (sem duplicar ficha).
                         vinculos_acomp_visiveis[chave_nova] = vinculo_novo
 
+            # A ficha é a ETIQUETA do recipiente operacional. A mudança das
+            # O.S. não deve fazê-la parecer vazia. Recuperamos somente
+            # correspondências territoriais exclusivas e confiáveis, sem
+            # alterar um único registro de ficha, vínculo ou histórico.
+            recipientes_reconhecidos, recipientes_em_revisao = (
+                reconhecer_recipientes(
+                    contextos_ativos_acomp,
+                    list(vinculos_acomp_visiveis.values()),
+                    fichas_acomp_visiveis,
+                )
+                if erro_acomp_visivel is None else ({}, {})
+            )
+            for codigo_rec, prova in recipientes_reconhecidos.items():
+                contexto_rec = contextos_ativos_acomp[codigo_rec]
+                chave_rec = str(contexto_rec["chave"])
+                if chave_rec in vinculos_acomp_visiveis:
+                    continue
+                antigo = vinculos_acomp_visiveis.get(prova["chave_anterior"])
+                if not antigo:
+                    continue
+                # Vínculo virtual somente desta renderização. O ID salvo da
+                # ficha é mantido; não reescreve histórico nem duplica ficha.
+                vinculos_acomp_visiveis[chave_rec] = dict(
+                    antigo, chave=chave_rec,
+                    evento_id=prova["evento_id"],
+                    _recipiente_reconhecido=True,
+                    _prova_continuidade=prova["motivo"],
+                )
+                continuidades_pendentes.pop(codigo_rec, None)
+
             # Uma mesma ficha pode ter várias chaves HISTÓRICAS de O.S.,
             # mas só é compartilhada se pertencer a duas concentrações ativas.
             total_vinculos_por_ficha = contar_vinculos_ativos_por_ficha(
@@ -6501,6 +6859,20 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                         concentracoes.loc[concentracoes["ID_CONCENTRACAO"] == codigo, "CHAVE_ACOMPANHAMENTO"] = chave_acomp
                         resumo_pdf.loc[resumo_pdf["ID_CONCENTRACAO"] == codigo, "CHAVE_ACOMPANHAMENTO"] = chave_acomp
                         vinculo_acomp = vinculos_acomp_visiveis.get(chave_acomp)
+                        if vinculo_acomp and vinculo_acomp.get("_recipiente_reconhecido"):
+                            st.caption("🔖 Etiqueta da ficha preservada após alteração das O.S.")
+                        # PDF e relatório usam o mesmo ID da ficha já identificado,
+                        # mesmo se a chave dinâmica ainda não existe no banco.
+                        if vinculo_acomp:
+                            id_recipiente = str(vinculo_acomp.get("evento_id", ""))
+                            concentracoes.loc[
+                                concentracoes["ID_CONCENTRACAO"] == codigo,
+                                "FICHA_ACOMPANHAMENTO_ID",
+                            ] = id_recipiente
+                            resumo_pdf.loc[
+                                resumo_pdf["ID_CONCENTRACAO"] == codigo,
+                                "FICHA_ACOMPANHAMENTO_ID",
+                            ] = id_recipiente
                         resumo_pdf.loc[resumo_pdf["ID_CONCENTRACAO"] == codigo, "EVENTOS_RELACIONADOS"] = total_eventos
                         ficha_acomp = fichas_acomp_visiveis.get(str(vinculo_acomp.get("evento_id", ""))) if vinculo_acomp else None
                         compartilhada_antiga = bool(
@@ -6519,6 +6891,8 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                             indicador_nota = f"🔄 Em andamento — Ficha #{ficha_acomp['id']}"
                         elif vinculo_acomp:
                             indicador_nota = "Acompanhamento vinculado — ficha indisponível"
+                        elif str(codigo) in recipientes_em_revisao:
+                            indicador_nota = "⚠️ Identidade do recipiente requer revisão"
                         elif str(codigo) in continuidades_pendentes:
                             indicador_nota = "🔎 Ficha anterior identificada — continuidade pendente"
                         else:
@@ -6548,6 +6922,13 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                                     st.info(indicador_nota)
                                 else:
                                     st.success(indicador_nota)
+                            elif str(codigo) in recipientes_em_revisao:
+                                st.warning(
+                                    "Há mais de uma correspondência possível para a etiqueta "
+                                    "deste recipiente. As fichas antigas foram preservadas. "
+                                    "Não inicie outra ficha antes de revisar os vínculos: "
+                                    + recipientes_em_revisao[str(codigo)]
+                                )
                             elif str(codigo) in continuidades_pendentes:
                                 st.warning(
                                     "Foi identificada uma possível continuidade de ficha já existente. "
@@ -6593,13 +6974,16 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                             ) if PODE_EDITAR_FAROL else "📋 Consultar Acompanhamento"
                             if st.button(
                                 rotulo_acomp, key=f"farol_pydeck_lab_acomp_{abrangencia}_{codigo}",
-                                disabled=bool(erro_acomp_visivel) or str(codigo) in continuidades_pendentes,
+                                disabled=(bool(erro_acomp_visivel)
+                                          or str(codigo) in continuidades_pendentes
+                                          or str(codigo) in recipientes_em_revisao),
                             ):
                                 popup_acompanhamento_farol(
                                     contexto_popup, pode_editar=PODE_EDITAR_FAROL
                                 )
                             if (fontes_copia and PODE_EDITAR_FAROL
-                                    and str(codigo) not in continuidades_pendentes):
+                                    and str(codigo) not in continuidades_pendentes
+                                    and str(codigo) not in recipientes_em_revisao):
                                 if st.button(
                                     "📋 Copiar dados de outra concentração",
                                     key=f"farol_pydeck_lab_copiar_ficha_{abrangencia}_{codigo}",
@@ -6608,36 +6992,39 @@ if st.session_state.get("farol_pydeck_lab_tela", "mapa") == "mapa":
                                         dict(contexto_popup, abrir_copia=True),
                                         pode_editar=PODE_EDITAR_FAROL,
                                     )
+                            if motor_mapa == "PyDeck":
+                                rotulo_foco = (
+                                    "📌 Selecionar concentração no mapa contínuo"
+                                    if not mapa_ativo else "📌 Reenquadrar concentração no mapa"
+                                )
+                            else:
+                                rotulo_foco = (
+                                    "🗺️ Abrir mapa desta concentração"
+                                    if not mapa_ativo else "📍 Mapa desta concentração aberto"
+                                )
                             if st.button(
-                                "📌 Selecionar concentração no mapa contínuo"
-                                if not mapa_ativo else "📌 Reenquadrar concentração no mapa",
+                                rotulo_foco,
                                 key=f"farol_pydeck_lab_v2_foco_{abrangencia}_{codigo}",
+                                disabled=mapa_ativo and motor_mapa == "Folium",
                             ):
-                                # Mesmo enquadramento do clique no ícone: foco
-                                # pelo código e aproximação até zoom 15.
-                                # O botão permanece disponível para reenquadrar
-                                # a mesma concentração após zoom/arrasto manual.
-                                if focar_concentracao(
-                                    mapa, concentracoes, codigo_texto, zoom=15
-                                ):
-                                    st.session_state["farol_pydeck_lab_v2_concentracao"] = codigo_texto
+                                st.session_state["farol_pydeck_lab_v2_concentracao"] = codigo_texto
+                                st.session_state["farol_pydeck_lab_concentracao_expandida"] = codigo_texto
+                                if motor_mapa == "PyDeck":
+                                    # Foca a concentração no mapa contínuo;
+                                    # não recalcula o mapa nem abre detalhes pesados.
                                     st.session_state["farol_pydeck_lab_v2_detalhe_aberto"] = ""
-                                    st.session_state["farol_pydeck_lab_concentracao_expandida"] = codigo_texto
-                                    st.session_state["farol_pydeck_lab_foco_icone_concentracao"] = codigo_texto
-                                    st.session_state["farol_pydeck_lab_foco_icone_versao"] = (
+                                    st.session_state["farol_pydeck_lab_m3_pydeck_codigo_foco"] = codigo_texto
+                                    st.session_state["farol_pydeck_lab_m3_pydeck_versao_foco"] = (
                                         st.session_state.get(
-                                            "farol_pydeck_lab_foco_icone_versao", 0
+                                            "farol_pydeck_lab_m3_pydeck_versao_foco", 0
                                         ) + 1
                                     )
-                                    st.session_state.pop(
-                                        "farol_pydeck_lab_ultima_selecao_mapa", None
-                                    )
-                                    st.rerun()
+                                    st.session_state.pop("farol_pydeck_lab_m3_pydeck_ultima_selecao", None)
                                 else:
-                                    st.warning(
-                                        "Não foi possível enquadrar esta concentração: "
-                                        "coordenadas indisponíveis ou inválidas."
-                                    )
+                                    # Preserva o comportamento Folium anterior.
+                                    st.session_state["farol_pydeck_lab_v2_detalhe_aberto"] = codigo_texto
+                                    st.session_state.pop("farol_pydeck_lab_v2_os_raio_aberto", None)
+                                st.rerun()
 
                             # Evita criar vários st.dataframe e executar uma consulta aos
                             # gráficos dos loggers para CADA expansor em todo rerun.
