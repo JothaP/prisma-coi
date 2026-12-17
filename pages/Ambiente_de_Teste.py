@@ -231,8 +231,16 @@ def enquadramento(linhas):
     return pdk.ViewState(latitude=lat, longitude=(min(xs)+max(xs))/2, zoom=zoom, pitch=0)
 
 
-def selecionar_mapa(chave, campo, nomes):
+def selecionar_mapa(chave, campo, nomes, equipes=()):
     selecao = st.session_state[chave]["selection"]
+    clicados = selecao.get("objects", {}).get("equipes", [])
+    if clicados and clicados[-1].get("bairro") in nomes:
+        st.session_state[campo] = clicados[-1]["bairro"]
+        return
+    ids = selecao.get("indices", {}).get("equipes", [])
+    if ids and 0 <= ids[-1] < len(equipes):
+        st.session_state[campo] = equipes[ids[-1]]
+        return
     objetos = selecao.get("objects", {}).get("bairros", [])
     if objetos:
         objeto = objetos[-1]
@@ -265,8 +273,47 @@ import re
 
 PENDENTE = "Pendente de direcionamento"
 FASES = [PENDENTE, "Programado", "Em rota", "Em execução", "Aguardando resultado", "Em recuperação", "Concluído"]
-ICONES = {"EMEC":"⚡", "Serviços":"🔧", "Manobra":"🔄", "Geofone":"🎧",
-          "Pitometria":"📏", "Mapeamento":"📍", "Monitoramento":"📈"}
+ICONES = {
+    "EMEC": ("#ffbd38","#ca5504","#813005","M14 2 4 14h7l-1 8 10-12h-7Z"),
+    "Serviços": ("#65c4ff","#1664cd","#123978","M21 5a6 6 0 0 1-7 8L6 21a2.2 2.2 0 0 1-3-3l8-8a6 6 0 0 1 8-7l-4 4 2 2Z"),
+    "Manobra": ("#48e1c3","#008579","#044b4e","M3 10 12 15 3 20Zm18 0-9 5 9 5ZM12 15V5M6 5h12"),
+    "Geofone": ("#c5a1ff","#753cce","#412080","M3 16v-4a9 9 0 0 1 18 0v4M3 13h4v7H5a2 2 0 0 1-2-2Zm18 0h-4v7h2a2 2 0 0 0 2-2ZM10 13v3m4-5v6"),
+    "Pitometria": ("#5fe2fd","#007dba","#003b66","M3 18a10 10 0 1 1 18 0ZM12 15l5-6M5 10l1 1m6-5v1m7 6h-1"),
+    "Mapeamento": ("#a3e779","#36803e","#184021","M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3ZM9 3v15m6-12v15"),
+    "Monitoramento": ("#ff97bd","#c6296c","#751943","M2 13h5l3-9 4 16 3-10 2 3h3"),
+    "Outra atividade": ("#9caec4","#42546f","#19283c","M17 10A7 7 0 1 1 3 10a7 7 0 1 1 14 0ZM15 15l6 6"),
+}
+
+
+@lru_cache(maxsize=128)
+def pin(equipe, quantidade):
+    import base64
+    luz, cor, fundo, desenho = ICONES[equipe]
+    selo = ""
+    if quantidade > 1:
+        selo = f'<circle cx="78" cy="21" r="17" fill="#10243e" stroke="white" stroke-width="3"/><text x="78" y="28" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="20" fill="white">{min(99, quantidade)}</text>'
+    preenchimento = "white" if equipe=="EMEC" else "none"
+    svg = f"""<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="200" height="240" viewBox="0 0 100 120">
+    <defs>
+      <radialGradient id="s"><stop stop-color="#07142b" stop-opacity=".64"/><stop offset="1" stop-color="#07142b" stop-opacity="0"/></radialGradient>
+      <linearGradient id="g" x2=".9" y2=".65"><stop stop-color="{luz}"/><stop offset=".44" stop-color="{cor}"/><stop offset="1" stop-color="{fundo}"/></linearGradient>
+      <linearGradient id="r" x2="0" y2="1"><stop stop-color="white"/><stop offset=".45" stop-color="#eff5fa"/><stop offset="1" stop-color="#9cafc3"/></linearGradient>
+      <radialGradient id="b" cx=".38" cy=".25" r=".8"><stop stop-color="{luz}"/><stop offset=".6" stop-color="{cor}"/><stop offset="1" stop-color="{fundo}"/></radialGradient>
+      <path id="p" d="M48 107C40 94 9 69 9 44a39 39 0 1 1 78 0c0 25-31 50-39 63Z"/>
+    </defs>
+    <ellipse cx="54" cy="108" rx="36" ry="10" fill="url(#s)"/>
+    <use xlink:href="#p" transform="translate(3 3)" fill="{fundo}" stroke="white" stroke-width="3"/>
+    <use xlink:href="#p" fill="url(#g)" stroke="{fundo}" stroke-width="1.4"/>
+    <path d="M14 41A35 35 0 0 1 60 11" stroke="white" stroke-width="3" opacity=".55" fill="none" stroke-linecap="round"/>
+    <circle cx="48" cy="46" r="31" fill="{fundo}"/>
+    <circle cx="48" cy="43" r="31" fill="url(#r)"/>
+    <circle cx="48" cy="43" r="26" fill="url(#b)" stroke="{fundo}" stroke-width="1.5"/>
+    <path d="{desenho}" transform="translate(26.4 21.4) scale(1.8)" fill="{preenchimento}" stroke="white" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"/>
+    {selo}</svg>"""
+    return {"url":"data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode(),
+            "width":200,"height":240,"anchorX":96,"anchorY":214,"mask":False}
+
+
 ATIVO = re.compile(r"\b(?:THE|PCO|REL|ETA|EAT|EEA|RAP|CR)[- ]*\d{2,6}\b", re.I)
 SEM = "Sem vínculo no mapa"
 
@@ -372,6 +419,10 @@ def janela_pontos(usuario, municipio, nomes):
         if not base:
             st.info("Nenhum comunicado registrado nesta sessão.")
             return
+        tabela_pontos = pd.DataFrame(salvos)
+        csv_pontos = tabela_pontos.replace(r"^([=+@-])", r"'\1", regex=True).to_csv(index=False, sep=";")
+        st.download_button("Baixar pontos em CSV", csv_pontos.encode("utf-8-sig"),
+                           file_name=f"pontos_{municipio}.csv", mime="text/csv")
         st.caption("Edite, adicione ou remova linhas e salve para substituir a lista deste município.")
     st.markdown(f"**{municipio} · {len(base)} apontamentos**")
     if importar and any(limpar_nome_bairro(r["Local informado"]) == "CAMBOA" and r["Bairro"] == "Camboas" for r in base):
@@ -408,10 +459,17 @@ def marcador_ponto(geom, nome, itens):
     if area.is_empty:
         return None
     ponto = area.representative_point()
-    simbolos = dict.fromkeys(ICONES.get(r["Equipe"], "🔎") for r in itens)
-    return {"posicao":[ponto.x,ponto.y], "rotulo":" ".join(simbolos), "bairro":nome,
-            "status":" · ".join(r["Status"] for r in itens)}
-
+    grupos = {}
+    for item in itens:
+        equipe = next((e for e in ICONES if normalizar_texto(e) == normalizar_texto(item["Equipe"])), "Outra atividade")
+        grupos.setdefault(equipe, []).append(item)
+    saida = []
+    for i, (equipe, lista) in enumerate(grupos.items()):
+        detalhes = " · ".join(" ".join(filter(None,[r["Ativo"],r["Status"]])) for r in lista)
+        saida.append({"posicao":[ponto.x,ponto.y], "bairro":nome, "equipe":equipe,
+                      "icone":pin(equipe,len(lista)), "status":equipe+" · "+detalhes,
+                      "deslocamento":[(i-(len(grupos)-1)/2)*37,0]})
+    return saida
 
 
 @st.fragment(run_every=60)
@@ -526,21 +584,25 @@ def painel():
                 ponto = marcador_ponto(f["geometry"], n, por_bairro[n])
                 if ponto:
                     marcadores[n] = ponto
-        if marcadores:
-            camadas.append(pdk.Layer("TextLayer", id="equipes", data=list(marcadores.values()),
-                get_position="posicao", get_text="rotulo", get_size=21, character_set="'auto'" ,
-                get_color=[25,48,67,255], background=True, get_background_color=[255,255,255,215],
-                background_padding=[4,3], pickable=False))
+        pins = [p for grupo in marcadores.values() for p in grupo]
+        if pins:
+            camadas.append(pdk.Layer("IconLayer", id="equipes", data=pins,
+                get_position="posicao", get_icon="icone", get_pixel_offset="deslocamento",
+                get_size=48, size_units="'pixels'", billboard=True, pickable=True))
         deck = pdk.Deck(layers=camadas, initial_view_state=enquadramento(linhas),
                         map_provider="carto", map_style="light",
                         tooltip={"text": "{bairro}\n{status}"})
         chave = f"pd_mapa_v2_{municipio}"
         ordem = tuple(l["bairro"] for l in linhas)
         st.pydeck_chart(deck, height=530, key=chave, selection_mode="single-object",
-                        on_select=lambda: selecionar_mapa(chave, campo, ordem))
+                        on_select=lambda: selecionar_mapa(chave, campo, ordem, tuple(p["bairro"] for p in pins)))
         st.caption("Contorno azul indica seleção. Os símbolos representam equipes ou atividades do bairro, sem indicar a posição exata do ativo.")
         if marcadores:
-            st.caption(" · ".join(f"{v} {k}" for k,v in ICONES.items()) + " · 🔎 Outra atividade")
+            legenda = "".join(
+                f'<span style="display:inline-flex;align-items:center;margin-right:14px"><img width="27" height="33" src="{pin(e,1)["url"]}">{e}</span>'
+                for e in ICONES if any(p["equipe"] == e for p in pins))
+            st.markdown(legenda, unsafe_allow_html=True)
+            st.caption("O número no marcador indica quantos apontamentos ativos estão agrupados.")
     with detalhe:
         st.subheader("Ficha do bairro")
         if bairro is None:
@@ -580,14 +642,6 @@ def painel():
     if resumo is not None:
         st.subheader("Reclamação e baixa pressão · Módulos 1 e 3")
         listar_pontos(resumo, sinalizados, estados, "pd_tabela")
-    if registros:
-        st.subheader("Pontos de atenção do comunicado")
-        st.caption("Os registros ficam nesta sessão. Use Revisar registros para atualizar equipes, bairros e status.")
-        tabela_pontos = pd.DataFrame(registros)
-        st.dataframe(tabela_pontos, hide_index=True, use_container_width=True)
-        csv_pontos = tabela_pontos.replace(r"^([=+@-])", r"'\1", regex=True).to_csv(index=False, sep=";")
-        st.download_button("Baixar pontos em CSV", csv_pontos.encode("utf-8-sig"),
-                           file_name=f"pontos_{municipio}.csv", mime="text/csv")
     st.subheader("Fichas manuais do município")
     if not fichas:
         st.caption("Nenhuma ficha manual neste município.")
