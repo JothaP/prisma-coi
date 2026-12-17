@@ -51,7 +51,7 @@ st.set_page_config(
     page_title="Consulta Operacional | Ambiente de Teste",
     page_icon="🧪",
     layout="wide",
-    initial_sidebar_state="collapsed",
+    initial_sidebar_state="expanded",
 )
 
 from auth import exigir_acesso_modulo as _prisma_exigir_acesso
@@ -1642,12 +1642,23 @@ def _m8_mapa_unificado(clientes, ativos, raio, bairros, influencias, area,
     return mapa
 
 
+@st.dialog("📉 Análise de Comportamento de Logger", width="large")
+def _abrir_comportamento_logger():
+    from laboratorio.m8_comportamento_logger import exibir_comportamento
+
+    exibir_comportamento()
+
+
 def exibir_consulta_operacional() -> None:
     """Mapa livre por área ou pesquisa por matrícula, mantendo ferramentas integradas."""
     if (not verificar_autenticacao()
             or str(st.session_state.get("perfil", "")).strip().lower() not in PERFIS_CONSULTA):
         st.error("Acesso não autorizado. Entre pelo Hub Central.")
         st.stop()
+
+    if st.sidebar.button("📉 Análise de Comportamento de Logger",
+                         key="lab_m8_abrir_comportamento", use_container_width=True):
+        _abrir_comportamento_logger()
 
     if st.button("⬅️ Voltar ao Menu Principal", key="lab_m8_voltar_menu"):
         st.switch_page("app.py")
