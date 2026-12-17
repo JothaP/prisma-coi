@@ -19,7 +19,7 @@ st.set_page_config(page_title="Painel de Direcionamento | PRISMA", page_icon="�
 exigir_acesso_modulo("teste")
 
 CORES = {
-    "Sem registro": [105, 139, 168, 38],
+    "Sem registro": [100, 116, 139, 0],
     "A direcionar": [223, 71, 52, 165],
     "Direcionado": [0, 139, 128, 155],
 }
@@ -97,20 +97,30 @@ def painel():
 
     mapa, detalhe = st.columns([2.2, 1])
     with mapa:
-        st.caption("⚪ Sem registro　 🔴 A direcionar　 🟢 Direcionado　 🔵 Seleção")
+        st.caption("Apenas divisas = sem registro　 🔴 A direcionar　 🟢 Direcionado　 🔵 Contorno da seleção")
         for linha in linhas:
             nome = linha["bairro"]
             linha["status"] = estados[nome]
             linha["cor"] = CORES[estados[nome]]
-            linha["borda"] = [0, 93, 230, 255] if nome == bairro else [58, 86, 110, 165]
+            linha["borda"] = [0, 93, 230, 255] if nome == bairro else [100, 116, 139, 175]
             linha["espessura"] = 4 if nome == bairro else 1
-        camada = pdk.Layer("PolygonLayer", id="bairros", data=linhas, pickable=True,
-            auto_highlight=True, highlight_color=[35, 133, 235, 85], filled=True, stroked=True,
-            get_polygon="poligono", get_fill_color="cor", get_line_color="borda",
-            get_line_width="espessura", line_width_units="pixels", line_width_min_pixels=1)
+        # Mesmo formato do Farol. O interior transparente continua clicável.
+        feicoes_mapa = [
+            {"type": "Feature",
+             "geometry": {"type": "Polygon", "coordinates": linha["poligono"]},
+             "properties": {k: linha[k] for k in ("bairro", "status", "cor", "borda", "espessura")}}
+            for linha in linhas
+        ]
+        camada = pdk.Layer(
+            "GeoJsonLayer", data={"type": "FeatureCollection", "features": feicoes_mapa},
+            id="bairros", pickable=True, auto_highlight=False, filled=True, stroked=True,
+            get_fill_color="properties.cor", get_line_color="properties.borda",
+            get_line_width="properties.espessura", line_width_units="'pixels'",
+            line_width_min_pixels=1, line_width_max_pixels=4, line_joint_rounded=True,
+        )
         deck = pdk.Deck(layers=[camada], initial_view_state=enquadramento(linhas),
                         map_provider="carto", map_style="light",
-                        tooltip={"text": "{bairro}\n{status}"})
+                        tooltip={"text": "{properties.bairro}\n{properties.status}"})
         chave = f"pd_mapa_{municipio}"
         ordem = tuple(l["bairro"] for l in linhas)
         st.pydeck_chart(deck, height=530, key=chave, selection_mode="single-object",
