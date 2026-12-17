@@ -39,7 +39,12 @@ def preparar_mapa(feicoes, municipio):
                 continue
             aneis = [[[lon, lat] for lat, lon in anel] for anel in parte if len(anel) >= 3]
             linhas.append({"bairro": nome, "poligono": aneis})
-    return linhas
+    # O PyDeck prioriza a última feição desenhada. Subáreas ficam sobre os bairros.
+    def area_externa(linha):
+        anel = linha["poligono"][0]
+        return abs(sum(x * b - y * a for (x, y), (a, b) in zip(anel, anel[1:] + anel[:1])))
+
+    return sorted(linhas, key=area_externa, reverse=True)
 
 
 def enquadramento(linhas):
@@ -53,7 +58,15 @@ def enquadramento(linhas):
 
 
 def selecionar_mapa(chave, campo, nomes):
-    indices = st.session_state[chave]["selection"]["indices"].get("bairros", [])
+    selecao = st.session_state[chave]["selection"]
+    objetos = selecao.get("objects", {}).get("bairros", [])
+    if objetos:
+        objeto = objetos[-1]
+        nome = objeto.get("bairro") or objeto.get("properties", {}).get("bairro")
+        if nome in nomes:
+            st.session_state[campo] = nome
+            return
+    indices = selecao.get("indices", {}).get("bairros", [])
     if indices and 0 <= indices[-1] < len(nomes):
         st.session_state[campo] = nomes[indices[-1]]
 
@@ -106,7 +119,7 @@ def painel():
             linha["espessura"] = 4 if nome == bairro else 1
         # Mesmo formato do Farol. O interior transparente continua clicável.
         feicoes_mapa = [
-            {"type": "Feature",
+            {"type": "Feature", "bairro": linha["bairro"], "status": linha["status"],
              "geometry": {"type": "Polygon", "coordinates": linha["poligono"]},
              "properties": {k: linha[k] for k in ("bairro", "status", "cor", "borda", "espessura")}}
             for linha in linhas
@@ -120,8 +133,8 @@ def painel():
         )
         deck = pdk.Deck(layers=[camada], initial_view_state=enquadramento(linhas),
                         map_provider="carto", map_style="light",
-                        tooltip={"text": "{properties.bairro}\n{properties.status}"})
-        chave = f"pd_mapa_{municipio}"
+                        tooltip={"text": "{bairro}\n{status}"})
+        chave = f"pd_mapa_v2_{municipio}"
         ordem = tuple(l["bairro"] for l in linhas)
         st.pydeck_chart(deck, height=530, key=chave, selection_mode="single-object",
                         on_select=lambda: selecionar_mapa(chave, campo, ordem))
