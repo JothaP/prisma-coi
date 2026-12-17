@@ -64,6 +64,7 @@ ABA_GRAFICOS_DIA = "FAROL_GRAFICOS_DIA"
 
 
 st.set_page_config(page_title="Relatórios Integrados — COI", page_icon="📊", layout="wide")
+from farol_regionais_api import chapadinha_sul_api, REGIONAL_CHAPADINHA_SUL
 
 from auth import exigir_acesso_modulo as _prisma_exigir_acesso
 _prisma_exigir_acesso("7")
@@ -2286,6 +2287,8 @@ def ri7_cabecalho(pdf, titulo, inicio, fim, unidade, rodape, tipo_campo='Unidade
     # Nunca imprime sobre a aba de numero de pagina.
     ri7_escrever(pdf, titulo, 164, altura-34, tamanho=16.3, cor=RI7_AZUL,
                  negrito=True, largura=545)
+    if getattr(pdf, "regional_api", ""):
+        unidade = f"API / {pdf.regional_api} · {unidade}"
     ri7_escrever(pdf, f'Período: {inicio:%d/%m/%Y} a {fim:%d/%m/%Y}   |   {tipo_campo}: {unidade}',
                  165, altura-55, tamanho=9.5, cor=RI7_AZUL_ESCURO,
                  negrito=True, largura=565)
@@ -2890,7 +2893,7 @@ def ri7_pagina_descricao_continuacao(pdf, conc, linhas, inicio, fim, numero):
 def pdf_relatorio(resumo, associados, territoriais, achados, inicio, fim, raio, n_os, n_bp,
                   concentracoes=None, grupos=None, raio_cluster=RAIO_CONCENTRACOES_M, contexto=None, pressao=None,
                   pontos_todos=None, indice_graficos=None, raio_operacional_loggers=RAIO_OPERACIONAL_EVIDENCIAS,
-                  incluir_sanear=True):
+                  incluir_sanear=True, regional_api=""):
     """Novo relatorio institucional, com paginas dinamicas e sem celulas nao quebraveis.
 
     Secoes: panorama; ficha por concentracao + excedentes; imagens reais de loggers;
@@ -2908,6 +2911,7 @@ def pdf_relatorio(resumo, associados, territoriais, achados, inicio, fim, raio, 
         pressao = pressao[pressao['_pressao'].notna() & (pressao['_pressao'] >= 0)].copy()
     buffer = io.BytesIO()
     pdf = RI7CanvasNumerado(buffer, pagesize=landscape(A4), pageCompression=1)
+    pdf.regional_api = regional_api
     pdf.setTitle('PRISMA COI — Relatório Integrado: Farol e Baixa Pressão')
     pdf.setAuthor('COI — Centro de Operações Integradas')
     numero_de_paginas = 0
@@ -3035,8 +3039,48 @@ if st.button("← Voltar ao Hub Central",key="retornar_hub_ri"):
     st.switch_page("app.py")
 
 hoje=date.today()
-with st.form("parametros"):
-    unidade_sel=st.radio("Unidade do relatório",["THE — Teresina", "API — Piauí", "TIM — Timon"],horizontal=True)
+def cadastro_api():
+    tabela = ler_base(PLANILHA_CADASTROS_COI, ABA_MUNICIPIOS_REGIONAIS)
+    return mapa_regionais_de_linhas([tabela.columns.tolist()] + tabela.fillna("").values.tolist())
+
+def recorte_api(concs, grupos, os_df, bp, mapa, regional):
+    """Preserva cada agrupamento do Farol inteiro, inclusive os mistos."""
+    alvo = chave_municipio(regional)
+    def pertence(df, coluna):
+        return pd.Series([
+            chave_municipio(REGIONAL_CHAPADINHA_SUL if chapadinha_sul_api(c, b)
+                            else mapa.get(chave_municipio(c), REGIONAL_NAO_CADASTRADA)) == alvo
+            for c, b in zip(df[coluna], df["Bairro"])
+        ], index=df.index, dtype=bool)
+    manter = pertence(os_df, "Cidade")
+    if not concs.empty:
+        concs = concs.loc[concs["Regional"].map(chave_municipio) == alvo].copy()
+        manter &= ~os_df["_linha_api"].isin(grupos["_linha_api"])
+        grupos = grupos.loc[grupos["_grupo"].isin(concs["_grupo"])].copy()
+        manter |= os_df["_linha_api"].isin(grupos["_linha_api"])
+    return concs, grupos, os_df.loc[manter].copy(), bp.loc[pertence(bp, "Municipio")].copy()
+
+def limpar_resultado_ri7():
+    for chave in ("ri7_relatorio_coi_integrado", "ri7_pdf_relatorio_integrado_farol", "ri7_pdf_relatorio_integrado_dia"):
+        st.session_state.pop(chave, None)
+
+unidade_sel=st.radio("Unidade do relatório",["THE — Teresina", "API — Piauí", "TIM — Timon"],
+                     horizontal=True, key="ri7_unidade", on_change=limpar_resultado_ri7)
+regional_sel = ""
+if unidade_sel.startswith("API"):
+    try:
+        mapa_api = cadastro_api()
+    except Exception:
+        mapa_api = {}
+    if mapa_api:
+        nomes = {chave_municipio(v): v for v in [*mapa_api.values(), REGIONAL_CHAPADINHA_SUL]}
+        regional_sel = st.selectbox("Regional API",
+            [""] + sorted(nomes.values(), key=chave_municipio) + [MULTIPLAS_REGIONAIS, REGIONAL_NAO_CADASTRADA],
+            format_func=lambda v: v or "Todas as regionais", key="ri7_regional", on_change=limpar_resultado_ri7)
+        st.caption("Concentrações mistas ficam em Múltiplas regionais. Medições e O.S. avulsas seguem o município e a localidade.")
+    else:
+        st.warning("Cadastro regional indisponível. Somente a API completa está disponível.")
+with st.form("ri7_parametros"):
     a,b,c=st.columns([1,1,1.3])
     with a: inicio=st.date_input("Data inicial",value=hoje-timedelta(days=7),format="DD/MM/YYYY")
     with b: fim=st.date_input("Data final",value=hoje,format="DD/MM/YYYY")
@@ -3046,7 +3090,7 @@ with st.form("parametros"):
 raio_cluster=RAIO_CONCENTRACOES_M
 raio_relacao=RAIO_MEDICOES_M
 minimo=MINIMO_OS_CONCENTRACAO
-def consultar_diagnostico_atualizado(inicio, fim, unidade, municipio_filtro):
+def consultar_diagnostico_atualizado(inicio, fim, unidade, municipio_filtro, regional=""):
     """Consulta fontes ativas, sem snapshots de cache, para tela ou exportação."""
     # O cache de 120s protege consultas comuns, mas uma geração explícita
     # não pode apresentar dados anteriores às últimas edições do Farol/Pressões.
@@ -3073,24 +3117,20 @@ def consultar_diagnostico_atualizado(inicio, fim, unidade, municipio_filtro):
         os_df = os_df[os_df["_municipio"] == mun]
         bp = bp[bp["_municipio"] == mun]
     contagem_origem["unidade_municipio"] = len(bp)
-    bp = associar_pressao_as_os(bp, os_df)
-    resumo_bp = resumo_pressao_por_bairro(bp)
+    if regional:
+        os_df = os_df.copy()
+        os_df["_linha_api"] = range(len(os_df))
     concs, grupos = concentracoes_farol(os_df, int(RAIO_CONCENTRACOES_M),
                                          int(MINIMO_OS_CONCENTRACAO))
+    mapa_regionais = {}
     aviso_regionais = ""
-    if unidade == "API" and not concs.empty:
+    if unidade == "API" and (regional or not concs.empty):
         # Mesmo cadastro Município/Regional do Módulo 3, sem alterar O.S.
         # Se a planilha estiver indisponível, a API permanece visível e
         # a exceção de Chapadinha Sul segue identificada como Meio Norte.
         mapa_regionais = {}
         try:
-            tabela_regionais = ler_base(
-                PLANILHA_CADASTROS_COI, ABA_MUNICIPIOS_REGIONAIS,
-            )
-            mapa_regionais = mapa_regionais_de_linhas(
-                [tabela_regionais.columns.tolist()]
-                + tabela_regionais.fillna("").values.tolist()
-            )
+            mapa_regionais = cadastro_api()
         except Exception:
             aviso_regionais = (
                 "Cadastro regional temporariamente indisponível; "
@@ -3099,8 +3139,14 @@ def consultar_diagnostico_atualizado(inicio, fim, unidade, municipio_filtro):
         concs = classificar_regionais_concentracoes_ri7(
             concs, grupos, mapa_regionais,
         )
-    # Inclui O.S. fora das concentrações no território correspondente,
-    # sem alterar a identificação nem as O.S. de cada concentração.
+    if regional:
+        if aviso_regionais or not mapa_regionais:
+            raise ValueError("Cadastro regional indisponível. Tente novamente antes de gerar o relatório regional.")
+        concs, grupos, os_df, bp = recorte_api(concs, grupos, os_df, bp, mapa_regionais, regional)
+    contagem_origem["unidade_municipio"] = len(bp)
+    bp = associar_pressao_as_os(bp, os_df)
+    resumo_bp = resumo_pressao_por_bairro(bp)
+    # Calcula os totais territoriais no recorte escolhido.
     concs = totais_territoriais_concentracoes(concs, grupos, os_df)
     if not concs.empty:
         resumo, associados, territoriais = relacionar(
@@ -3117,7 +3163,7 @@ def consultar_diagnostico_atualizado(inicio, fim, unidade, municipio_filtro):
     return {
         "versao_esquema": 16,
         "consultado_em": datetime.now(FUSO_LOGGERS).strftime("%d/%m/%Y %H:%M:%S"),
-        "municipio_filtro": municipio_filtro,
+        "municipio_filtro": municipio_filtro, "regional": regional,
         "aviso_regionais": aviso_regionais,
         "resumo": resumo, "associados": associados, "territoriais": territoriais,
         "concentracoes": concs, "achados": achados,
@@ -3131,17 +3177,17 @@ def consultar_diagnostico_atualizado(inicio, fim, unidade, municipio_filtro):
 
 
 if executar:
-    st.session_state.pop("relatorio_coi_integrado", None)
-    st.session_state.pop("pdf_relatorio_integrado_farol", None)
-    st.session_state.pop("pdf_relatorio_integrado_dia", None)
+    st.session_state.pop("ri7_relatorio_coi_integrado", None)
+    st.session_state.pop("ri7_pdf_relatorio_integrado_farol", None)
+    st.session_state.pop("ri7_pdf_relatorio_integrado_dia", None)
     if inicio > fim:
         st.error("A data inicial não pode ser posterior à data final.")
         st.stop()
     try:
         with st.spinner("Consultando as fontes atualizadas e cruzando O.S. com medições..."):
             unidade = unidade_sel.split(" ", 1)[0]
-            st.session_state["relatorio_coi_integrado"] = consultar_diagnostico_atualizado(
-                inicio, fim, unidade, municipio_sel
+            st.session_state["ri7_relatorio_coi_integrado"] = consultar_diagnostico_atualizado(
+                inicio, fim, unidade, municipio_sel, regional_sel
             )
     except gspread.exceptions.APIError as ex:
         codigo = getattr(getattr(ex, "response", None), "status_code", None)
@@ -3152,7 +3198,7 @@ if executar:
         st.error(f"Falha ao preparar relatório: {ex}")
         st.stop()
 
-r=st.session_state.get("relatorio_coi_integrado")
+r=st.session_state.get("ri7_relatorio_coi_integrado")
 # Streamlit mantém session_state entre atualizações de código. Um resultado salvo
 # pela versão anterior não tem as chaves "achados"/"associados" e não pode ser
 # apresentado como se tivesse passado pela análise nova.
@@ -3165,10 +3211,16 @@ if r is not None and (
     or r.get("versao_esquema") != 16
     or not _chaves_necessarias.issubset(r)
 ):
-    st.session_state.pop("relatorio_coi_integrado", None)
+    st.session_state.pop("ri7_relatorio_coi_integrado", None)
     r = None
     st.info("O diagnóstico anterior é de uma versão antiga. Clique em **Gerar diagnóstico integrado** para atualizar a análise.")
+if r and (r["unidade"] != unidade_sel.split()[0] or r.get("regional", "") != regional_sel):
+    limpar_resultado_ri7()
+    r = None
 if r:
+    sufixo = "_API_" + chave_municipio(regional_sel) if regional_sel else ""
+    if regional_sel:
+        st.subheader(f"API — {regional_sel}")
     st.caption(
         f"Dados consultados em {r.get('consultado_em', 'horário não disponível')} "
         "(horário de Teresina). A geração do PDF consulta novamente as fontes."
@@ -3211,26 +3263,28 @@ if r:
             st.caption("Não há concentração nesta seleção. Os pontos medidos do Módulo 1 continuam visíveis no mapa.")
         # Um PDF gerado no dia anterior nunca deve continuar disponível após
         # a expiração diária das imagens compartilhadas.
-        if (st.session_state.get("pdf_relatorio_integrado_farol") and
-            st.session_state.get("pdf_relatorio_integrado_dia") != _dia_evidencias().isoformat()):
-            st.session_state.pop("pdf_relatorio_integrado_farol", None)
-            st.session_state.pop("pdf_relatorio_integrado_dia", None)
+        if (st.session_state.get("ri7_pdf_relatorio_integrado_farol") and
+            st.session_state.get("ri7_pdf_relatorio_integrado_dia") != _dia_evidencias().isoformat()):
+            st.session_state.pop("ri7_pdf_relatorio_integrado_farol", None)
+            st.session_state.pop("ri7_pdf_relatorio_integrado_dia", None)
         incluir_sanear_pdf = st.checkbox(
             "Incluir anexo de medições nas áreas Sanear",
             value=True, key="ri_pdf_incluir_sanear",
             help="Mantém o cruzamento cartográfico e a relação de medições Sanear do relatório anterior."
         )
         if st.button("📄 Gerar relatório institucional (PDF)", type="primary", key="gerar_pdf_ri_farol"):
-            st.session_state.pop("pdf_relatorio_integrado_farol", None)
-            st.session_state.pop("pdf_relatorio_integrado_dia", None)
+            st.session_state.pop("ri7_pdf_relatorio_integrado_farol", None)
+            st.session_state.pop("ri7_pdf_relatorio_integrado_dia", None)
             try:
                 with st.spinner("Atualizando as fontes e gerando o PDF integrado..."):
                     # Reconsulta os dados neste clique, inclusive mesclagens,
                     # fichas e medições. Nunca exporta a cópia antiga da sessão.
                     r = consultar_diagnostico_atualizado(
-                        r["inicio"], r["fim"], r["unidade"], r.get("municipio_filtro", "")
+                        r["inicio"], r["fim"], r["unidade"], r.get("municipio_filtro", ""), r.get("regional", "")
                     )
-                    st.session_state["relatorio_coi_integrado"] = r
+                    if regional_sel and r["resumo"].empty and not r["n_bp"]:
+                        raise ValueError("Não há mais concentrações ou medições nesta regional. Atualize o diagnóstico.")
+                    st.session_state["ri7_relatorio_coi_integrado"] = r
                     dia_graficos = _dia_evidencias()
                     indice_graficos = (
                         carregar_graficos_do_dia_somente_leitura(ID_FAROL, dia_graficos)
@@ -3243,10 +3297,10 @@ if r:
                         r["contexto"], r["pressao_mapa"], r["os_base"],
                         indice_graficos=indice_graficos,
                         raio_operacional_loggers=RAIO_OPERACIONAL_EVIDENCIAS,
-                        incluir_sanear=incluir_sanear_pdf,
+                        incluir_sanear=incluir_sanear_pdf, regional_api=r.get("regional", ""),
                     )
-                    st.session_state["pdf_relatorio_integrado_farol"] = pdf
-                    st.session_state["pdf_relatorio_integrado_dia"] = dia_graficos.isoformat()
+                    st.session_state["ri7_pdf_relatorio_integrado_farol"] = pdf
+                    st.session_state["ri7_pdf_relatorio_integrado_dia"] = dia_graficos.isoformat()
                 # Atualiza também os indicadores na tela para refletirem
                 # exatamente o recorte recém-exportado, sem gerar outro PDF.
                 st.rerun()
@@ -3256,13 +3310,13 @@ if r:
                          else f"Falha ao consultar as fontes para o PDF (HTTP {codigo or 'desconhecido'}).")
             except Exception as erro_pdf:
                 st.error(f"Não foi possível preparar o PDF integrado: {erro_pdf}")
-        if st.session_state.get("pdf_relatorio_integrado_farol"):
+        if st.session_state.get("ri7_pdf_relatorio_integrado_farol"):
             st.download_button("⬇️ Baixar relatório institucional integrado (PDF)",
-                data=st.session_state["pdf_relatorio_integrado_farol"],
-                file_name="relatorio_operacional_integrado_coi.pdf",mime="application/pdf")
+                data=st.session_state["ri7_pdf_relatorio_integrado_farol"],
+                file_name=f"relatorio_operacional_integrado_coi{sufixo}.pdf",mime="application/pdf")
         if not resumo.empty:
             st.download_button("📋 Baixar diagnóstico (CSV)",data=resumo_exibicao[visiveis].to_csv(index=False,sep=";").encode("utf-8-sig"),
-                file_name="diagnostico_integrado_coi.csv",mime="text/csv")
+                file_name=f"diagnostico_integrado_coi{sufixo}.csv",mime="text/csv")
         if not r["associados"].empty:
             with st.expander("Medições associadas por proximidade geográfica"):
                 campos=["Concentração","Data","Municipio","Bairro","Matricula","Pressao_MCA","_faixa","Distância até O.S. (m)","Observacao"]
