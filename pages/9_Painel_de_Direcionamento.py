@@ -15,7 +15,7 @@ if raiz not in sys.path:
 from auth import exigir_acesso_modulo, tem_acesso_modulo, pode_executar_acao
 from farol_eventos_relatorio_integrado import bairros_do_farol
 
-st.set_page_config(page_title="Painel de Direcionamento | PRISMA", page_icon="🧭", layout="wide")
+st.set_page_config(page_title="Painel de Direcionamento | PRISMA", page_icon="🧭", layout="wide", initial_sidebar_state="expanded")
 exigir_acesso_modulo("9")
 
 import hashlib
@@ -408,32 +408,6 @@ def botao_direcionar(lista, bairro, usuario, municipio, indice=None):
                     st.rerun()
 
 
-def excluir_registros(lista, usuario, municipio, indice=None):
-    todos = indice is None
-    alvo = lista if todos else lista[indice]
-    chave = hashlib.sha256(repr((usuario, municipio, indice, alvo)).encode()).hexdigest()
-    rotulo = "Excluir todos os registros do município" if todos else "Excluir registro"
-    with st.popover(rotulo, icon=":material/delete:", width="stretch"):
-        if todos:
-            st.warning(f"Excluir os {len(lista)} registros de {municipio} desta sessão, inclusive os concluídos e os sem bairro vinculado?")
-        else:
-            st.warning(f"Excluir este registro de {alvo['Bairro']}?")
-            st.text(alvo["Direcionamento"])
-        st.caption("Esta ação não pode ser desfeita. Reclamações, medições e observações do Farol serão preservadas.")
-        if st.button("Confirmar exclusão", type="primary", key="pd_excluir_" + chave):
-            if not pode_executar_acao("9", "excluir"):
-                st.error("Sem permissão para excluir registros.")
-                return
-            if todos:
-                lista.clear()
-                aviso = f"Registros de {municipio} excluídos desta sessão."
-            else:
-                lista.pop(indice)
-                aviso = f"Registro de {alvo['Bairro']} excluído."
-            st.session_state["pd_aviso"] = aviso
-            st.rerun()
-
-
 def cartao(lista, indice, usuario, municipio):
     item = lista[indice]
     fechado = item["Status"] == "Concluído"
@@ -472,7 +446,6 @@ def cartao(lista, indice, usuario, municipio):
                     if st.form_submit_button("Marcar como resolvido", type="primary"):
                         salvar_item(lista, indice, item["Equipe"], "Concluído", item["Direcionamento"], nota)
                         st.rerun()
-        excluir_registros(lista, usuario, municipio, indice)
 
 
 @st.dialog("Pontos de Atenção Operacionais", width="large")
@@ -502,7 +475,6 @@ def janela_pontos(usuario, municipio, nomes):
         csv_pontos = tabela_pontos.replace(r"^([=+@-])", r"'\1", regex=True).to_csv(index=False, sep=";")
         st.download_button("Baixar pontos em CSV", csv_pontos.encode("utf-8-sig"),
                            file_name=f"pontos_{municipio}.csv", mime="text/csv")
-        excluir_registros(salvos, usuario, municipio)
         st.caption("Edite, adicione ou remova linhas e salve para substituir a lista deste município.")
     st.markdown(f"**{municipio} · {len(base)} apontamentos**")
     if importar and any(limpar_nome_bairro(r["Local informado"]) == "CAMBOA" and r["Bairro"] == "Camboas" for r in base):
@@ -562,8 +534,6 @@ def marcador_ponto(geom, nome, itens, pendente=False):
 @st.fragment(run_every=60)
 def painel():
     exigir_acesso_modulo("9", montar_alertas=False)
-    if st.button("← Voltar ao Menu Principal", key="pd_voltar_menu"):
-        st.switch_page("app.py")
     st.caption("PRISMA COI   /   MÓDULO 09")
     st.title("🧭 Painel de Direcionamento")
     with st.spinner("Carregando a camada municipal de bairros..."):
@@ -760,8 +730,48 @@ def painel():
     if resumo is not None:
         listar_pontos(resumo, sinalizados, estados, campo)
 
+def limpar_painel(usuario):
+    registros = st.session_state.get("pd_comunicados", {})
+    for chave in list(registros):
+        if chave[0] == usuario:
+            del registros[chave]
+    st.session_state.pop("pd_fichas_" + usuario, None)
+    for chave in list(st.session_state):
+        if chave in {"pd_alertas", "pd_destino_alerta", "pd_foco_alerta", "pd_abrir",
+                     "pd_municipio", "pd_aviso"} or chave.startswith(
+                ("pd_bairro_", "pd_mapa_v2_", f"pd_import_{usuario}_")):
+            st.session_state.pop(chave, None)
+
+
+@st.dialog("Excluir todas as informações do módulo?")
+def confirmar_limpeza():
+    st.warning("Os apontamentos, direcionamentos, resoluções e alertas de todos os municípios desta sessão serão apagados. Esta ação não pode ser desfeita.")
+    st.caption("As reclamações, medições e observações dos módulos 1 e 3 continuarão disponíveis e poderão manter bairros sinalizados.")
+    cancelar, confirmar = st.columns(2)
+    if cancelar.button("Cancelar", width="stretch"):
+        st.rerun()
+    if confirmar.button("Confirmar exclusão", type="primary", width="stretch"):
+        if not pode_executar_acao("9", "excluir"):
+            st.error("Sem permissão para excluir registros.")
+            return
+        usuario = str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", ""))
+        limpar_painel(usuario)
+        st.session_state["pd_aviso"] = "Registros e alertas desta sessão excluídos em todos os municípios."
+        st.rerun()
+
+
+with st.sidebar:
+    if st.button("Voltar ao Menu Principal", icon=":material/arrow_back:", key="pd_voltar_menu", width="stretch"):
+        st.switch_page("app.py")
+    st.divider()
+    limpar = st.button("Excluir todas as informações do módulo", icon=":material/delete:",
+                       key="pd_limpar_modulo", width="stretch",
+                       disabled=not pode_executar_acao("9", "excluir"))
+
 painel()
 
 abrir = st.session_state.pop("pd_abrir", None)
-if abrir and abrir[0] == str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", "")):
+if limpar:
+    confirmar_limpeza()
+elif abrir and abrir[0] == str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", "")):
     janela_pontos(*abrir)
