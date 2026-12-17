@@ -75,7 +75,7 @@ def atualizar(estado, atuais, registros, hoje, agora):
 def abrir(chave, pendentes):
     pendentes.pop(chave, None)
     st.session_state["pd_destino_alerta"] = chave
-    st.switch_page("pages/Ambiente_de_Teste.py")
+    st.switch_page("pages/9_Painel_de_Direcionamento.py")
 
 
 _ESTILO = """
@@ -112,7 +112,7 @@ INTERVALO_ALERTAS = 30 * 60
 @st.fragment(run_every=60)
 def central():
     from auth import tem_acesso_modulo
-    if not all(tem_acesso_modulo(m) for m in ("teste", "1", "3")):
+    if not all(tem_acesso_modulo(m) for m in ("9", "1", "3")):
         return
     usuario = str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", ""))
     estado = st.session_state.setdefault("pd_alertas", {})

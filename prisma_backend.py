@@ -14,7 +14,7 @@ import streamlit as st
 MODULOS = {"1":"Baixa Pressão", "2":"Mapeamento de Pressão", "3":"Farol Operacional",
            "4":"Ferramentas Operacionais", "5":"Cadastros e Consultas",
            "6":"Ferramentas Adicionais", "7":"Relatórios Integrados",
-           "8":"Consulta Operacional", "9":"Gestão de Ativos", "historico":"Módulo 3B — Farol Histórico", "teste":"Ambiente de Teste",
+           "8":"Consulta Operacional", "9":"Painel de Direcionamento", "historico":"Módulo 3B — Farol Histórico", "teste":"Ambiente de Teste",
            "gestao":"Gestão de Acessos"}
 ACOES = ("visualizar", "criar", "importar", "editar", "excluir", "exportar", "relatorios")
 
@@ -215,7 +215,7 @@ def permissoes_padrao(perfil, regras_perfil=None):
 def permissoes_efetivas(perfil, linhas, regras_perfil=None):
     """Precedência: administrador > individual > padrão do perfil > legado.
 
-    Gestão de Acessos e o Módulo 9 — Gestão de Campo são exclusivos
+    Gestão de Acessos e o Módulo 9 — Painel de Direcionamento são exclusivos
     do administrador.
     """
     base = permissoes_padrao(perfil, regras_perfil)

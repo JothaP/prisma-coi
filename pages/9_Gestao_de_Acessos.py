@@ -158,7 +158,7 @@ with aba_individuais:
                 st.caption(
                     "Copia as permissões padrão e as personalizações do modelo. "
                     "Não concede perfil de administrador nem acesso à Gestão de Acessos. "
-                    "O Módulo 09 — Gestão de Campo permanece suspenso para não administradores."
+                    "O Módulo 09 — Painel de Direcionamento permanece suspenso para não administradores."
                 )
                 confirmar_espelho = st.checkbox(
                     f"Confirmo a substituição de todas as permissões individuais de {u['nome'] or u['email']}.",
@@ -194,7 +194,7 @@ with aba_individuais:
         st.success(mensagem_espelho)
     
     st.subheader("Permissões por ferramenta")
-    st.caption("As opções abaixo são exceções individuais que prevalecem sobre o perfil. O Módulo 09 — Gestão de Campo é exclusivo de administradores.")
+    st.caption("As opções abaixo são exceções individuais que prevalecem sobre o perfil. O Módulo 09 — Painel de Direcionamento é exclusivo de administradores.")
     if u["perfil"]=="admin":
         st.info("O perfil Administrador tem acesso integral. Para personalizar, utilize o perfil Usuário ou Consulta.")
     else:
@@ -278,7 +278,7 @@ with aba_tipos:
     )
     st.info(
         "Administrador permanece com acesso integral. A Gestão de Acessos e o "
-        "Módulo 09 — Gestão de Campo são exclusivos de administradores."
+        "Módulo 09 — Painel de Direcionamento são exclusivos de administradores."
     )
     if st.button("Recarregar padrões do banco", key="ga_recarregar_tipos"):
         for chave in list(st.session_state):

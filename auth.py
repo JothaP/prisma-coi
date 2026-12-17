@@ -156,7 +156,7 @@ def monitorar_sessao_autenticada():
         ctx = get_script_run_ctx()
         if ctx and (getattr(ctx, "current_fragment_id", None) or "pd_central" in getattr(ctx, "widget_user_keys_this_run", ())):
             return
-        if tem_acesso_modulo("teste"):
+        if tem_acesso_modulo("9"):
             from alertas_direcionamento import central
             central()
     except Exception:

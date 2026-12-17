@@ -746,10 +746,10 @@ MODULOS = [
         "visivel": True,
     },
     {
-        "numero": "9", "titulo": "Gestão de Campo", "icone": "🗺️",
-        "descricao": "Gestão georreferenciada de poços e fechamentos/reparos de rede.",
-        "botao": "Acessar Gestão de Campo", "chave": "acessar_gestao_ativos",
-        "pagina": "pages/10_Gestao_de_Ativos.py", "autorizado": acessos["9"],
+        "numero": "9", "titulo": "Painel de Direcionamento", "icone": "🧭",
+        "descricao": "Reclamações, baixa pressão e direcionamentos por bairro.",
+        "botao": "Acessar Painel de Direcionamento", "chave": "acessar_painel_direcionamento",
+        "pagina": "pages/9_Painel_de_Direcionamento.py", "autorizado": acessos["9"],
         "visivel": True,
     },
     {
