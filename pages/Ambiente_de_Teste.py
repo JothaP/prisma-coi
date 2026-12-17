@@ -282,6 +282,21 @@ ICONES = {
 @lru_cache(maxsize=128)
 def pin(equipe, quantidade):
     import base64
+    if equipe == "A direcionar":
+        svg = """<svg xmlns="http://www.w3.org/2000/svg" width="200" height="240" viewBox="0 0 100 120">
+        <defs>
+          <linearGradient id="ouro" x2="1" y2=".25"><stop stop-color="#fff9ab"/><stop offset=".35" stop-color="#ffeb21"/><stop offset=".78" stop-color="#ffd000"/><stop offset="1" stop-color="#ef9d00"/></linearGradient>
+          <radialGradient id="s"><stop stop-color="#182338" stop-opacity=".65"/><stop offset="1" stop-color="#182338" stop-opacity="0"/></radialGradient>
+        </defs>
+        <ellipse cx="52" cy="108" rx="34" ry="10" fill="url(#s)"/>
+        <g stroke-linejoin="round" stroke="#3c3013" stroke-width="5" fill="url(#ouro)">
+          <path d="M27 22 Q25 7 39 7 H57 Q71 7 69 22 L60 65 Q59 72 52 72 H44 Q37 72 36 65Z"/>
+          <circle cx="48" cy="92" r="14"/>
+        </g>
+        <path d="M41 15 Q34 15 36 25 L40 44 M42 90 Q43 86 48 86" stroke="white" stroke-linecap="round" stroke-width="5" fill="none" opacity=".8"/>
+        </svg>"""
+        return {"url":"data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode(),
+                "width":200,"height":240,"anchorX":96,"anchorY":214,"mask":False}
     luz, cor, fundo, desenho = ICONES[equipe]
     selo = ""
     if quantidade > 1:
@@ -502,21 +517,24 @@ def janela_pontos(usuario, municipio, nomes):
         st.rerun()
 
 
-def marcador_ponto(geom, nome, itens):
+def marcador_ponto(geom, nome, itens, pendente=False):
     from shapely.geometry import shape
     area = shape(geom)
     if area.is_empty:
         return None
     ponto = area.representative_point()
-    grupos = {}
+    grupos = {"A direcionar": []} if pendente else {}
     for item in itens:
+        if item["Status"] == PENDENTE:
+            grupos.setdefault("A direcionar", []).append(item)
+            continue
         equipe = next((e for e in ICONES if normalizar_texto(e) == normalizar_texto(item["Equipe"])), "Outra atividade")
         grupos.setdefault(equipe, []).append(item)
     saida = []
     for i, (equipe, lista) in enumerate(grupos.items()):
         detalhes = " · ".join(" ".join(filter(None,[r["Ativo"],r["Status"]])) for r in lista)
         saida.append({"posicao":[ponto.x,ponto.y], "bairro":nome, "equipe":equipe,
-                      "icone":pin(equipe,len(lista)), "status":equipe+" · "+detalhes,
+                      "icone":pin(equipe,len(lista)), "status":equipe+(" · "+detalhes if detalhes else ""),
                       "deslocamento":[(i-(len(grupos)-1)/2)*37,0]})
     return saida
 
@@ -636,8 +654,8 @@ def painel():
         marcadores = {}
         for f in feicoes_mapa:
             n = f["bairro"]
-            if n in por_bairro and n not in marcadores:
-                ponto = marcador_ponto(f["geometry"], n, por_bairro[n])
+            if (n in por_bairro or estados[n] == "A direcionar") and n not in marcadores:
+                ponto = marcador_ponto(f["geometry"], n, por_bairro.get(n, []), estados[n] == "A direcionar")
                 if ponto:
                     marcadores[n] = ponto
         pins = [p for grupo in marcadores.values() for p in grupo]
@@ -656,7 +674,7 @@ def painel():
         if marcadores:
             legenda = "".join(
                 f'<span style="display:inline-flex;align-items:center;margin-right:14px"><img width="27" height="33" src="{pin(e,1)["url"]}">{e}</span>'
-                for e in ICONES if any(p["equipe"] == e for p in pins))
+                for e in ("A direcionar", *ICONES) if any(p["equipe"] == e for p in pins))
             st.markdown(legenda, unsafe_allow_html=True)
             st.caption("O número no marcador indica quantos apontamentos ativos estão agrupados.")
     with detalhe:
