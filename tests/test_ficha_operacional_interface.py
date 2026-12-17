@@ -185,3 +185,68 @@ def test_salvar_e_proxima_ficha(monkeypatch):
     widget(at.button,"Salvar e próxima").click();rodar(at)
     assert mem["dados"]["fichas"][0]["detalhes"]["observacoes"]=="primeira atualizada"
     assert widget(at.text_area,"Observações operacionais").value=="segunda"
+
+
+def test_navegacao_preserva_aba_e_filtros(monkeypatch):
+    p=new_project()
+    ids=[]
+    for i in range(15):
+        p,rid=upsert_record(p,{"bairros":[f"BAIRRO {i:02d}"],"detalhes":{"observacoes":"antes"}})
+        ids.append(rid)
+    at,mem=instalar(monkeypatch,p);rodar(at)
+    widget(at.text_input,"Pesquisar fichas por bairro").set_value("BAIRRO");rodar(at)
+    widget(at.number_input,"Página da lista").set_value(2);rodar(at)
+    abrir(at,"fichas",ids[12])
+    assert at.session_state["fo_aba_ativa"]=="Ficha Detalhada"
+    assert not widget(at.button,"↻ Atualizar").disabled
+    widget(at.text_area,"Observações operacionais").set_value("alterado");rodar(at)
+    widget(at.button,"Salvar e voltar").click();rodar(at)
+    assert at.session_state["fo_aba_ativa"]=="Ficha Detalhada"
+    assert widget(at.text_input,"Pesquisar fichas por bairro").value=="BAIRRO"
+    assert widget(at.number_input,"Página da lista").value==2
+    assert mem["dados"]["fichas"][12]["detalhes"]["observacoes"]=="alterado"
+
+def test_navegacao_confirmacao_rascunho(monkeypatch):
+    p,did=upsert_record(new_project(),{"bairros":["A"],"detalhes":{"observacoes":"salvo","economias_ativas":100}})
+    at,mem=instalar(monkeypatch,p);rodar(at);abrir(at,"fichas",did)
+    widget(at.text_area,"Observações operacionais").set_value("rascunho");rodar(at)
+    widget(at.button,"Voltar à lista").click();rodar(at)
+    assert widget(at.button,"Salvar e continuar")
+    widget(at.button,"Cancelar").click();rodar(at)
+    assert widget(at.text_area,"Observações operacionais").value=="rascunho"
+    assert at.session_state["fo_aba_ativa"]=="Ficha Detalhada"
+    widget(at.button,"Voltar à lista").click();rodar(at)
+    widget(at.button,"Salvar e continuar").click();rodar(at)
+    assert mem["dados"]["fichas"][0]["detalhes"]["observacoes"]=="rascunho"
+    assert at.session_state["fo_aba_ativa"]=="Ficha Detalhada"
+    abrir(at,"fichas",did)
+    widget(at.text_area,"Observações operacionais").set_value("descartar");rodar(at)
+    widget(at.button,"↻ Atualizar").click();rodar(at)
+    widget(at.button,"Descartar alterações").click();rodar(at)
+    assert mem["dados"]["fichas"][0]["detalhes"]["observacoes"]=="rascunho"
+    assert not any(x.label=="Observações operacionais" for x in at.text_area)
+
+def test_resumo_pendencias_e_concluidas(monkeypatch):
+    from ficha_operacional_core import atividades_edicao
+    p,sid=upsert_record(new_project(),{"bairros":["A"],"resumo":{"status":"Em andamento","atividades":["Finalizada A","Finalizada B","Mapeamento","Verificar ativo","Legada"]}},collection="resumos")
+    r=p["resumos"][0];itens=atividades_edicao(r)
+    for item,status in zip(itens,["Concluído","Concluído","Pendente","Em andamento","Não informado"]):item["status"]=status
+    p,_=upsert_record(p,{**r,"resumo":{**r["resumo"],"atividades_detalhes":itens}},sid,collection="resumos")
+    at,mem=instalar(monkeypatch,p);rodar(at)
+    textos=[x.value for x in at.text]
+    assert any("Mapeamento (Pendente)" in x for x in textos)
+    assert any("Verificar ativo (Em andamento)" in x for x in textos)
+    assert any("Legada (Não informado)" in x for x in textos)
+    assert any("2 atividades concluídas" in x.label for x in at.expander)
+    assert not any("Finalizada A (Concluído)" in x for x in textos)
+    assert mem["dados"]==p
+
+def test_separar_atividades():
+    from ficha_operacional_navegacao import separar_atividades,rotulo_concluidas
+    dados=[{"descricao":str(i),"status":s} for i,s in enumerate(["Concluído","Em andamento","Não informado","Pendente","Concluído"])]
+    abertas,feitas=separar_atividades(dados)
+    assert [x["status"] for x in abertas]==["Pendente","Em andamento","Não informado"]
+    assert len(feitas)==2 and rotulo_concluidas(2)=="2 atividades concluídas"
+    assert rotulo_concluidas(1)=="1 atividade concluída"
+    assert separar_atividades(feitas)==([],feitas)
+    assert dados[0]["status"]=="Concluído"

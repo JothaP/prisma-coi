@@ -20,6 +20,7 @@ from ficha_operacional_bairros import listar_bairros_teresina
 from ficha_operacional_economias import consultar_economias, normalizar_bairro
 from ficha_operacional_integracoes_ui import cadastro_equivalencias, indicadores, seletor_ativos
 from ficha_operacional_territorio import salvar_equivalencia
+from ficha_operacional_navegacao import ABAS, aba_editor, separar_atividades, rotulo_concluidas, editores_do_projeto, rascunhos_pendentes
 from ficha_operacional_backend import (
     listar_projetos, abrir_projeto, listar_historico, abrir_revisao, gravar_projeto, listar_snapshots,
 )
@@ -74,7 +75,12 @@ def save(payload,action,current=None,focus=None,fechar=None):
             if action in ("criar","excluir"):
                 counter="fo_new_"+row["id"]+"_"+collection
                 S[counter]=S.get(counter,0)+1
-        if fechar:S.pop(fechar,None)
+        if fechar:
+            S.pop(fechar,None)
+            S.pop(fechar+"_draft",None)
+            if aba_editor(fechar):S["fo_nav_destino"]=aba_editor(fechar)
+        if focus:
+            S["fo_nav_destino"]=ABAS[1] if focus[0]=="fichas" else ABAS[0]
         select_row(row,aviso)
     except (ValidationError,ErroPRISMA) as error:
         notice(error)
@@ -243,30 +249,131 @@ def selecionar_bairros(registro, chave, pode, descricao, catalogo, disponivel):
         if legados: st.caption("Nomes existentes fora do cadastro atual foram preservados.")
     return selecionados if disponivel else anteriores
 
-# Não trocar de projeto ou abandonar a página com editor aberto.
-prefixo_ativo="fo_"+actor+"_"+str(S.get("fo_projeto_atual",""))+"_"+str(S.get("fo_load_serial",0))
-bloquear_navegacao=any(prefixo_ativo+s in S for s in ("_resumos_editor","_fichas_editor","_territorio_dialog"))
+def lembrar_widget(chave,padrao):
+    """A cópia permanente sobrevive quando o widget deixa de ser renderizado."""
+    if chave not in S:S[chave]=S.get(chave+"_mem",padrao)
+
+def memorizar_widget(chave,valor):
+    S[chave+"_mem"]=valor
+    return valor
+
+def pedir_navegacao(tipo,**args):
+    S["fo_nav_pendente"]={"tipo":tipo,**args}
+
+def cancelar_navegacao():
+    pedido=S.pop("fo_nav_pendente",{})
+    if pedido.get("tipo")=="projeto":
+        S["fo_selector_serial"]=S.get("fo_selector_serial",0)+1
+    st.rerun()
+
+def limpar_editores(chaves):
+    for chave in chaves:
+        S.pop(chave,None)
+        draft=S.pop(chave+"_draft",None)
+        if draft:
+            raiz=draft.get("key")
+            if raiz:
+                for k in list(S):
+                    if k.startswith(raiz+"_"):S.pop(k,None)
+
+def concluir_navegacao(pedido,chaves):
+    """Executa o destino apenas após autorização ou ausência de alterações."""
+    tipo=pedido["tipo"]
+    # Efetuar leitura/criação antes de remover o editor. Falhas preservam o rascunho.
+    novo=None;aviso=""
+    try:
+        if tipo in ("projeto","recarregar"):
+            novo=abrir_projeto(pedido["pid"])
+        elif tipo in ("novo","importar"):
+            acao="criar" if tipo=="novo" else "importar"
+            novo,aviso=gravar_projeto(pedido["dados"],acao,None)
+    except (ErroPRISMA,ValidationError) as erro:
+        notice(erro)
+        if tipo=="projeto":S["fo_selector_serial"]=S.get("fo_selector_serial",0)+1
+        S.pop("fo_nav_pendente",None)
+        return
+    limpar_editores(chaves)
+    S.pop("fo_nav_pendente",None)
+    if tipo=="fechar":
+        aba=aba_editor(pedido["chave"])
+        if aba:S["fo_nav_destino"]=aba
+    elif tipo=="pagina":
+        st.switch_page(pedido["pagina"])
+        return
+    elif novo is not None:
+        S["fo_row"]=novo
+        S["fo_projeto_atual"]=novo["id"]
+        S["fo_load_serial"]=S.get("fo_load_serial",0)+1
+        S["fo_selector_serial"]=S.get("fo_selector_serial",0)+1
+        for k in ("fo_pdf","fo_record_history","fo_project_history","fo_hist_snapshot","fo_pending_focus"):
+            S.pop(k,None)
+        S["fo_notice"]=aviso or ("Projeto recarregado." if tipo=="recarregar" else "Projeto selecionado." if tipo=="projeto" else "Novo projeto salvo.")
+    st.rerun()
+
+def contexto_navegacao(pedido,prefixo):
+    chaves=[pedido["chave"]] if pedido["tipo"]=="fechar" else editores_do_projeto(prefixo)
+    return chaves,rascunhos_pendentes(S,chaves)
+
+def salvar_rascunhos_navegacao(pedido,chaves,rascunhos,projeto,anterior):
+    """Valida todos os rascunhos antes de gravar uma única revisão do projeto."""
+    try:
+        atualizado=projeto
+        acoes=[]
+        for draft in rascunhos:
+            if not draft["valid"]:raise ValidationError("Preencha os campos obrigatórios ou descarte o rascunho.")
+            acao="editar" if draft["rid"] else "criar"
+            exigir_acao("4",acao)
+            atualizado,_=upsert_record(atualizado,draft["modified"],draft["rid"] or None,collection=draft["collection"])
+            acoes.append(acao)
+        salvo,aviso=gravar_projeto(atualizado,"editar" if "editar" in acoes else "criar",anterior)
+        S["fo_row"]=salvo
+        S["fo_notice"]=aviso or "Alterações salvas no Supabase."
+        S.pop("fo_pdf",None);S.pop("fo_record_history",None);S.pop("fo_project_history",None)
+        # Se a próxima operação falhar, a revisão já gravada permanece disponível.
+        limpar_editores(chaves)
+        concluir_navegacao(pedido,[])
+    except (ValidationError,ErroPRISMA) as erro:
+        notice(erro)
+
+def confirmar_navegacao(pedido,chaves,rascunhos,projeto,anterior):
+    st.warning("Existem alterações não salvas. Escolha como deseja continuar.")
+    for draft in rascunhos:
+        st.caption(("Ficha detalhada" if draft["collection"]=="fichas" else "Acompanhamento")+" · "+(draft["modified"].get("bairro") or "Novo registro"))
+    a,b,c=st.columns([1.4,1.4,1])
+    if a.button("Salvar e continuar",key="fo_nav_salvar",type="primary",disabled=not all(d["valid"] for d in rascunhos),use_container_width=True):
+        salvar_rascunhos_navegacao(pedido,chaves,rascunhos,projeto,anterior)
+    if b.button("Descartar alterações",key="fo_nav_descartar",use_container_width=True):
+        concluir_navegacao(pedido,chaves)
+    if c.button("Cancelar",key="fo_nav_cancelar",use_container_width=True):
+        cancelar_navegacao()
+    if not all(d["valid"] for d in rascunhos):st.caption("Para salvar, complete os campos obrigatórios. Você pode cancelar e continuar editando.")
+
+@st.dialog("Alterações não salvas",width="large",dismissible=False)
+def dialogo_navegacao(pedido,chaves,rascunhos,projeto,anterior):
+    confirmar_navegacao(pedido,chaves,rascunhos,projeto,anterior)
+
+def processar_navegacao(prefixo,projeto,anterior,inline=False):
+    pedido=S.get("fo_nav_pendente")
+    if not pedido:return
+    chaves,rascunhos=contexto_navegacao(pedido,prefixo)
+    if not rascunhos:concluir_navegacao(pedido,chaves)
+    elif inline:confirmar_navegacao(pedido,chaves,rascunhos,projeto,anterior)
+    else:dialogo_navegacao(pedido,chaves,rascunhos,projeto,anterior)
+
+# Padrão dos submódulos do M4. A navegação é solicitada, não executada
+# antes de os editores atuais terem atualizado seus rascunhos.
 with st.sidebar:
-    st.markdown("### Ficha operacional")
-    if st.button("Voltar às Ferramentas Operacionais",use_container_width=True,disabled=bloquear_navegacao):
-        st.switch_page("pages/4_Ferramentas_Operacionais.py")
-    if st.button("Retornar ao Menu Principal",use_container_width=True,disabled=bloquear_navegacao):
-        st.switch_page("app.py")
+    st.markdown("### 📋 Ficha operacional")
+    st.caption("Módulo 4 · Ferramentas Operacionais")
+    st.caption(f"Usuário: **{S.get('usuario_logado','')}**")
+    st.caption(f"Perfil: **{str(S.get('perfil','')).upper()}**")
     st.divider()
-    if st.button("Novo projeto",disabled=bloquear_navegacao or not allowed("criar"),use_container_width=True):
-        save(new_project(),"criar")
-    with st.expander("Carregar rascunho JSON"):
-        upload=st.file_uploader("Arquivo JSON",type=["json"],key="fo_import_file",
-                               disabled=bloquear_navegacao or not (allowed("importar") and allowed("criar")))
-        st.caption("Cria um projeto independente. Nenhum projeto existente será substituído.")
-        if st.button("Importar como novo projeto",disabled=bloquear_navegacao or upload is None or not (allowed("importar") and allowed("criar"))):
-            try:
-                if upload.size>10*1024*1024:
-                    raise ValidationError("Arquivo superior a 10 MB.")
-                p=normalize_project(json.loads(upload.getvalue().decode("utf-8-sig")))
-                save(p,"importar")
-            except (UnicodeError,json.JSONDecodeError,ValidationError) as e:
-                notice(e)
+    if st.button("⬅️ Ferramentas Operacionais",use_container_width=True,key="fo_menu_ferramentas"):
+        pedir_navegacao("pagina",pagina="pages/4_Ferramentas_Operacionais.py")
+    if st.button("🏠 Menu Principal",use_container_width=True,key="fo_menu_principal"):
+        pedir_navegacao("pagina",pagina="app.py")
+    st.divider()
+    st.markdown("**Gestão de projetos**")
 
 try:
     projetos=listar_projetos()
@@ -275,25 +382,49 @@ except ErroPRISMA as e:
     st.stop()
 if S.get("fo_notice"):
     st.info(S.pop("fo_notice"))
-if not projetos:
-    st.info("Nenhum projeto cadastrado. Crie um projeto ou importe um rascunho JSON.")
-    st.stop()
-
 ids=[r["id"] for r in projetos]
 meta={r["id"]:r for r in projetos}
 def projeto_label(pid):
     r=meta[pid]
     return (r.get("data_relatorio") or "Sem data geral")+" · "+pid[:8]+(" · DEMONSTRAÇÃO" if str(r.get("demonstracao")).lower()=="true" else "")
 current=S.get("fo_projeto_atual")
-if current not in ids: current=ids[0]
-editor_prefix="fo_"+actor+"_"+str(current)+"_"+str(S.get("fo_load_serial",0))
-edicao_aberta=any(editor_prefix+s in S for s in ("_resumos_editor","_fichas_editor","_territorio_dialog"))
+if current not in ids:current=ids[0] if ids else None
 with st.sidebar:
-    pid=st.selectbox("Projetos salvos",ids,index=ids.index(current),format_func=projeto_label,key="fo_projeto_selector_"+str(S.get("fo_selector_serial",0)),disabled=edicao_aberta)
-    reload=st.button("Recarregar do Supabase",use_container_width=True,disabled=edicao_aberta)
-    if edicao_aberta:st.caption("Feche o editor antes de trocar ou recarregar o projeto.")
+    if ids:
+        selector="fo_projeto_selector_"+str(S.get("fo_selector_serial",0))
+        def escolher_projeto():
+            destino=S[selector]
+            if destino!=current:pedir_navegacao("projeto",pid=destino)
+        st.selectbox("Projetos salvos",ids,index=ids.index(current),format_func=projeto_label,key=selector,on_change=escolher_projeto)
+    a,b=st.columns(2)
+    if a.button("＋ Novo",disabled=not allowed("criar"),key="fo_novo_projeto",use_container_width=True):
+        pedir_navegacao("novo",dados=new_project())
+    if b.button("↻ Atualizar",disabled=not current,key="fo_recarregar",use_container_width=True,help="Recarregar do Supabase"):
+        pedir_navegacao("recarregar",pid=current)
+    st.caption("Projetos armazenados no Supabase.")
+    st.divider()
+    st.markdown("**Configurações**")
+    auxiliares=st.expander("Importar / Exportar JSON")
+    with auxiliares:
+        upload=st.file_uploader("Arquivo JSON",type=["json"],key="fo_import_file",
+                               disabled=not (allowed("importar") and allowed("criar")))
+        st.caption("A importação cria um projeto independente.")
+        if st.button("Importar como novo projeto",disabled=upload is None or not (allowed("importar") and allowed("criar")),key="fo_importar"):
+            try:
+                if upload.size>10*1024*1024:raise ValidationError("Arquivo superior a 10 MB.")
+                pedido=normalize_project(json.loads(upload.getvalue().decode("utf-8-sig")))
+                pedir_navegacao("importar",dados=pedido)
+            except (UnicodeError,json.JSONDecodeError,ValidationError) as e:notice(e)
+
+if not projetos:
+    if S.get("fo_nav_pendente"):concluir_navegacao(S["fo_nav_pendente"],[])
+    st.info("Nenhum projeto cadastrado. Crie um projeto ou importe um rascunho JSON.")
+    st.stop()
+# A seleção visual pode estar aguardando confirmação. Só o projeto confirmado
+# é carregado e utilizado para validar/salvar os rascunhos.
+pid=current
 try:
-    if reload or S.get("fo_row",{}).get("id")!=pid:
+    if S.get("fo_row",{}).get("id")!=pid:
         S["fo_row"]=abrir_projeto(pid)
         S["fo_projeto_atual"]=pid
         S.pop("fo_pdf",None)
@@ -307,6 +438,7 @@ except (ErroPRISMA,ValidationError) as e:
     st.stop()
 prefix="fo_"+actor+"_"+pid+"_"+str(S.get("fo_load_serial",0))
 revprefix=prefix+"_rev_"+str(row["revisao"])
+lista_prefix="fo_"+actor+"_"+pid+"_lista"
 st.caption("Projeto "+pid[:8]+" · Revisão "+str(row["revisao"])+" · Armazenado no Supabase")
 if int(meta[pid]["revisao"]) != int(row["revisao"]):
     st.warning("Há uma versão mais recente no banco. Recarregue antes de salvar.")
@@ -314,16 +446,23 @@ if p["demonstracao"]:
     st.warning("DADOS DE DEMONSTRAÇÃO — não operacionais.")
 with st.sidebar:
     if allowed("exportar"):
-        st.download_button("Salvar rascunho JSON",json.dumps(p,ensure_ascii=False,indent=2),
-                           file_name="acompanhamento_pontos_criticos.json",mime="application/json",
-                           key=prefix+"_json",use_container_width=True)
+        with auxiliares:
+            st.download_button("Salvar rascunho JSON",json.dumps(p,ensure_ascii=False,indent=2),
+                               file_name="acompanhamento_pontos_criticos.json",mime="application/json",
+                               key=prefix+"_json",use_container_width=True)
+            st.caption("Exportação somente das informações salvas.")
     with st.expander("Dados gerais do relatório"):
         st.caption("Competência da capa: "+data_str(hoje_operacional())+" (automática na geração)")
         dt=calendario("Data geral do relatório",p["data_relatorio"],prefix+"_meta_date_"+(p["data_relatorio"] or "sem"),disabled=not allowed("editar"))
         if st.button("Salvar dados gerais",disabled=not allowed("editar"),key=prefix+"_meta"):
             save({**p,"data_relatorio":dt},"editar",row)
 
-tab_summary,tab_detail,tab_history,tab_pdf=st.tabs(["Resumo Geral","Ficha Detalhada","Histórico","Relatório PDF"])
+# Streamlit 1.66.1: abas com estado nativo. O destino é aplicado ANTES de
+# instanciar o widget, evitando reset para a primeira aba em um rerun.
+destino=S.pop("fo_nav_destino",None)
+if destino in ABAS:S["fo_aba_ativa"]=destino
+elif S.get("fo_aba_ativa") not in ABAS:S["fo_aba_ativa"]=ABAS[0]
+tab_summary,tab_detail,tab_history,tab_pdf=st.tabs(ABAS,key="fo_aba_ativa",on_change="rerun")
 resumos=p["resumos"]
 records=p["fichas"]
 summary_names={r["id"]:r["bairro"] for r in resumos}
@@ -341,6 +480,8 @@ except Exception:
 st.caption("Resumo Geral e Ficha Detalhada são independentes. As alterações só são gravadas ao salvar.")
 def abrir_editor(chave,rid):
     S[chave]=rid
+    S.pop(chave+"_draft",None)
+    if aba_editor(chave):S["fo_nav_destino"]=aba_editor(chave)
     if chave.endswith("_resumos_editor") or chave.endswith("_fichas_editor"):
         colecao="resumos" if chave.endswith("_resumos_editor") else "fichas"
         reset=prefix+"_"+colecao+"_reset_"+(rid or "novo")
@@ -348,21 +489,24 @@ def abrir_editor(chave,rid):
     st.rerun()
 
 def fechar_editor(chave,prefixo=None):
-    S.pop(chave,None)
+    limpar_editores([chave])
     if prefixo:
         for k in list(S):
             if k.startswith(prefixo+"_"):S.pop(k,None)
+    if aba_editor(chave):S["fo_nav_destino"]=aba_editor(chave)
     st.rerun()
 
 def lista_registros(lista,colecao,chave,consulta):
     """Lista compacta, uma ação direta por registro; páginas de 12 linhas."""
-    if not lista:
-        st.caption("Nenhum registro encontrado.");return
     import math
     total=max(1,math.ceil(len(lista)/12))
-    pgkey=chave+"_pag"
-    if S.get(pgkey,1)>total:S[pgkey]=1
-    pg=st.number_input("Página da lista",min_value=1,max_value=total,step=1,key=pgkey,value=1,disabled=total==1) if total>1 else 1
+    pgkey=lista_prefix+"_"+colecao+"_pag"
+    lembrar_widget(pgkey,1)
+    if S[pgkey]>total:S[pgkey]=total
+    pg=st.number_input("Página da lista",min_value=1,max_value=total,step=1,key=pgkey,disabled=total==1) if total>1 else 1
+    memorizar_widget(pgkey,pg)
+    if not lista:
+        st.caption("Nenhum registro encontrado.");return
     if colecao=="resumos":
         h=st.columns([3,2,4,2,1.3])
         for c,l in zip(h,["Bairros","Status","Atividades","Atualização","Ações"]):c.markdown("**"+l+"**")
@@ -372,8 +516,14 @@ def lista_registros(lista,colecao,chave,consulta):
             cor={"Pendente":"🔴","Em andamento":"🔵","Concluído":"🟢"}.get(sr["status"],"⚪")
             b.write(cor+" "+(sr["status"] or "Não informado"))
             itens=atividades_edicao(r)
-            c.caption(" · ".join(f"{x['descricao']} ({x['status']})" if x["status"]!="Não informado" else x["descricao"] for x in itens[:2]) or "Sem atividades")
-            if len(itens)>2:c.caption(f"+ {len(itens)-2} atividade(s)")
+            abertas,concluidas=separar_atividades(itens)
+            for atividade in abertas:
+                sinal={"Pendente":"🔴","Em andamento":"🔵","Não informado":"⚪"}[atividade["status"]]
+                c.text(f"{sinal} {atividade['descricao']} ({atividade['status']})")
+            if concluidas:
+                with c.expander("🟢 "+rotulo_concluidas(len(concluidas))):
+                    for atividade in concluidas:st.text("✓ "+atividade["descricao"])
+            if not itens:c.caption("Sem atividades")
             d.caption(sr["data_atualizacao"] or "Sem data")
             if e.button("Editar" if allowed("editar") else "Consultar",key=chave+"_open_"+r["id"],use_container_width=True):
                 abrir_editor(chave,r["id"])
@@ -442,22 +592,25 @@ def editar_resumo(rid):
         if status=="Concluído" and any(x["status"] in ("Pendente","Em andamento") for x in preenchidas):
             st.warning("O acompanhamento está concluído, mas ainda há atividades abertas. Revise antes de salvar.")
     marcar_hoje=st.checkbox("Atualizar data para hoje ao salvar",value=False,key=sk+"_hoje",disabled=not can_summary)
+    novo={"status":status,"atividades":[x["descricao"] for x in itens],
+        "data_atualizacao":data_str(hoje_operacional()) if marcar_hoje else dt}
+    if itens!=atividades_edicao(r) or "atividades_detalhes" in sr:novo["atividades_detalhes"]=itens
+    modified={**r,"bairro":", ".join(summary_bairros),"bairros":summary_bairros,"resumo":novo}
+    sujo=(novo!=sr or summary_bairros!=r["bairros"]) if rid else bool(summary_bairros or itens or status!="Pendente" or dt!=data_str(hoje_operacional()))
+    valido=bool(can_summary and summary_bairros and (rid or catalogo_ok) and all(x["descricao"] for x in itens))
+    S[summary_editor+"_draft"]={"dirty":bool(sujo and can_summary),"valid":valido,"key":sk,"rid":rid,"collection":"resumos","modified":modified}
     a,b=st.columns([1,2])
     if a.button("Cancelar / fechar",key=sk+"_close",use_container_width=True):
-        fechar_editor(summary_editor,sk)
+        pedir_navegacao("fechar",chave=summary_editor)
     if b.button("Salvar alterações do acompanhamento" if rid else "Salvar novo acompanhamento",
-        disabled=not can_summary or not summary_bairros or (not rid and not catalogo_ok),key=sk+"_save",type="primary",use_container_width=True):
+        disabled=not valido,key=sk+"_save",type="primary",use_container_width=True):
         try:
-            if any(not x["descricao"] for x in itens):raise ValidationError("Preencha ou remova as atividades sem descrição.")
-            novo={"status":status,"atividades":[x["descricao"] for x in itens],
-                "data_atualizacao":data_str(hoje_operacional()) if marcar_hoje else dt}
-            # Preserva o formato legado quando as atividades não foram modificadas.
-            if itens!=atividades_edicao(r) or "atividades_detalhes" in sr:
-                novo["atividades_detalhes"]=itens
-            modified={**r,"bairros":summary_bairros,"resumo":novo}
             updated,saved_id=upsert_record(p,modified,rid or None,collection="resumos")
             save(updated,"editar" if rid else "criar",row,fechar=summary_editor)
         except ValidationError as e:notice(e)
+    if S.get("fo_nav_pendente"):
+        processar_navegacao(prefix,p,row,inline=True)
+        return
     if rid:
         mostrar_historico_registro(row,rid,"resumos",sk)
         if allowed("excluir"):
@@ -477,8 +630,10 @@ with tab_summary:
     cols[0].metric("Total",len(resumos))
     for col,sit in zip(cols[1:],STATUS_OPTIONS):col.metric(sit,sum(r["resumo"]["status"]==sit for r in resumos))
     filtros=st.columns([2,1])
-    with filtros[0]:busca=st.text_input("Pesquisar acompanhamentos por bairro",key=prefix+"_summary_search")
-    with filtros[1]:status_filter=st.multiselect("Filtrar status",STATUS_OPTIONS,key=prefix+"_summary_filter")
+    busca_key=lista_prefix+"_summary_search";filtro_key=lista_prefix+"_summary_filter"
+    lembrar_widget(busca_key,"");lembrar_widget(filtro_key,[])
+    with filtros[0]:busca=memorizar_widget(busca_key,st.text_input("Pesquisar acompanhamentos por bairro",key=busca_key))
+    with filtros[1]:status_filter=memorizar_widget(filtro_key,st.multiselect("Filtrar status",STATUS_OPTIONS,key=filtro_key,placeholder="Selecione os status"))
     visiveis=[r for r in sorted_records(resumos) if (not busca or bairro_key(busca) in bairro_key(r["bairro"])) and (not status_filter or r["resumo"]["status"] in status_filter)]
     lista_registros(visiveis,"resumos",summary_editor,busca)
 
@@ -516,8 +671,10 @@ with tab_detail:
         atualizadas=sum(r["detalhes"]["data_atualizacao"]==hoje_fmt for r in records)
         cols[0].metric("Fichas cadastradas",len(records));cols[1].metric("Atualizadas hoje",atualizadas);cols[2].metric("A revisar",len(records)-atualizadas)
         a,b=st.columns([3,1])
-        busca_ficha=a.text_input("Pesquisar fichas por bairro",key=prefix+"_detail_search")
-        filtro=b.selectbox("Atualização",["Todas","Atualizadas hoje","A revisar"],key=prefix+"_detail_filter")
+        busca_key=lista_prefix+"_detail_search";filtro_key=lista_prefix+"_detail_filter"
+        lembrar_widget(busca_key,"");lembrar_widget(filtro_key,"Todas")
+        busca_ficha=memorizar_widget(busca_key,a.text_input("Pesquisar fichas por bairro",key=busca_key))
+        filtro=memorizar_widget(filtro_key,b.selectbox("Atualização",["Todas","Atualizadas hoje","A revisar"],key=filtro_key))
         fichas_visiveis=[r for r in sorted(records,key=lambda r:bairro_key(r["bairro"])) if (not busca_ficha or bairro_key(busca_ficha) in bairro_key(r["bairro"])) and
             (filtro=="Todas" or (r["detalhes"]["data_atualizacao"]==hoje_fmt)==(filtro=="Atualizadas hoje"))]
         lista_registros(fichas_visiveis,"fichas",detail_editor,busca_ficha)
@@ -663,14 +820,21 @@ with tab_detail:
                 "reclamacoes_mensais":mes,"pressao_media":media,"pressao_minima":minima,"pressao_maxima":maxima,
                 "periodo_afericoes":periodo,"ativos":asset_list,"observacoes":obs,
                 "data_atualizacao":data_str(hoje_operacional()) if marcar_hoje else dt}}
-            try:sujo=not rid or normalize_detail(modified)["detalhes"]!=d or selecionados!=r["bairros"]
-            except ValidationError:sujo=True
+            valido=bool(can and selecionados and (rid or catalogo_ok))
+            try:
+                if rid:sujo=normalize_detail(modified)["detalhes"]!=d or selecionados!=r["bairros"]
+                else:
+                    campos=modified["detalhes"]
+                    sujo=bool(selecionados or any(v not in (None,"",[]) for k,v in campos.items() if k!="data_atualizacao") or dt!=data_str(hoje_operacional()))
+                if valido:normalize_detail(modified)
+            except ValidationError:sujo=True;valido=False
+            S[detail_editor+"_draft"]={"dirty":bool(sujo and can),"valid":valido,"key":dk,"rid":rid,"collection":"fichas","modified":modified}
             with topo:
                 a,b,c=st.columns([2,2,2],vertical_alignment="center")
                 a.caption("Alterações não salvas" if sujo else "Ficha salva")
                 salvar_topo=b.button("Salvar ficha",key=dk+"_save_top",type="primary",disabled=not can or not selecionados or (not rid and not catalogo_ok),use_container_width=True)
-                voltar=c.button("Voltar à lista",key=dk+"_back",use_container_width=True,disabled=sujo and can,help="Salve ou descarte o rascunho antes de voltar.")
-                if voltar:fechar_editor(detail_editor,dk)
+                voltar=c.button("Voltar à lista",key=dk+"_back",use_container_width=True,help="Se houver alterações, escolha salvar ou descartar.")
+                if voltar:pedir_navegacao("fechar",chave=detail_editor)
             a,b,c,e=st.columns([2,2,2,2])
             salvar_rodape=a.button("Salvar alterações da ficha" if rid else "Salvar nova ficha",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save",type="primary",use_container_width=True)
             salvar_voltar=b.button("Salvar e voltar",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save_back",use_container_width=True)
@@ -678,7 +842,7 @@ with tab_detail:
             proxima=ordem[ordem.index(rid)+1] if rid in ordem and ordem.index(rid)+1<len(ordem) else None
             salvar_proxima=c.button("Salvar e próxima",key=dk+"_save_next",disabled=not can or not selecionados or not proxima,use_container_width=True)
             descartar=e.button("Descartar e voltar" if sujo and can else "Fechar",key=dk+"_discard_back",use_container_width=True)
-            if descartar:fechar_editor(detail_editor,dk)
+            if descartar:pedir_navegacao("fechar",chave=detail_editor)
             if salvar_topo or salvar_rodape or salvar_voltar or salvar_proxima:
                 try:
                     updated,saved_id=upsert_record(p,modified,rid or None)
@@ -738,5 +902,7 @@ with tab_pdf:
 # Apenas um diálogo por execução. O popup fica independente da listagem.
 if summary_editor in S:
     editar_resumo(S[summary_editor])
+elif S.get("fo_nav_pendente"):
+    processar_navegacao(prefix,p,row)
 elif territorio_dialog in S:
     editar_equivalencias()
