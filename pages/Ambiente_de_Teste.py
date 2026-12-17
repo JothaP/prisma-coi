@@ -261,6 +261,159 @@ def listar_pontos(resumo, sinalizados, estados, chave):
         st.caption("Nenhum bairro reuniu os dois critérios hoje.")
 
 
+import re
+
+PENDENTE = "Pendente de direcionamento"
+FASES = [PENDENTE, "Programado", "Em rota", "Em execução", "Aguardando resultado", "Em recuperação", "Concluído"]
+ICONES = {"EMEC":"⚡", "Serviços":"🔧", "Manobra":"🔄", "Geofone":"🎧",
+          "Pitometria":"📏", "Mapeamento":"📍", "Monitoramento":"📈"}
+ATIVO = re.compile(r"\b(?:THE|PCO|REL|ETA|EAT|EEA|RAP|CR)[- ]*\d{2,6}\b", re.I)
+SEM = "Sem vínculo no mapa"
+
+
+def interpretar_comunicado(texto, nomes):
+    cadastro = {limpar_nome_bairro(n):n for n in nomes}
+    partes = re.split(r"(?m)^[ \t>*-]*📍\s*", texto.strip())
+    registros = []
+    for bloco in partes[1:]:
+        linhas = [l.strip(" \t*•") for l in bloco.splitlines() if l.strip(" \t*•")]
+        if not linhas:
+            continue
+        local = linhas[0].strip(": ")
+        principal = local.split("(")[0].strip()
+        opcoes = [principal] + re.findall(r"\(([^)]+)\)", local)
+        bairro = next((cadastro[limpar_nome_bairro(n)] for n in opcoes if limpar_nome_bairro(n) in cadastro), SEM)
+        if bairro == SEM and limpar_nome_bairro(principal) == "CAMBOA":
+            bairro = cadastro.get("CAMBOAS", SEM)
+        candidatos = [cadastro.get(limpar_nome_bairro(n)) for n in re.split(r"\s+e\s+|\s*[/,]\s*", principal, flags=re.I)]
+        corpo = "\n".join(linhas[1:])
+        trechos = re.split(r"\n(?=(?:THE|PCO|REL|ETA|EAT|EEA|RAP|CR)[- ]*\d{2,6}\b)", corpo, flags=re.I)
+        for descricao in trechos:
+            t = normalizar_texto(descricao)
+            destino = bairro
+            if len(candidatos)>1:
+                citados = {n for n in candidatos if n and normalizar_texto(n) in t}
+                destino = next(iter(citados)) if len(citados)==1 else SEM
+            ativo = ", ".join(a.upper() for a in ATIVO.findall(descricao))
+            equipe = next((e for e in ICONES if normalizar_texto(e) in t), "")
+            if not equipe and "RECUPERACAO" in t:
+                equipe = "Monitoramento"
+            if re.search(r"\b(DESABASTECIMENTO|FALTA DE AGUA)\b", t) and not re.search(r"SEM |NAO |NORMALIZ|RECUPERAC", t):
+                tipo = "Desabastecimento"
+            elif "FORA DE OPERACAO" in t:
+                tipo = "Ativo fora de operação"
+            elif "RECUPERACAO" in t:
+                tipo = "Recuperação do abastecimento"
+            elif "VAZAMENTO" in t or "GEOFONE" in t:
+                tipo = "Mapeamento e vazamentos" if "MAPEAMENTO" in t else "Investigação de vazamentos"
+            elif "REGISTRO" in t:
+                tipo = "Validação de registros"
+            elif "POCO" in t or ativo and "VERIFICACAO" in t:
+                tipo = "Validação de ativos"
+            elif "PITOMETRIA" in t or "VAZAO" in t:
+                tipo = "Diagnóstico hidráulico"
+            else:
+                tipo = "Investigação operacional"
+            fase = PENDENTE
+            if "EM RECUPERACAO" in t:
+                fase = "Em recuperação"
+            elif "NA ROTA" in t or "EM ROTA" in t:
+                fase = "Em rota"
+            elif re.search(r"EM ANDAMENTO|REALIZANDO|EM EXECUCAO|NO LOCAL", t):
+                fase = "Em execução"
+            elif re.search(r"SERA |SEGUIRA |REALIZARA |PROGRAMAD", t):
+                fase = "Programado"
+            registros.append({"Local informado":local, "Bairro":destino, "Ativo":ativo,
+                              "Problema":tipo, "Equipe":equipe, "Status":fase,
+                              "Direcionamento":descricao})
+    return registros
+
+
+def identidade(r):
+    campos = ["Bairro", "Ativo"] if r["Ativo"] else ["Bairro","Local informado","Problema","Equipe","Direcionamento"]
+    if r["Bairro"] == SEM:
+        campos.append("Local informado")
+    return tuple(normalizar_texto(r[k]) for k in campos)
+
+
+def combinar_pontos(anteriores, novos, hora):
+    saida = {identidade(r):r for r in anteriores}
+    for r in novos:
+        chave = identidade(r)
+        if chave not in saida or any(saida[chave].get(k)!=v for k,v in r.items()):
+            saida[chave] = dict(r, Atualização=hora)
+    return list(saida.values())
+
+
+def grupo_pontos(usuario, municipio):
+    return st.session_state.setdefault("pd_comunicados", {}).setdefault((usuario,municipio), [])
+
+
+@st.dialog("Pontos de Atenção Operacionais", width="large")
+def janela_pontos(usuario, municipio, nomes):
+    exigir_acesso_modulo("teste")
+    salvos = grupo_pontos(usuario, municipio)
+    prefixo = f"pd_import_{usuario}_{municipio}"
+    modo = st.radio("Operação", ["Importar comunicado","Revisar registros"], horizontal=True, key=prefixo+"_modo")
+    importar = modo == "Importar comunicado"
+    if importar:
+        texto = st.text_area("Cole o comunicado completo", height=200, key=prefixo+"_texto",
+            placeholder="📍 Torquato Neto\nPoço THE-019 fora de operação, pendente atuação da EMEC.")
+        if not texto.strip():
+            st.caption("Inicie cada local com 📍 e escreva o relato nas linhas seguintes.")
+            return
+        base = interpretar_comunicado(texto, nomes)
+        if not base:
+            st.warning("Não encontrei locais. Inicie cada bloco com 📍 e o nome do local.")
+            return
+        st.caption("Confira as sugestões antes de aplicar. O mesmo ativo no mesmo bairro será atualizado. Os demais registros serão mantidos.")
+    else:
+        base = [{k:v for k,v in r.items() if k!="Atualização"} for r in salvos]
+        if not base:
+            st.info("Nenhum comunicado registrado nesta sessão.")
+            return
+        st.caption("Edite, adicione ou remova linhas e salve para substituir a lista deste município.")
+    st.markdown(f"**{municipio} · {len(base)} apontamentos**")
+    if importar and any(limpar_nome_bairro(r["Local informado"]) == "CAMBOA" and r["Bairro"] == "Camboas" for r in base):
+        st.info("Confira a correspondência sugerida de Camboa com Camboas.")
+    st.caption("Use a rolagem horizontal para revisar o relato completo. Os locais sem vínculo ficam na lista até a definição do bairro.")
+    chave = prefixo + modo + hashlib.sha256(repr(base).encode()).hexdigest()
+    editado = st.data_editor(pd.DataFrame(base), hide_index=True, num_rows="dynamic",
+        key=chave, use_container_width=True, column_config={
+          "Bairro":st.column_config.SelectboxColumn(options=[SEM]+nomes, required=True, width="medium"),
+          "Status":st.column_config.SelectboxColumn(options=FASES, required=True, width="medium"),
+          "Direcionamento":st.column_config.TextColumn(width="large"),
+          "Local informado":st.column_config.TextColumn(width="medium")})
+    itens = [{k:str(v).strip() for k,v in r.items()} for r in editado.fillna("").to_dict("records")]
+    faltam = sum(r["Bairro"] == SEM for r in itens)
+    if faltam:
+        st.warning(f"{faltam} apontamento(s) sem vínculo no mapa.")
+    if st.button("Aplicar ao painel" if importar else "Salvar revisão", type="primary", key=prefixo+"_aplicar"):
+        if (importar and not itens) or any(not r["Direcionamento"] or not r["Local informado"] or
+                r["Bairro"] not in nomes+[SEM] or r["Status"] not in FASES for r in itens):
+            st.error("Preencha local, bairro ou opção sem vínculo, status e relato em cada linha.")
+            return
+        if len({identidade(r) for r in itens}) != len(itens):
+            st.error("Há linhas duplicadas ou o mesmo ativo repetido no bairro. Consolide os relatos antes de salvar.")
+            return
+        hora = datetime.now(ZoneInfo("America/Fortaleza")).strftime("%d/%m/%Y %H:%M")
+        salvos[:] = combinar_pontos(salvos if importar else [], itens, hora)
+        st.session_state["pd_aviso"] = f"Painel atualizado. {len(salvos)} apontamentos na sessão, incluindo os concluídos."
+        st.rerun()
+
+
+def marcador_ponto(geom, nome, itens):
+    from shapely.geometry import shape
+    area = shape(geom)
+    if area.is_empty:
+        return None
+    ponto = area.representative_point()
+    simbolos = dict.fromkeys(ICONES.get(r["Equipe"], "🔎") for r in itens)
+    return {"posicao":[ponto.x,ponto.y], "rotulo":" ".join(simbolos), "bairro":nome,
+            "status":" · ".join(r["Status"] for r in itens)}
+
+
+
 @st.fragment(run_every=60)
 def painel():
     exigir_acesso_modulo("teste")
@@ -308,37 +461,53 @@ def painel():
     for n in sinalizados:
         if estados[n] == "Sem registro":
             estados[n] = "A direcionar"
+    registros = grupo_pontos(usuario, municipio)
+    por_bairro = {}
+    for r in registros:
+        if r["Bairro"] in estados and r["Status"] != "Concluído":
+            por_bairro.setdefault(r["Bairro"], []).append(r)
+    for n, itens in por_bairro.items():
+        estados[n] = "A direcionar" if any(i["Status"]==PENDENTE for i in itens) else "Direcionado"
+    pintados = sinalizados | set(por_bairro) | set(fichas)
     colunas = st.columns(4)
     for col, (titulo, valor) in zip(colunas, [
-        ("Bairros mapeados", len(nomes)), ("Bairros sinalizados", len(sinalizados) if resumo is not None else "—"),
+        ("Bairros mapeados", len(nomes)), ("Bairros sinalizados", len(pintados) if resumo is not None or pintados else "—"),
         ("A direcionar", list(estados.values()).count("A direcionar")),
         ("Direcionados", list(estados.values()).count("Direcionado")),
     ]):
         col.metric(titulo, valor, border=True)
 
-    with st.popover("Pontos de Atenção Operacionais", width="stretch"):
-        st.markdown(f"**{municipio} · {hoje:%d/%m/%Y}**")
-        if resumo is None:
-            st.info("Dados operacionais indisponíveis.")
-        else:
-            listar_pontos(resumo, sinalizados, estados, "pd_popup")
+    if st.button("Pontos de Atenção Operacionais", key="pd_comunicado", use_container_width=True):
+        st.session_state["pd_abrir"] = (usuario, municipio, nomes)
+        st.rerun()
+    if aviso := st.session_state.pop("pd_aviso", None):
+        st.success(aviso)
 
     mapa, detalhe = st.columns([2.2, 1])
     with mapa:
-        st.markdown('<span style="background:#ffbda5;color:#40271e;padding:3px 9px;border-radius:5px">Reclamação + pressão abaixo de 10 mca</span>　 Contorno azul · seleção', unsafe_allow_html=True)
+        st.markdown('<span style="background:#ffbda5;color:#40271e;padding:3px 9px;border-radius:5px">Reclamação + pressão abaixo de 10 mca</span>　🟡 Comunicado ou ficha　🟢 Recuperação　🔴 Desabastecimento informado', unsafe_allow_html=True)
         for linha in linhas:
             nome = linha["bairro"]
             linha["status"] = estados[nome]
             if resumo is not None:
                 info = resumo[nome]
                 linha["status"] = f"{info['os']} reclamações · {info['baixas']} medições abaixo de 10 mca"
-            linha["cor"] = PASTEL if nome in sinalizados else CORES["Sem registro"]
+            itens = por_bairro.get(nome, [])
+            linha["cor"] = CORES["Sem registro"]
+            if nome in pintados:
+                linha["cor"] = PASTEL if nome in sinalizados else [255, 218, 112, 160]
+            if itens:
+                linha["status"] += "\n" + " · ".join((r["Ativo"] or r["Equipe"] or r["Problema"]) + " — " + r["Status"] for r in itens)
+                if all(r["Status"]=="Em recuperação" for r in itens):
+                    linha["cor"] = [137, 218, 170, 175]
+                if any(normalizar_texto(r["Problema"]) in ("DESABASTECIMENTO", "FALTA DE AGUA") for r in itens):
+                    linha["cor"] = [248, 134, 134, 185]
             linha["borda"] = [0, 93, 230, 255] if nome == bairro else [100, 116, 139, 175]
             linha["espessura"] = 4 if nome == bairro else 1
         # Mesmo formato do Farol. O interior transparente continua clicável.
         feicoes_mapa = [
             {"type": "Feature", "bairro": linha["bairro"], "status": linha["status"],
-             "geometry": geometria_visual(linha, linhas, sinalizados),
+             "geometry": geometria_visual(linha, linhas, pintados),
              "properties": {k: linha[k] for k in ("bairro", "status", "cor", "borda", "espessura")}}
             for linha in linhas
         ]
@@ -349,14 +518,29 @@ def painel():
             get_line_width="properties.espessura", line_width_units="'pixels'",
             line_width_min_pixels=1, line_width_max_pixels=4, line_joint_rounded=True,
         )
-        deck = pdk.Deck(layers=[camada], initial_view_state=enquadramento(linhas),
+        camadas = [camada]
+        marcadores = {}
+        for f in feicoes_mapa:
+            n = f["bairro"]
+            if n in por_bairro and n not in marcadores:
+                ponto = marcador_ponto(f["geometry"], n, por_bairro[n])
+                if ponto:
+                    marcadores[n] = ponto
+        if marcadores:
+            camadas.append(pdk.Layer("TextLayer", id="equipes", data=list(marcadores.values()),
+                get_position="posicao", get_text="rotulo", get_size=21, character_set="'auto'" ,
+                get_color=[25,48,67,255], background=True, get_background_color=[255,255,255,215],
+                background_padding=[4,3], pickable=False))
+        deck = pdk.Deck(layers=camadas, initial_view_state=enquadramento(linhas),
                         map_provider="carto", map_style="light",
                         tooltip={"text": "{bairro}\n{status}"})
         chave = f"pd_mapa_v2_{municipio}"
         ordem = tuple(l["bairro"] for l in linhas)
         st.pydeck_chart(deck, height=530, key=chave, selection_mode="single-object",
                         on_select=lambda: selecionar_mapa(chave, campo, ordem))
-        st.caption("Use a roda do mouse para ampliar e arraste para navegar. A cor indica a presença dos dois sinais, independentemente do direcionamento.")
+        st.caption("Contorno azul indica seleção. Os símbolos representam equipes ou atividades do bairro, sem indicar a posição exata do ativo.")
+        if marcadores:
+            st.caption(" · ".join(f"{v} {k}" for k,v in ICONES.items()) + " · 🔎 Outra atividade")
     with detalhe:
         st.subheader("Ficha do bairro")
         if bairro is None:
@@ -371,6 +555,12 @@ def painel():
                     st.caption(f"Menor pressão registrada · {info['minima']:.2f} mca".replace(".", ","))
                 if bairro in sinalizados:
                     st.info("Reclamação e baixa pressão hoje.")
+            for item in registros:
+                if item["Bairro"] == bairro:
+                    with st.container(border=True):
+                        st.text(" · ".join(filter(None, [item["Ativo"],item["Equipe"],item["Status"]])))
+                        st.caption(item["Local informado"] + " · " + item["Problema"])
+                        st.text(item["Direcionamento"])
             st.caption(estados[bairro] + (" · " + ficha["Atualização"] if ficha else ""))
             with st.form(f"pd_form_{usuario}_{municipio}_{bairro}"):
                 problema = st.text_area("Problema identificado", ficha.get("Problema", ""), height=110)
@@ -386,13 +576,21 @@ def painel():
                         "Problema": problema.strip(), "Direcionamento": acao.strip(),
                         "Atualização": datetime.now(ZoneInfo("America/Fortaleza")).strftime("%d/%m/%Y %H:%M")}
                     st.rerun()
-        st.caption("Uma ficha por bairro. Salve antes de trocar a seleção. Os dados ficam somente nesta sessão.")
+        st.caption("A ficha manual complementa os apontamentos. Dados salvos apenas nesta sessão.")
     if resumo is not None:
-        st.subheader("Bairros sinalizados")
+        st.subheader("Reclamação e baixa pressão · Módulos 1 e 3")
         listar_pontos(resumo, sinalizados, estados, "pd_tabela")
-    st.subheader("Direcionamentos do município")
+    if registros:
+        st.subheader("Pontos de atenção do comunicado")
+        st.caption("Os registros ficam nesta sessão. Use Revisar registros para atualizar equipes, bairros e status.")
+        tabela_pontos = pd.DataFrame(registros)
+        st.dataframe(tabela_pontos, hide_index=True, use_container_width=True)
+        csv_pontos = tabela_pontos.replace(r"^([=+@-])", r"'\1", regex=True).to_csv(index=False, sep=";")
+        st.download_button("Baixar pontos em CSV", csv_pontos.encode("utf-8-sig"),
+                           file_name=f"pontos_{municipio}.csv", mime="text/csv")
+    st.subheader("Fichas manuais do município")
     if not fichas:
-        st.caption("Nenhum problema registrado neste município.")
+        st.caption("Nenhuma ficha manual neste município.")
         return
     tabela = pd.DataFrame([{**f, "Situação": situacao(f)} for f in fichas.values()])
     st.dataframe(tabela, hide_index=True, use_container_width=True)
@@ -402,3 +600,7 @@ def painel():
 
 
 painel()
+
+abrir = st.session_state.pop("pd_abrir", None)
+if abrir and abrir[0] == str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", "")):
+    janela_pontos(*abrir)
