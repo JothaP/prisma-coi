@@ -253,17 +253,11 @@ def selecionar_mapa(chave, campo, nomes, equipes=()):
         st.session_state[campo] = nomes[indices[-1]]
 
 
-def situacao(ficha):
-    if not ficha:
-        return "Sem registro"
-    return "Direcionado" if ficha["Direcionamento"] else "A direcionar"
-
-
 def listar_pontos(resumo, sinalizados, estados, chave):
     if sinalizados:
         st.dataframe(pd.DataFrame([{"Bairro":n, "Reclamações":resumo[n]["os"],
             "Medições abaixo de 10 mca":resumo[n]["baixas"], "Mínima (mca)":resumo[n]["minima"],
-            "Situação":"Direcionado" if estados[n]=="Direcionado" else "A direcionar"}
+            "Situação":estados[n]}
             for n in sorted(sinalizados)]), key=chave, hide_index=True, use_container_width=True)
     else:
         st.caption("Nenhum bairro reuniu os dois critérios hoje.")
@@ -387,9 +381,61 @@ def combinar_pontos(anteriores, novos, hora):
     saida = {identidade(r):r for r in anteriores}
     for r in novos:
         chave = identidade(r)
+        anterior = saida.get(chave)
+        if anterior and anterior["Status"] == "Concluído" and anterior["Direcionamento"] == r["Direcionamento"]:
+            continue
         if chave not in saida or any(saida[chave].get(k)!=v for k,v in r.items()):
             saida[chave] = dict(r, Atualização=hora)
     return list(saida.values())
+
+
+def salvar_item(lista, indice, equipe, status, relato, resolucao):
+    if not relato.strip():
+        raise ValueError("Informe o relato do apontamento.")
+    item = dict(lista[indice], Equipe=equipe.strip(), Status=status,
+                Direcionamento=relato.strip(), Resolução=resolucao.strip() if status=="Concluído" else "",
+                Atualização=datetime.now(ZoneInfo("America/Fortaleza")).strftime("%d/%m/%Y %H:%M"))
+    if any(i != indice and identidade(outro)==identidade(item) for i,outro in enumerate(lista)):
+        raise ValueError("Já existe outro apontamento igual neste bairro.")
+    lista[indice] = item
+
+
+def cartao(lista, indice, usuario, municipio):
+    item = lista[indice]
+    fechado = item["Status"] == "Concluído"
+    chave = hashlib.sha256(repr((usuario,municipio,indice,item)).encode()).hexdigest()
+    with st.container(border=True):
+        st.text(" · ".join(filter(None,[item["Ativo"],item["Equipe"],item["Status"]])))
+        st.caption(item["Local informado"] + " · " + item["Problema"])
+        st.text(item["Direcionamento"])
+        if fechado:
+            st.success("Resolvido · " + item.get("Atualização",""))
+            if item.get("Resolução"):
+                st.text(item["Resolução"])
+        esq, dir_ = st.columns(2)
+        with esq.popover("Editar", width="stretch"):
+            with st.form("pd_editar_"+chave):
+                opcoes = list(dict.fromkeys(["", *ICONES, item["Equipe"]]))
+                equipe = st.selectbox("Equipe", opcoes, index=opcoes.index(item["Equipe"]),
+                                      format_func=lambda e:e or "Não definida", accept_new_options=True)
+                status = st.selectbox("Status", FASES, index=FASES.index(item["Status"]))
+                relato = st.text_area("Relato do ponto", item["Direcionamento"])
+                nota = st.text_area("Resolução (opcional ao concluir)",item.get("Resolução",""))
+                if st.form_submit_button("Salvar alterações", type="primary"):
+                    try:
+                        salvar_item(lista, indice, equipe or "", status, relato, nota)
+                    except ValueError as erro:
+                        st.warning(str(erro))
+                    else:
+                        st.rerun()
+        if not fechado:
+            with dir_.popover("Resolver", width="stretch"):
+                with st.form("pd_resolver_"+chave):
+                    st.caption("Concluir apenas este apontamento e retirar sua sinalização ativa.")
+                    nota = st.text_area("Como foi resolvido? (opcional)")
+                    if st.form_submit_button("Marcar como resolvido", type="primary"):
+                        salvar_item(lista, indice, item["Equipe"], "Concluído", item["Direcionamento"], nota)
+                        st.rerun()
 
 
 def grupo_pontos(usuario, municipio):
@@ -448,6 +494,9 @@ def janela_pontos(usuario, municipio, nomes):
             st.error("Há linhas duplicadas ou o mesmo ativo repetido no bairro. Consolide os relatos antes de salvar.")
             return
         hora = datetime.now(ZoneInfo("America/Fortaleza")).strftime("%d/%m/%Y %H:%M")
+        for item in itens:
+            if item["Status"] != "Concluído":
+                item.pop("Resolução", None)
         salvos[:] = combinar_pontos(salvos if importar else [], itens, hora)
         st.session_state["pd_aviso"] = f"Painel atualizado. {len(salvos)} apontamentos na sessão, incluindo os concluídos."
         st.rerun()
@@ -495,8 +544,7 @@ def painel():
     campo = f"pd_bairro_{municipio}"
     bairro = b.selectbox("Bairro", nomes, index=None, placeholder="Pesquise ou clique no mapa", key=campo)
     usuario = str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", ""))
-    fichas = st.session_state.setdefault("pd_fichas_" + usuario, {}).setdefault(municipio, {})
-    estados = {nome: situacao(fichas.get(nome)) for nome in nomes}
+    estados = dict.fromkeys(nomes, "Sem registro")
     hoje = datetime.now(ZoneInfo("America/Fortaleza")).date()
     resumo = None
     sinalizados = set()
@@ -520,13 +568,21 @@ def painel():
         if estados[n] == "Sem registro":
             estados[n] = "A direcionar"
     registros = grupo_pontos(usuario, municipio)
+    anteriores = st.session_state.get("pd_fichas_" + usuario, {}).pop(municipio, {})
+    for nome, ficha in anteriores.items():
+        registros.append({"Bairro":nome,"Local informado":nome,"Equipe":"","Ativo":"",
+                          "Problema":ficha["Problema"],"Direcionamento":ficha["Direcionamento"] or ficha["Problema"],
+                          "Status":"Programado" if ficha["Direcionamento"] else PENDENTE,
+                          "Atualização":ficha["Atualização"]})
     por_bairro = {}
     for r in registros:
-        if r["Bairro"] in estados and r["Status"] != "Concluído":
+        if r["Bairro"] in estados and r["Status"] == "Concluído":
+            estados[r["Bairro"]] = "Resolvido"
+        elif r["Bairro"] in estados:
             por_bairro.setdefault(r["Bairro"], []).append(r)
     for n, itens in por_bairro.items():
         estados[n] = "A direcionar" if any(i["Status"]==PENDENTE for i in itens) else "Direcionado"
-    pintados = sinalizados | set(por_bairro) | set(fichas)
+    pintados = sinalizados | set(por_bairro)
     colunas = st.columns(4)
     for col, (titulo, valor) in zip(colunas, [
         ("Bairros mapeados", len(nomes)), ("Bairros sinalizados", len(pintados) if resumo is not None or pintados else "—"),
@@ -543,7 +599,7 @@ def painel():
 
     mapa, detalhe = st.columns([2.2, 1])
     with mapa:
-        st.markdown('<span style="background:#ffbda5;color:#40271e;padding:3px 9px;border-radius:5px">Reclamação + pressão abaixo de 10 mca</span>　🟡 Comunicado ou ficha　🟢 Recuperação　🔴 Desabastecimento informado', unsafe_allow_html=True)
+        st.markdown('<span style="background:#ffbda5;color:#40271e;padding:3px 9px;border-radius:5px">Reclamação + pressão abaixo de 10 mca</span>　🟡 Comunicado　🟢 Recuperação　🔴 Desabastecimento informado', unsafe_allow_html=True)
         for linha in linhas:
             nome = linha["bairro"]
             linha["status"] = estados[nome]
@@ -606,9 +662,8 @@ def painel():
     with detalhe:
         st.subheader("Ficha do bairro")
         if bairro is None:
-            st.info("Selecione um bairro para registrar o problema e o direcionamento dado.")
+            st.info("Selecione um bairro para consultar e atualizar os apontamentos.")
         else:
-            ficha = fichas.get(bairro, {})
             st.text(bairro)
             if resumo is not None:
                 info = resumo[bairro]
@@ -617,41 +672,17 @@ def painel():
                     st.caption(f"Menor pressão registrada · {info['minima']:.2f} mca".replace(".", ","))
                 if bairro in sinalizados:
                     st.info("Reclamação e baixa pressão hoje.")
-            for item in registros:
-                if item["Bairro"] == bairro:
-                    with st.container(border=True):
-                        st.text(" · ".join(filter(None, [item["Ativo"],item["Equipe"],item["Status"]])))
-                        st.caption(item["Local informado"] + " · " + item["Problema"])
-                        st.text(item["Direcionamento"])
-            st.caption(estados[bairro] + (" · " + ficha["Atualização"] if ficha else ""))
-            with st.form(f"pd_form_{usuario}_{municipio}_{bairro}"):
-                problema = st.text_area("Problema identificado", ficha.get("Problema", ""), height=110)
-                acao = st.text_area("Direcionamento dado", ficha.get("Direcionamento", ""), height=110,
-                                    placeholder="Deixe em branco se ainda não houver direcionamento.")
-                salvar = st.form_submit_button("Atualizar ficha" if ficha else "Registrar problema",
-                                                type="primary", use_container_width=True)
-            if salvar:
-                if not problema.strip():
-                    st.warning("Informe o problema identificado.")
-                else:
-                    fichas[bairro] = {"Município": municipio, "Bairro": bairro,
-                        "Problema": problema.strip(), "Direcionamento": acao.strip(),
-                        "Atualização": datetime.now(ZoneInfo("America/Fortaleza")).strftime("%d/%m/%Y %H:%M")}
-                    st.rerun()
-        st.caption("A ficha manual complementa os apontamentos. Dados salvos apenas nesta sessão.")
+            indices = [i for i, r in enumerate(registros) if r["Bairro"] == bairro]
+            if not indices:
+                st.caption("Nenhum apontamento do comunicado neste bairro.")
+            for indice in sorted(indices, key=lambda i: registros[i]["Status"] == "Concluído"):
+                cartao(registros, indice, usuario, municipio)
+            if estados[bairro] == "Resolvido" and bairro in sinalizados:
+                st.caption("Os apontamentos foram resolvidos. A cor indica os dados de hoje dos módulos 1 e 3.")
+        st.caption("Registros mantidos apenas nesta sessão.")
     if resumo is not None:
         st.subheader("Reclamação e baixa pressão · Módulos 1 e 3")
         listar_pontos(resumo, sinalizados, estados, "pd_tabela")
-    st.subheader("Fichas manuais do município")
-    if not fichas:
-        st.caption("Nenhuma ficha manual neste município.")
-        return
-    tabela = pd.DataFrame([{**f, "Situação": situacao(f)} for f in fichas.values()])
-    st.dataframe(tabela, hide_index=True, use_container_width=True)
-    csv = tabela.replace(r"^([=+@-])", r"'\1", regex=True).to_csv(index=False, sep=";")
-    st.download_button("Baixar registros em CSV", csv.encode("utf-8-sig"),
-                       file_name=f"direcionamentos_{municipio}.csv", mime="text/csv")
-
 
 painel()
 
