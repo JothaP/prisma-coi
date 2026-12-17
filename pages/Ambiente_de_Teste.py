@@ -251,7 +251,19 @@ def situacao(ficha):
     return "Direcionado" if ficha["Direcionamento"] else "A direcionar"
 
 
+def listar_pontos(resumo, sinalizados, estados, chave):
+    if sinalizados:
+        st.dataframe(pd.DataFrame([{"Bairro":n, "Reclamações":resumo[n]["os"],
+            "Medições abaixo de 10 mca":resumo[n]["baixas"], "Mínima (mca)":resumo[n]["minima"],
+            "Situação":"Direcionado" if estados[n]=="Direcionado" else "A direcionar"}
+            for n in sorted(sinalizados)]), key=chave, hide_index=True, use_container_width=True)
+    else:
+        st.caption("Nenhum bairro reuniu os dois critérios hoje.")
+
+
+@st.fragment(run_every=60)
 def painel():
+    exigir_acesso_modulo("teste")
     if st.button("← Voltar ao Menu Principal", key="laboratorio_voltar_menu"):
         st.switch_page("app.py")
     st.caption("PRISMA COI   /   AMBIENTE DE TESTE")
@@ -275,28 +287,20 @@ def painel():
     fichas = st.session_state.setdefault("pd_fichas_" + usuario, {}).setdefault(municipio, {})
     estados = {nome: situacao(fichas.get(nome)) for nome in nomes}
     hoje = datetime.now(ZoneInfo("America/Fortaleza")).date()
-    di, df, botao = st.columns([1,1,1], vertical_alignment="bottom")
-    inicio = di.date_input("Data inicial", hoje, format="DD/MM/YYYY", key="pd_inicio")
-    fim = df.date_input("Data final", hoje, format="DD/MM/YYYY", key="pd_fim")
-    if botao.button("Atualizar bases", key="pd_atualizar"):
-        fontes.clear()
-    if not inicio or not fim or inicio > fim:
-        st.warning("Confira o período selecionado.")
-        return
     resumo = None
     sinalizados = set()
     if tem_acesso_modulo("1") and tem_acesso_modulo("3"):
         try:
             with st.spinner("Consultando reclamações e medições..."):
                 pedidos, medidas, hora = fontes()
-                resumo, sem_area = cruzar(pedidos, medidas, feicoes, municipio, nomes, inicio, fim, hora.isoformat())
+                resumo, sem_area = cruzar(pedidos, medidas, feicoes, municipio, nomes, hoje, hoje, hora.isoformat())
         except Exception:
             import logging
             logging.exception("Falha na leitura integrada do Painel de Direcionamento")
-            st.error("Cruzamento indisponível. Confira as fontes dos módulos 1 e 3 e atualize as bases.")
+            st.error("Cruzamento indisponível. Confira as fontes dos módulos 1 e 3. A consulta será repetida automaticamente.")
         else:
             sinalizados = {n for n, r in resumo.items() if r["os"] and r["baixas"]}
-            st.caption(f"Bases consultadas às {hora:%H:%M:%S} · Reclamações por emissão e medições por data de campo, no período selecionado.")
+            st.caption(f"Acompanhamento de {hoje:%d/%m/%Y} · Bases consultadas às {hora:%H:%M:%S} · Atualização automática a cada minuto.")
             if sum(sem_area):
                 st.warning(f"Sem correspondência no mapa: {sem_area[0]} reclamações e {sem_area[1]} medições abaixo de 10 mca.")
     else:
@@ -311,6 +315,13 @@ def painel():
         ("Direcionados", list(estados.values()).count("Direcionado")),
     ]):
         col.metric(titulo, valor, border=True)
+
+    with st.popover("Pontos de Atenção Operacionais", width="stretch"):
+        st.markdown(f"**{municipio} · {hoje:%d/%m/%Y}**")
+        if resumo is None:
+            st.info("Dados operacionais indisponíveis.")
+        else:
+            listar_pontos(resumo, sinalizados, estados, "pd_popup")
 
     mapa, detalhe = st.columns([2.2, 1])
     with mapa:
@@ -359,7 +370,7 @@ def painel():
                 if info["minima"] is not None:
                     st.caption(f"Menor pressão registrada · {info['minima']:.2f} mca".replace(".", ","))
                 if bairro in sinalizados:
-                    st.info("Reclamação e baixa pressão no período.")
+                    st.info("Reclamação e baixa pressão hoje.")
             st.caption(estados[bairro] + (" · " + ficha["Atualização"] if ficha else ""))
             with st.form(f"pd_form_{usuario}_{municipio}_{bairro}"):
                 problema = st.text_area("Problema identificado", ficha.get("Problema", ""), height=110)
@@ -378,13 +389,7 @@ def painel():
         st.caption("Uma ficha por bairro. Salve antes de trocar a seleção. Os dados ficam somente nesta sessão.")
     if resumo is not None:
         st.subheader("Bairros sinalizados")
-        if sinalizados:
-            st.dataframe(pd.DataFrame([{"Bairro":n, "Reclamações":resumo[n]["os"],
-                "Medições abaixo de 10 mca":resumo[n]["baixas"], "Mínima (mca)":resumo[n]["minima"],
-                "Situação":"Direcionado" if estados[n]=="Direcionado" else "A direcionar"}
-                for n in sorted(sinalizados)]), hide_index=True, use_container_width=True)
-        else:
-            st.caption("Nenhum bairro reuniu os dois critérios no período consultado.")
+        listar_pontos(resumo, sinalizados, estados, "pd_tabela")
     st.subheader("Direcionamentos do município")
     if not fichas:
         st.caption("Nenhum problema registrado neste município.")
