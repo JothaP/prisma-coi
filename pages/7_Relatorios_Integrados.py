@@ -2288,7 +2288,10 @@ def ri7_cabecalho(pdf, titulo, inicio, fim, unidade, rodape, tipo_campo='Unidade
     ri7_escrever(pdf, titulo, 164, altura-34, tamanho=16.3, cor=RI7_AZUL,
                  negrito=True, largura=545)
     if getattr(pdf, "regional_api", ""):
-        unidade = f"API / {pdf.regional_api} · {unidade}"
+        rotulo = pdf.regional_api
+        if len(rotulo) > 55:
+            rotulo = f"{len(rotulo.split(', '))} regionais"
+        unidade = f"API / {rotulo} · {unidade}"
     ri7_escrever(pdf, f'Período: {inicio:%d/%m/%Y} a {fim:%d/%m/%Y}   |   {tipo_campo}: {unidade}',
                  165, altura-55, tamanho=9.5, cor=RI7_AZUL_ESCURO,
                  negrito=True, largura=565)
@@ -2913,6 +2916,8 @@ def pdf_relatorio(resumo, associados, territoriais, achados, inicio, fim, raio, 
     pdf = RI7CanvasNumerado(buffer, pagesize=landscape(A4), pageCompression=1)
     pdf.regional_api = regional_api
     pdf.setTitle('PRISMA COI — Relatório Integrado: Farol e Baixa Pressão')
+    if regional_api:
+        pdf.setSubject("Regionais API — " + regional_api)
     pdf.setAuthor('COI — Centro de Operações Integradas')
     numero_de_paginas = 0
     indice_pressao_os = ri7_preparar_indice_pressao_os(pressao, pontos_todos)
@@ -3045,16 +3050,16 @@ def cadastro_api():
 
 def recorte_api(concs, grupos, os_df, bp, mapa, regional):
     """Preserva cada agrupamento do Farol inteiro, inclusive os mistos."""
-    alvo = chave_municipio(regional)
+    alvos = {chave_municipio(nome) for nome in regional}
     def pertence(df, coluna):
         return pd.Series([
             chave_municipio(REGIONAL_CHAPADINHA_SUL if chapadinha_sul_api(c, b)
-                            else mapa.get(chave_municipio(c), REGIONAL_NAO_CADASTRADA)) == alvo
+                            else mapa.get(chave_municipio(c), REGIONAL_NAO_CADASTRADA)) in alvos
             for c, b in zip(df[coluna], df["Bairro"])
         ], index=df.index, dtype=bool)
     manter = pertence(os_df, "Cidade")
     if not concs.empty:
-        concs = concs.loc[concs["Regional"].map(chave_municipio) == alvo].copy()
+        concs = concs.loc[concs["Regional"].map(chave_municipio).isin(alvos)].copy()
         manter &= ~os_df["_linha_api"].isin(grupos["_linha_api"])
         grupos = grupos.loc[grupos["_grupo"].isin(concs["_grupo"])].copy()
         manter |= os_df["_linha_api"].isin(grupos["_linha_api"])
@@ -3066,7 +3071,7 @@ def limpar_resultado_ri7():
 
 unidade_sel=st.radio("Unidade do relatório",["THE — Teresina", "API — Piauí", "TIM — Timon"],
                      horizontal=True, key="ri7_unidade", on_change=limpar_resultado_ri7)
-regional_sel = ""
+regional_sel = []
 if unidade_sel.startswith("API"):
     try:
         mapa_api = cadastro_api()
@@ -3074,9 +3079,12 @@ if unidade_sel.startswith("API"):
         mapa_api = {}
     if mapa_api:
         nomes = {chave_municipio(v): v for v in [*mapa_api.values(), REGIONAL_CHAPADINHA_SUL]}
-        regional_sel = st.selectbox("Regional API",
-            [""] + sorted(nomes.values(), key=chave_municipio) + [MULTIPLAS_REGIONAIS, REGIONAL_NAO_CADASTRADA],
-            format_func=lambda v: v or "Todas as regionais", key="ri7_regional", on_change=limpar_resultado_ri7)
+        regional_sel = st.multiselect(
+            "Regionais API",
+            sorted(nomes.values(), key=chave_municipio) + [MULTIPLAS_REGIONAIS, REGIONAL_NAO_CADASTRADA],
+            placeholder="Todas as regionais", key="ri7_regionais", on_change=limpar_resultado_ri7,
+            help="Selecione uma ou mais regionais para um relatório conjunto. Deixe vazio para incluir toda a API.",
+        )
         st.caption("Concentrações mistas ficam em Múltiplas regionais. Medições e O.S. avulsas seguem o município e a localidade.")
     else:
         st.warning("Cadastro regional indisponível. Somente a API completa está disponível.")
@@ -3090,7 +3098,7 @@ with st.form("ri7_parametros"):
 raio_cluster=RAIO_CONCENTRACOES_M
 raio_relacao=RAIO_MEDICOES_M
 minimo=MINIMO_OS_CONCENTRACAO
-def consultar_diagnostico_atualizado(inicio, fim, unidade, municipio_filtro, regional=""):
+def consultar_diagnostico_atualizado(inicio, fim, unidade, municipio_filtro, regional=()):
     """Consulta fontes ativas, sem snapshots de cache, para tela ou exportação."""
     # O cache de 120s protege consultas comuns, mas uma geração explícita
     # não pode apresentar dados anteriores às últimas edições do Farol/Pressões.
@@ -3218,9 +3226,9 @@ if r and (r["unidade"] != unidade_sel.split()[0] or r.get("regional", "") != reg
     limpar_resultado_ri7()
     r = None
 if r:
-    sufixo = "_API_" + chave_municipio(regional_sel) if regional_sel else ""
+    sufixo = "_API_" + "_".join(map(chave_municipio, regional_sel))[:120] if regional_sel else ""
     if regional_sel:
-        st.subheader(f"API — {regional_sel}")
+        st.subheader(f"API — {', '.join(regional_sel)}")
     st.caption(
         f"Dados consultados em {r.get('consultado_em', 'horário não disponível')} "
         "(horário de Teresina). A geração do PDF consulta novamente as fontes."
@@ -3283,7 +3291,7 @@ if r:
                         r["inicio"], r["fim"], r["unidade"], r.get("municipio_filtro", ""), r.get("regional", "")
                     )
                     if regional_sel and r["resumo"].empty and not r["n_bp"]:
-                        raise ValueError("Não há mais concentrações ou medições nesta regional. Atualize o diagnóstico.")
+                        raise ValueError("Não há mais concentrações ou medições nas regionais selecionadas. Atualize o diagnóstico.")
                     st.session_state["ri7_relatorio_coi_integrado"] = r
                     dia_graficos = _dia_evidencias()
                     indice_graficos = (
@@ -3297,7 +3305,7 @@ if r:
                         r["contexto"], r["pressao_mapa"], r["os_base"],
                         indice_graficos=indice_graficos,
                         raio_operacional_loggers=RAIO_OPERACIONAL_EVIDENCIAS,
-                        incluir_sanear=incluir_sanear_pdf, regional_api=r.get("regional", ""),
+                        incluir_sanear=incluir_sanear_pdf, regional_api=", ".join(r["regional"]),
                     )
                     st.session_state["ri7_pdf_relatorio_integrado_farol"] = pdf
                     st.session_state["ri7_pdf_relatorio_integrado_dia"] = dia_graficos.isoformat()
