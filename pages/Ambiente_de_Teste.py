@@ -275,6 +275,7 @@ ICONES = {
     "Pitometria": ("#5fe2fd","#007dba","#003b66","M3 18a10 10 0 1 1 18 0ZM12 15l5-6M5 10l1 1m6-5v1m7 6h-1"),
     "Mapeamento": ("#a3e779","#36803e","#184021","M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3ZM9 3v15m6-12v15"),
     "Monitoramento": ("#ff97bd","#c6296c","#751943","M2 13h5l3-9 4 16 3-10 2 3h3"),
+    "Validação": ("#8eabff","#4148bb","#20265e","M3 11 5.8 5Q6.2 4 8 4H16Q17.8 4 18.2 5L21 11V18H3ZM3 11H21M2 9H4M20 9H22M6 14.5H8M16 14.5H18M5 18V20M19 18V20"),
     "Outra atividade": ("#9caec4","#42546f","#19283c","M17 10A7 7 0 1 1 3 10a7 7 0 1 1 14 0ZM15 15l6 6"),
 }
 
@@ -351,7 +352,9 @@ def interpretar_comunicado(texto, nomes):
                 citados = {n for n in candidatos if n and normalizar_texto(n) in t}
                 destino = next(iter(citados)) if len(citados)==1 else SEM
             ativo = ", ".join(a.upper() for a in ATIVO.findall(descricao))
-            equipe = next((e for e in ICONES if normalizar_texto(e) in t), "")
+            equipe = next((e for e in ICONES if e != "Validação" and normalizar_texto(e) in t), "")
+            if not equipe and re.search(r"\b(?:EQUIPE|TIME)\s+(?:DE\s+)?VALIDACAO\b", t):
+                equipe = "Validação"
             if not equipe and "RECUPERACAO" in t:
                 equipe = "Monitoramento"
             if re.search(r"\b(DESABASTECIMENTO|FALTA DE AGUA)\b", t) and not re.search(r"SEM |NAO |NORMALIZ|RECUPERAC", t):
