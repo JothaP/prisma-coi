@@ -253,14 +253,24 @@ def selecionar_mapa(chave, campo, nomes, equipes=()):
         st.session_state[campo] = nomes[indices[-1]]
 
 
-def listar_pontos(resumo, sinalizados, estados, chave):
-    if sinalizados:
-        st.dataframe(pd.DataFrame([{"Bairro":n, "Reclamações":resumo[n]["os"],
-            "Medições abaixo de 10 mca":resumo[n]["baixas"], "Mínima (mca)":resumo[n]["minima"],
-            "Situação":estados[n]}
-            for n in sorted(sinalizados)]), key=chave, hide_index=True, use_container_width=True)
-    else:
-        st.caption("Nenhum bairro reuniu os dois critérios hoje.")
+def selecionar_bairro_painel(campo, nome):
+    st.session_state[campo] = nome
+
+
+def listar_pontos(resumo, sinalizados, estados, campo):
+    with st.expander("Reclamação e baixa pressão", expanded=False):
+        if not sinalizados:
+            st.caption("Nenhum bairro reuniu os dois critérios hoje.")
+            return
+        for nome in sorted(sinalizados):
+            item = resumo[nome]
+            minima = f"{item['minima']:.2f}".replace(".", ",")
+            with st.container(border=True):
+                area, acao = st.columns([4, 1], vertical_alignment="center")
+                area.markdown(f"**{nome}** · {estados[nome]}")
+                area.caption(f"Reclamações: {item['os']} · Medições abaixo de 10 mca: {item['baixas']} · Mínima: {minima} mca")
+                acao.button("Ver no mapa", key=f"pd_ver_{campo}_{nome}", width="stretch",
+                            on_click=selecionar_bairro_painel, args=(campo, nome))
 
 
 import re
@@ -756,8 +766,7 @@ def painel():
                 st.caption("Os apontamentos foram resolvidos. A cor indica os dados de hoje dos módulos 1 e 3.")
         st.caption("Registros mantidos apenas nesta sessão.")
     if resumo is not None:
-        st.subheader("Reclamação e baixa pressão · Módulos 1 e 3")
-        listar_pontos(resumo, sinalizados, estados, "pd_tabela")
+        listar_pontos(resumo, sinalizados, estados, campo)
 
 painel()
 
