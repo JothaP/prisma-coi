@@ -571,24 +571,86 @@ def _resumo_30min(dados, inicio, limite):
     perto_zero = trecho.pressao <= LIMIAR_ZERO_MCA
     blocos = trecho.loc[perto_zero].groupby((~perto_zero).cumsum()).data.agg(["min", "max", "size"])
     persistente = ((blocos["size"] >= 3) & ((blocos["max"] - blocos["min"]) >= pd.Timedelta(minutes=DURACAO_MIN))).any()
-    motivo = situacao + "."
-    if persistente:
-        prioridade = "Alta prioridade"
-        motivo += f" Houve pressão próxima de zero por pelo menos {DURACAO_MIN} minutos consecutivos."
-    elif media <= LIMIAR_ZERO_MCA or (limite is not None and media < limite):
-        prioridade = "Atenção"
-        motivo += " A média está próxima de zero." if media <= LIMIAR_ZERO_MCA else " A média ficou abaixo do limite local."
-    elif situacao == "Abaixo do padrão":
-        prioridade = "Atenção"
-    elif minima <= LIMIAR_ZERO_MCA or (limite is not None and minima < limite):
-        prioridade = "Monitorar"
-        motivo += " Houve leitura próxima de zero." if minima <= LIMIAR_ZERO_MCA else " Houve leitura abaixo do limite local."
-    elif mediana is None:
-        prioridade = situacao
-    elif situacao == "Dentro do padrão":
-        prioridade = "Sem sinal histórico de queda"
+    from logger_diagnostico_operacional import (
+        _ultima_janela, _janela_contigua, _houve_recuperacao, JANELA_RECUPERACAO_H,
+    )
+    ultima = trecho.iloc[-1]
+    final = float(ultima.pressao)
+    hora_min = trecho.loc[trecho.pressao.idxmin(), "data"]
+    resumo = (
+        f"Na faixa de {inicio:%d/%m às %H:%M} até {fim:%H:%M}, a pressão média foi de "
+        f"{fnumero(media)}. A mínima foi de {fnumero(minima)} às {hora_min:%H:%M}. "
+        f"A última medição da faixa registrou {fnumero(final)} às {ultima.data:%H:%M}."
+    )
+    inferior = None
+    if mediana is not None:
+        inferior = float(baixo - margem)
+        resumo += (
+            f" Em {len(medias)} dias anteriores, a mediana das médias desse intervalo foi de "
+            f"{fnumero(mediana)}, com faixa habitual ampliada de {fnumero(inferior)} a "
+            f"{fnumero(alto + margem)}. O desvio foi de {fnumero(desvio, com_sinal=True)}. "
+            f"Classificação da média: {situacao.lower()}."
+        )
     else:
-        prioridade = "Monitorar"
+        resumo += f" As {total} medições de {len(medias)} dias anteriores são insuficientes para definir o padrão."
+
+    recente = _ultima_janela(base)
+    delta = final - float(recente.pressao.iloc[0])
+    amplitude = float(recente.pressao.max() - recente.pressao.min())
+    movimento = (f"Nos 90 minutos até a última medição da faixa, entre "
+                 f"{recente.data.iloc[0]:%H:%M} e {ultima.data:%H:%M}, ")
+    if abs(delta) >= 3:
+        movimento += f"houve {'elevação' if delta > 0 else 'queda'} líquida de {fnumero(abs(delta))}."
+    elif amplitude >= 3:
+        movimento += f"a pressão oscilou {fnumero(amplitude)}, com variação líquida de {fnumero(delta, com_sinal=True)}."
+    else:
+        movimento += f"a amplitude foi de {fnumero(amplitude)}, sem variação relevante."
+    if recente.data.diff().gt(pd.Timedelta(minutes=30)).any():
+        movimento += " Há lacunas superiores a 30 minutos. A continuidade é incerta."
+
+    n_zero, tempo_zero = _janela_contigua(base, lambda v: v <= LIMIAR_ZERO_MCA)
+    zero_final = n_zero >= 3 and tempo_zero >= DURACAO_MIN
+    baixa_final = False
+    if inferior is not None:
+        n, tempo = _janela_contigua(base, lambda v: v < inferior, inicio_janela=inicio)
+        baixa_final = n >= 3 and tempo >= DURACAO_MIN
+        if baixa_final:
+            movimento += (f" As últimas {n} leituras da faixa permaneceram abaixo de "
+                          f"{fnumero(inferior)} por {tempo:.0f} minutos.")
+    recuperou, instante = _houve_recuperacao(base, inferior, final)
+    zeros = base.loc[(base.data >= ultima.data - pd.Timedelta(hours=JANELA_RECUPERACAO_H))
+                     & (base.pressao <= LIMIAR_ZERO_MCA)]
+    if zero_final:
+        movimento += f" A pressão permaneceu próxima de zero nos últimos {tempo_zero:.0f} minutos observados."
+    elif recuperou:
+        movimento += (f" Após a leitura próxima de zero em {instante:%d/%m às %H:%M}, "
+                      "as duas últimas medições atingiram pelo menos 5 mca. Há sinal de recuperação, "
+                      "sem confirmação de normalização do abastecimento.")
+    elif not zeros.empty:
+        movimento += (f" Houve pressão próxima de zero em {zeros.data.iloc[-1]:%d/%m às %H:%M}. "
+                      "Até o fim da faixa, a recuperação permanece inconclusiva.")
+    if persistente or zero_final:
+        prioridade, motivo = "Alta prioridade", "Houve um episódio persistente de pressão próxima de zero."
+    elif media <= LIMIAR_ZERO_MCA or final <= LIMIAR_ZERO_MCA:
+        prioridade, motivo = "Atenção", "A média ou a leitura final ficou próxima de zero."
+    elif limite is not None and min(media, final) < limite:
+        prioridade, motivo = "Atenção", f"A média ou o fechamento ficou abaixo do limite local de {fnumero(limite)}."
+    elif situacao == "Abaixo do padrão" or baixa_final:
+        prioridade = "Atenção"
+        motivo = ("A média ficou abaixo da faixa histórica." if situacao == "Abaixo do padrão"
+                  else "A pressão permaneceu reduzida no final do intervalo.")
+    elif minima <= LIMIAR_ZERO_MCA or (limite is not None and minima < limite):
+        prioridade, motivo = "Monitorar", "A mínima indica uma queda pontual que a média pode ocultar."
+    elif mediana is None:
+        prioridade, motivo = situacao, "Verifique o histórico disponível para esse horário."
+    elif situacao != "Dentro do padrão":
+        prioridade, motivo = "Monitorar", "A média difere do comportamento habitual do horário."
+    elif delta <= -3 or amplitude >= 3 or recuperou:
+        prioridade, motivo = "Monitorar", "A média está dentro do padrão, mas houve variação recente ou recuperação."
+    else:
+        prioridade = "Sem sinal histórico de queda"
+        motivo = "A média segue o padrão histórico. Isso não comprova pressão suficiente no ponto."
+    motivo = f"{resumo}\n\n{movimento}\n\nPrioridade investigativa: {prioridade}. {motivo}"
     return trecho, media, minima, mediana, desvio, prioridade, motivo, len(medias), total
 
 
