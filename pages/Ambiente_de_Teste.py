@@ -415,6 +415,55 @@ def salvar_item(lista, indice, equipe, status, relato, resolucao):
     lista[indice] = item
 
 
+def iniciar_direcionamento(lista, bairro, indice, equipe, fase, acao, ativo):
+    equipe = (equipe or "").strip()
+    if not equipe or not acao.strip() or fase not in FASES[1:-1]:
+        raise ValueError("Informe a equipe, a etapa e a ação definida.")
+    if indice is None:
+        if any(r["Bairro"] == bairro and r["Status"] != "Concluído" for r in lista):
+            raise ValueError("Já existe um ponto ativo. Use o cartão correspondente.")
+        ponto = {"Bairro":bairro, "Local informado":bairro, "Ativo":ativo.strip(),
+                 "Problema":"Reclamação e baixa pressão", "Direcionamento":""}
+    else:
+        ponto = lista[indice]
+        if ponto["Bairro"] != bairro or ponto["Status"] != PENDENTE:
+            raise ValueError("O ponto já foi atualizado. Confira a ficha.")
+    relato = ponto["Direcionamento"].strip()
+    if relato:
+        relato += "\n\nAção definida: "
+    novo = dict(ponto, Equipe=equipe, Status=fase, Direcionamento=relato + acao.strip(),
+                Atualização=datetime.now(ZoneInfo("America/Fortaleza")).strftime("%d/%m/%Y %H:%M"))
+    if any(i != indice and identidade(r) == identidade(novo) for i,r in enumerate(lista)):
+        raise ValueError("Já existe um registro para este ativo. Edite ou reabra o ponto existente.")
+    if indice is None:
+        lista.append(novo)
+    else:
+        lista[indice] = novo
+
+
+def botao_direcionar(lista, bairro, usuario, municipio, indice=None):
+    ponto = lista[indice] if indice is not None else {}
+    chave = hashlib.sha256(repr((usuario, municipio, bairro, indice, ponto)).encode()).hexdigest()
+    with st.popover("Iniciar direcionamento", width="stretch"):
+        st.text(bairro)
+        with st.form("pd_iniciar_" + chave):
+            atual = ponto.get("Equipe", "")
+            opcoes = list(dict.fromkeys([*ICONES, *([atual] if atual else [])]))
+            equipe = st.selectbox("Equipe responsável", opcoes, index=opcoes.index(atual) if atual else None,
+                                  accept_new_options=True, placeholder="Selecione ou digite a equipe")
+            fase = st.selectbox("Status inicial", FASES[1:-1])
+            ativo = st.text_input("Ativo (opcional)") if indice is None else ponto["Ativo"]
+            acao = st.text_area("Ação definida", placeholder="Descreva a orientação dada à equipe.")
+            if st.form_submit_button("Confirmar direcionamento", type="primary"):
+                try:
+                    iniciar_direcionamento(lista, bairro, indice, equipe, fase, acao, ativo)
+                except ValueError as erro:
+                    st.warning(str(erro))
+                else:
+                    st.session_state["pd_aviso"] = f"{bairro} · {equipe} · {fase}"
+                    st.rerun()
+
+
 def cartao(lista, indice, usuario, municipio):
     item = lista[indice]
     fechado = item["Status"] == "Concluído"
@@ -427,6 +476,8 @@ def cartao(lista, indice, usuario, municipio):
             st.success("Resolvido · " + item.get("Atualização",""))
             if item.get("Resolução"):
                 st.text(item["Resolução"])
+        if item["Status"] == PENDENTE:
+            botao_direcionar(lista, item["Bairro"], usuario, municipio, indice)
         esq, dir_ = st.columns(2)
         with esq.popover("Editar", width="stretch"):
             with st.form("pd_editar_"+chave):
@@ -692,7 +743,9 @@ def painel():
                 if bairro in sinalizados:
                     st.info("Reclamação e baixa pressão hoje.")
             indices = [i for i, r in enumerate(registros) if r["Bairro"] == bairro]
-            if not indices:
+            if estados[bairro] == "A direcionar" and not por_bairro.get(bairro):
+                botao_direcionar(registros, bairro, usuario, municipio)
+            elif not indices:
                 st.caption("Nenhum apontamento do comunicado neste bairro.")
             for indice in sorted(indices, key=lambda i: registros[i]["Status"] == "Concluído"):
                 cartao(registros, indice, usuario, municipio)
