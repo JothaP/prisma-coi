@@ -1582,7 +1582,49 @@ def _ordenar_movimentacoes(registros):
     return [reg for _, _, reg in itens]
 
 
-def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True):
+def referencias_periodo_ri7(grupo, fichas, vinculos, inicio, fim):
+    """O grupo já está filtrado pelo relatório. Confere cada O.S. no dia de emissão."""
+    def dia(v):
+        t = data_parse(v)
+        return t.date() if pd.notna(t) else None
+
+    primeiro, ultimo = dia(inicio), dia(fim)
+    if not primeiro or not ultimo:
+        return []
+    candidatas = {}
+    for r in grupo.to_dict("records"):
+        numero = str(r["Nº da O.S"]).strip()
+        cidade = normalizar(r["Cidade"])
+        emissao = dia(r.get("_data", r.get("Dt. Emissão")))
+        if not emissao or not primeiro <= emissao <= ultimo or normalizar(numero) in ("", "NONE", "NAN", "NAT"):
+            continue
+        lat = coordenada(r.get("_lat", r.get("Latitude")), "lat")
+        lon = coordenada(r.get("_lon", r.get("Longitude")), "lon")
+        if lat is None or lon is None:
+            continue
+        for eid, local in vinculos.get((cidade, numero), []):
+            ficha = fichas.get(eid)
+            if not ficha or normalizar(ficha.get("municipio") or cidade) != cidade:
+                continue
+            abertura = dia(ficha.get("data_identificacao"))
+            fechamento = dia(ficha.get("data_finalizacao"))
+            if not fechamento and normalizar(ficha.get("finalizado")) in ("SIM", "TRUE", "1"):
+                fechamento = dia(ficha.get("ultima_atualizacao"))
+                if not fechamento:
+                    continue
+            # As reclamações podem preceder a abertura da ficha no mesmo dia.
+            if not abertura or not abertura <= emissao <= (fechamento or ultimo):
+                continue
+            y = coordenada(local.get("latitude"), "lat")
+            x = coordenada(local.get("longitude"), "lon")
+            if y is None or x is None or haversine(lat, lon, y, x) > RAIO_CONCENTRACOES_M:
+                continue
+            candidatas.setdefault(eid, set()).add(numero)
+    return [(fichas[eid], numeros) for eid, numeros in sorted(candidatas.items())
+            if len(numeros) >= 2]
+
+
+def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True, inicio=None, fim=None):
     """Prioriza a chave do Farol. Referências parciais nunca gravam vínculos."""
     from integracao_acompanhamento_producao import chave_concentracao
     if "_indice_fichas_ri7" not in contexto:
@@ -1591,7 +1633,7 @@ def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True):
                              ("eventos_acomp", {"id"})):
             tabela = contexto.get(nome)
             if tabela is None or tabela.empty:
-                return None, [], "Consulta sem dados de acompanhamento. Confira o Farol."
+                return None, [], "Consulta sem dados de acompanhamento para o relatório."
             tabela = tabela.rename(columns=lambda x: normalizar(x).lower().replace(" ", "_"))
             if not campos.issubset(tabela.columns):
                 raise ValueError("Campos de acompanhamento incompatíveis com o Farol.")
@@ -1604,7 +1646,7 @@ def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True):
                 cidade = normalizar(item.get("municipio", ""))
                 for numero in str(item.get("os_origem", "")).split(";"):
                     if numero.strip() and cidade:
-                        por_os.setdefault((cidade, numero.strip()), set()).add(eid)
+                        por_os.setdefault((cidade, numero.strip()), []).append((eid, item))
         contexto["_indice_fichas_ri7"] = chaves, por_os, fichas
     chaves, por_os, fichas = contexto["_indice_fichas_ri7"]
     numeros = {str(x).strip() for x in grupo["Nº da O.S"].dropna()
@@ -1615,17 +1657,31 @@ def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True):
     chave = chave_concentracao(cidades[0], c["Latitude"], c["Longitude"], numeros)
     ids = chaves.get(chave, set())
     if not ids:
-        if len(cidades) != 1:
-            return None, [], "Grupo com vários municípios sem vínculo exato no Farol."
-        comuns = [por_os[(normalizar(cidades[0]), n)] for n in numeros
-                  if (normalizar(cidades[0]), n) in por_os]
+        referencias = referencias_periodo_ri7(grupo, fichas, por_os, inicio, fim)
+        if len(referencias) == 1:
+            item, comuns = referencias[0]
+            ficha = dict(item, _referencia_os=True,
+                         _titulo_ri7=f"Ficha do período ({len(comuns)}/{len(numeros)} O.S.)")
+            if comuns != numeros:
+                ficha["descricao"] = ("Registro das O.S. em comum. " +
+                                      (str(item.get("descricao") or "").strip() or "Ficha sem descrição."))
+            return ficha, [], None
+        if referencias:
+            relatos = []
+            for item, comuns in referencias:
+                relatos.append(f"{item.get('data_identificacao')} • {item.get('titulo') or item['id']} "
+                               f"({len(comuns)} O.S. em comum) — {item.get('status') or 'Status não informado'}"
+                               + "\n" + (str(item.get("descricao") or "").strip() or "Ficha sem descrição."))
+            return {"_titulo_ri7": "Ocorrências do período", "_varias": True,
+                    "descricao": "\n\n".join(relatos)}, [], None
+        if inicio is not None and fim is not None:
+            return None, [], "Não foi possível identificar uma ficha com segurança neste período."
+        comuns = [{eid for eid, _ in por_os.get((normalizar(cidades[0]), n), [])} for n in numeros]
         ids = set().union(*comuns)
-        if not ids:
-            return None, [], "Nenhuma ficha localizada pelas O.S. deste recorte."
-        if len(ids) == 1 and (len(comuns) < len(numeros) or len(comuns) < 2):
-            return None, [], f"Vínculo parcial ({len(comuns)}/{len(numeros)} O.S.). Confira a concentração no Farol."
+        if len(cidades) != 1 or len(numeros) < 2 or not all(comuns):
+            return None, [], "Dados insuficientes para identificar a ficha."
     if len(ids) != 1:
-        return None, [], "O.S. associadas a várias fichas. Confira a concentração no Farol."
+        return None, [], "Há mais de uma ficha para a mesma chave."
     evento_id = next(iter(ids))
     ficha = fichas.get(evento_id)
     if not ficha:
@@ -2665,8 +2721,11 @@ def ri7_pagina_concentracao(pdf, conc, grupo, eventos, vinculadas, nao_vinculada
     # Quadros inferiores, ancorados — nao se deslocam conforme o numero de O.S.
     ri7_retangulo(pdf, 25, 65, 251, 118, '#FFFFFF', '#BDD4E9')
     titulo_acomp = "Ficha por O.S. do recorte" if (acompanhamento or {}).get("_referencia_os") else "Acompanhamento Operacional"
+    titulo_acomp = (acompanhamento or {}).get("_titulo_ri7", titulo_acomp)
     ri7_tarja(pdf,titulo_acomp,25,154,251,29,tamanho=9.5)
-    if acompanhamento:
+    if (acompanhamento or {}).get("_varias"):
+        ri7_paragrafo(pdf, "Há várias fichas compatíveis. Os relatos foram separados por ocorrência.", 34,133,232,tamanho=8)
+    elif acompanhamento:
         ri7_escrever(pdf,'Status:',34,134,8,RI7_AZUL,negrito=True)
         ri7_escrever(pdf,str(acompanhamento.get('status','') or 'Não informado'),100,134,7.7,largura=164)
         ri7_escrever(pdf,'Finalizado:',34,116,8,RI7_AZUL,negrito=True)
@@ -2983,7 +3042,7 @@ def pdf_relatorio(resumo, associados, territoriais, achados, inicio, fim, raio, 
                     vistos.add(chave_manual)
                     eventos.append(manual)
             acompanhamento,_,aviso_ficha = ficha_acompanhamento(
-                conc,grupo,contexto,incluir_movimentacoes=False)
+                conc,grupo,contexto,incluir_movimentacoes=False,inicio=inicio,fim=fim)
             mapa = mapa_ficha_farol(conc,grupo,pressao.iloc[:0],contexto,raio_cluster)
             imagem = ri7_imagem_cartografica(mapa,850,675,grupo)
             registros, descricao_continua = ri7_pagina_concentracao(
