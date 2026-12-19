@@ -38,10 +38,10 @@ def listar_historico(pid):
     _acesso()
     return _lista(HISTORICO, {"projeto_id":"eq."+str(pid),"select":"revisao,registrado_em,acao","order":"revisao.desc"})
 
-def listar_snapshots(pid, revisao_maxima):
+def listar_snapshots(pid, revisao_maxima, apos=0):
     """Consulta sob demanda, em páginas pequenas; não carrega histórico em cada clique."""
     _acesso()
-    resultado=[]; ultima=0
+    resultado=[]; ultima=max(0,int(apos))
     while True:
         rows=_tabela(HISTORICO,params={"projeto_id":"eq."+str(pid),
             "and":f"(revisao.gt.{ultima},revisao.lte.{int(revisao_maxima)})",

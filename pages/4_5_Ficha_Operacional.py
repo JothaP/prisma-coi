@@ -74,8 +74,11 @@ def select_row(row, aviso=""):
 
 def save(payload,action,current=None,focus=None,fechar=None):
     try:
-        row,aviso=gravar_projeto(payload,action,current)
+        with st.spinner("Salvando alterações…"):
+            row,aviso=gravar_projeto(payload,action,current)
         S["fo_selected_project_before_save"]=current["id"] if current else None
+        if fechar and fechar.endswith("_fichas_editor"):
+            S[fechar+"_foco"]=S.get(fechar)
         if focus:
             collection,rid=focus
             S["fo_pending_focus"]=(row["id"],collection,rid)
@@ -90,6 +93,7 @@ def save(payload,action,current=None,focus=None,fechar=None):
             S["fo_nav_destino"]=ABAS[1] if focus[0]=="fichas" else ABAS[0]
         select_row(row,aviso)
     except (ValidationError,ErroPRISMA) as error:
+        st.error("Não foi possível salvar. O rascunho continua disponível.")
         notice(error)
 
 def data_obj(value):
@@ -174,13 +178,25 @@ def mostrar_historico_registro(row,rid,collection,k):
     if not rid: return
     with st.expander("Histórico de atualizações deste registro"):
         token=(row["id"],row["revisao"],collection,rid)
-        if st.button("Consultar atualizações",key=k+"_load_history"):
-            try:
-                entries=historico_registro(listar_snapshots(row["id"],row["revisao"]),rid,collection)
-                S["fo_record_history"]=(token,entries)
-            except (ErroPRISMA,ValidationError) as e: notice(e)
         saved=S.get("fo_record_history")
-        if not saved or saved[0]!=token: return
+        if not saved or saved[0]!=token:
+            if not st.button("Consultar atualizações",key=k+"_load_history"):return
+            try:
+                limite=max(0,int(row["revisao"])-21)
+                rec=historico_registro(listar_snapshots(row["id"],row["revisao"],limite),rid,collection)
+                if limite and rec and rec[-1]["revisao"]==limite+1:
+                    rec[-1].update(acao="Referência inicial",campos=[])
+                S["fo_record_history"]=saved=(token,rec,limite)
+            except (ErroPRISMA,ValidationError) as e:
+                notice(e)
+                return
+        if saved[2]:
+            st.caption("Últimas 20 revisões do projeto e referência para comparação.")
+            if st.button("Carregar histórico completo",key=k+"_todos"):
+                try:
+                    rec=historico_registro(listar_snapshots(row["id"],row["revisao"]),rid,collection)
+                    S["fo_record_history"]=saved=(token,rec,0)
+                except (ErroPRISMA,ValidationError) as e:notice(e)
         entries=saved[1]
         if not entries:
             st.caption("Não há atualizações registradas."); return
@@ -352,9 +368,13 @@ def concluir_navegacao(pedido,chaves):
         if tipo=="projeto":S["fo_selector_serial"]=S.get("fo_selector_serial",0)+1
         S.pop("fo_nav_pendente",None)
         return
+    if tipo=="fechar" and pedido["chave"] in S:
+        S[pedido["chave"]+"_foco"]=S[pedido["chave"]]
     limpar_editores(chaves)
     S.pop("fo_nav_pendente",None)
     if tipo=="sequencia":
+        if "atalho" in pedido:
+            preparar_atalho(*pedido["atalho"])
         abrir_editor(pedido["chave"],pedido["rid"])
     if tipo=="fechar":
         aba=aba_retorno(pedido["chave"])
@@ -533,9 +553,10 @@ summary_names={r["id"]:r["bairro"] for r in resumos}
 names={r["id"]:r["bairro"] for r in records}
 # Uma única consulta ao mesmo catálogo do Módulo 5, compartilhada pelas duas abas.
 try:
-    catalogo=listar_bairros_teresina()
+    precisa_catalogo=any(k in S for k in editores_do_projeto(prefix))
+    catalogo=listar_bairros_teresina() if precisa_catalogo else []
     catalogo_ok=bool(catalogo)
-    if not catalogo_ok:
+    if precisa_catalogo and not catalogo_ok:
         st.warning("Cadastro de bairros de Teresina vazio. Consulte o Módulo 5.")
 except Exception:
     catalogo=[]
@@ -565,14 +586,17 @@ def aba_retorno(chave):
         return ABAS[0]
     return aba_editor(chave)
 
-def ir_ficha(resumo,destino,ids):
+def preparar_atalho(resumo,destino,ids):
     S[detail_editor+"_origem"]=resumo["id"]
     S[detail_editor+"_sequencia"]=ids
     S[detail_editor+"_inicial"]=resumo["bairros"] if not destino else []
     S[summary_editor+"_foco"]=resumo["id"]
+
+def ir_ficha(resumo,destino,ids):
     if detail_editor in S:
-        pedir_navegacao("sequencia",chave=detail_editor,rid=destino)
+        pedir_navegacao("sequencia",chave=detail_editor,rid=destino,atalho=(resumo,destino,ids))
     else:
+        preparar_atalho(resumo,destino,ids)
         abrir_editor(detail_editor,destino)
 
 def linha(chave,registro):
@@ -580,7 +604,10 @@ def linha(chave,registro):
     if foco:
         S.pop(chave+"_foco",None)
     tag="foco" if foco else "normal"
-    return st.container(key="fo_linha_"+tag+"_"+chave+"_"+registro["id"],gap="xxsmall")
+    container=st.container(key="fo_linha_"+tag+"_"+chave+"_"+registro["id"],gap="xxsmall")
+    if foco:
+        container.html("""<script>requestAnimationFrame(()=>document.querySelector('[class*="st-key-fo_linha_foco"]')?.scrollIntoView({block:'center'}))</script>""",unsafe_allow_javascript=True)
+    return container
 
 def lista_registros(lista,colecao,chave,consulta,grupo=""):
     """Lista compacta, uma ação direta por registro; páginas de 12 linhas."""
@@ -591,6 +618,12 @@ def lista_registros(lista,colecao,chave,consulta,grupo=""):
     if S.get(pgkey+"_consulta")!=consulta:
         S[pgkey+"_consulta"]=consulta
         S[pgkey]=1
+    foco=S.get(chave+"_foco")
+    if foco:
+        for i,x in enumerate(lista):
+            if x["id"]==foco:
+                S[pgkey]=i//12+1
+                break
     if S[pgkey]>total:S[pgkey]=total
     pg=st.number_input("Página da lista"+(" · "+grupo if grupo else ""),min_value=1,max_value=total,step=1,key=pgkey,disabled=total==1) if total>1 else 1
     memorizar_widget(pgkey,pg)
@@ -617,6 +650,7 @@ def lista_registros(lista,colecao,chave,consulta,grupo=""):
                 if not itens:c.caption("Sem atividades")
                 d.caption(sr["data_atualizacao"] or "Sem data")
                 if e.button("Editar" if allowed("editar") else "Consultar",key=chave+"_open_"+r["id"],use_container_width=True):
+                    S[chave+"_foco"]=r["id"]
                     abrir_editor(chave,r["id"])
                 relacionados=fichas_dos_bairros([r],records,[r["id"]])
                 if len(relacionados)>1:
@@ -756,6 +790,8 @@ if tab_summary.open:
         if busca and not registros_grupo:continue
         chave_grupo=lista_prefix+"_grupo_"+situacao+("_busca" if busca else "")
         aberto_padrao=bool(busca) or situacao=="Pendente"
+        if any(x["id"]==S.get(summary_editor+"_foco") for x in registros_grupo):
+            S[chave_grupo]=True
         if busca and S.get(chave_grupo+"_texto")!=busca:
             S[chave_grupo+"_texto"]=busca
             S[chave_grupo]=True
@@ -836,6 +872,7 @@ if tab_detail.open or detail_editor in S:
         equivalencias=carregar_equivalencias_sessao(prefix+"_equiv")
         with st.container(border=True):
             st.subheader(r["bairro"] if rid else "Nova ficha detalhada")
+            if rid:st.caption("Última revisão operacional · "+(d["data_atualizacao"] or "Sem data"))
             topo=st.container()
             integracao=dict(r.get("integracao",{}))
             if p.get("sincronizar") or integracao:
@@ -1015,7 +1052,10 @@ if tab_detail.open or detail_editor in S:
                     campos=modified["detalhes"]
                     sujo=bool(selecionados or any(v not in (None,"",[]) for k,v in campos.items() if k!="data_atualizacao") or dt!=data_str(hoje_operacional()))
                 if valido:normalize_detail(modified)
-            except ValidationError:sujo=True;valido=False
+            except ValidationError as exc:
+                sujo=True
+                valido=False
+                st.warning(str(exc))
             S[detail_editor+"_draft"]={"dirty":bool(sujo and can),"valid":valido,"key":dk,"rid":rid,"collection":"fichas","modified":modified}
             with topo:
                 a,b,c=st.columns([2,2,2],vertical_alignment="center")
@@ -1024,7 +1064,7 @@ if tab_detail.open or detail_editor in S:
                 voltar=c.button("Voltar à lista",key=dk+"_back",use_container_width=True,help="Se houver alterações, escolha salvar ou descartar.")
                 if voltar:pedir_navegacao("fechar",chave=detail_editor)
             a,b,c,e=st.columns([2,2,2,2])
-            salvar_rodape=a.button("Salvar alterações da ficha" if rid else "Salvar nova ficha",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save",type="primary",use_container_width=True)
+            salvar_rodape=a.button("Salvar ficha" if rid else "Salvar nova ficha",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save",type="primary",use_container_width=True)
             salvar_voltar=b.button("Salvar e voltar",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save_back",use_container_width=True)
             ordem=[x for x in S.get(detail_editor+"_sequencia",[]) if x in names]
             proxima=ordem[ordem.index(rid)+1] if rid in ordem and ordem.index(rid)+1<len(ordem) else None
@@ -1196,6 +1236,7 @@ if tab_pdf.open:
         consultar_versoes_pdf()
     else:
         if int(meta[pid]["revisao"])!=int(row["revisao"]):
+            S.pop("fo_pdf",None)
             st.warning("O projeto foi atualizado em outra sessão. Recarregue antes de emitir a versão atual.")
         elif allowed("relatorios"):filtros_pdf()
         else:st.caption("Seu perfil não possui permissão para gerar relatórios.")

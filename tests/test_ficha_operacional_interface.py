@@ -39,7 +39,7 @@ def instalar(monkeypatch, projeto):
     be.listar_projetos=lambda:[{"id":memoria["id"],"revisao":memoria["revisao"],"data_relatorio":memoria["dados"]["data_relatorio"]}]
     be.abrir_projeto=lambda pid:copy.deepcopy(memoria)
     be.listar_historico=lambda pid:[{k:v for k,v in x.items() if k!="dados"} for x in reversed(snapshots)]
-    be.listar_snapshots=lambda pid,rev:copy.deepcopy([x for x in snapshots if x["revisao"]<=rev])
+    be.listar_snapshots=lambda pid,rev,apos=0:copy.deepcopy([x for x in snapshots if apos<x["revisao"]<=rev])
     be.abrir_revisao=lambda pid,rev:copy.deepcopy(next(x for x in snapshots if x["revisao"]==rev))
     def gravar(dados,acao,anterior):
         novo=normalize_project(dados)
@@ -99,7 +99,7 @@ def test_edicao_e_calendarios(monkeypatch):
     assert mem["dados"]["resumos"][0]["resumo"]["data_atualizacao"]=="30/11/2026"
     assert widget(at.text_area,"Observações operacionais").value=="rascunho técnico"
     widget(at.date_input,"Atualização da ficha").set_value(date(2026,11,29));rodar(at)
-    widget(at.button,"Salvar alterações da ficha").click();rodar(at)
+    widget(at.button,"Salvar ficha").click();rodar(at)
     d=mem["dados"]["fichas"][0]
     assert d["id"]==did and d["detalhes"]["observacoes"]=="rascunho técnico"
     assert d["detalhes"]["ativos"][0]["data_verificacao"]=="15/11/2026"
@@ -131,7 +131,7 @@ def test_economias_automaticas_e_edicao(monkeypatch):
     widget(at.number_input,campo).set_value(310);rodar(at)
     widget(at.text_area,"Observações operacionais").set_value("teste");rodar(at)
     assert widget(at.number_input,campo).value==310
-    widget(at.button,"Salvar alterações da ficha").click();rodar(at)
+    widget(at.button,"Salvar ficha").click();rodar(at)
     assert mem["dados"]["fichas"][0]["id"]==did
     assert mem["dados"]["fichas"][0]["detalhes"]["economias_ativas"]==310
     widget(at.multiselect,"Bairros (Obrigatório)").set_value(["C"]);rodar(at)
@@ -168,7 +168,7 @@ def test_reclamacoes_com_aviso_de_cobertura(monkeypatch):
     assert widget(at.number_input,"Reclamações do Dia").value==18
     assert any("Quantidade localizada na base" in w.value for w in at.warning)
     assert mem["dados"]["fichas"][0]["detalhes"]["reclamacoes_dia"]==99
-    widget(at.button,"Salvar alterações da ficha").click();rodar(at)
+    widget(at.button,"Salvar ficha").click();rodar(at)
     assert mem["dados"]["fichas"][0]["detalhes"]["reclamacoes_dia"]==18
 
 def test_status_individuais_e_pdf_textual(monkeypatch):
@@ -390,3 +390,45 @@ def test_pdf_parcial_exclusao_e_revisao(monkeypatch):
     mem["revisao"]+=1;rodar(at)
     assert not any(x.label=="Gerar e pré-visualizar PDF" for x in at.button)
     assert not at.get("download_button") or all(x.label!="Baixar PDF consolidado" for x in at.get("download_button"))
+
+def test_sincronizacao_em_lote_e_conflito(monkeypatch):
+    import ficha_operacional_integracoes as fontes
+    import ficha_operacional_territorio as territorio
+    from ficha_operacional_sync import executar
+    p= new_project()
+    for bairro in ("A","B"):
+        p,_=upsert_record(p,{"bairros":[bairro],"detalhes":{"observacoes":"original"}})
+    at,mem=instalar(monkeypatch,p)
+    rodar(at);aba(at,"Ficha Detalhada")
+    widget(at.checkbox,"Projeto operacional ativo").check();rodar(at)
+    widget(at.button,"Salvar configuração").click();rodar(at)
+    assert mem["dados"]["sincronizar"] and mem["revisao"]==2
+    be=sys.modules["ficha_operacional_backend"]
+    monkeypatch.setattr(be,"listar_projetos",lambda:[{"id":mem["id"],"revisao":2,"sincronizar":"true"}])
+    monkeypatch.setattr(fontes,"_permissao",lambda n:None)
+    monkeypatch.setattr(territorio,"listar_equivalencias",lambda:[])
+    chamadas=[]
+    def carregar(hoje):
+        chamadas.append(hoje)
+        return {"a":[(hoje,1)],"b":[(hoje,6)]},0
+    carregar.clear=lambda:chamadas.append("limpar")
+    monkeypatch.setattr(fontes,"_ler_pressao",carregar)
+    msg,erro=executar("pressao")
+    assert not erro and "2 atualizadas" in msg
+    assert chamadas==["limpar",hoje_operacional()] and mem["revisao"]==3
+    assert [x["detalhes"]["pressao_media"] for x in mem["dados"]["fichas"]]==[1,6]
+    assert executar("pressao")[1] and mem["revisao"]==3
+
+def test_historico_comparacao_e_consulta(monkeypatch):
+    p,rid=upsert_record(new_project(),{"bairros":["A"],"detalhes":{"observacoes":"antes","economias_ativas":100}})
+    at,mem=instalar(monkeypatch,p);rodar(at);abrir(at,"fichas",rid)
+    widget(at.text_area,"Observações operacionais").set_value("agora");rodar(at)
+    widget(at.button,"Salvar ficha").click();rodar(at)
+    widget(at.button,"Consultar atualizações").click();rodar(at)
+    assert any("Alterações em relação" in x.value for x in at.markdown)
+    widget(at.button,"Consultar observação anterior").click();rodar(at)
+    assert any(x.value=="antes" for x in at.text)
+    monkeypatch.setattr(sys.modules["auth"],"pode_executar_acao",lambda mod,acao:acao=="visualizar")
+    rodar(at)
+    for seq,label in [(at.text_area,"Localidades abrangidas"),(at.number_input,"Reclamações Mensais"),(at.selectbox,"Área de abrangência"),(at.selectbox,"Tipo de abastecimento")]:
+        assert widget(seq,label).disabled
