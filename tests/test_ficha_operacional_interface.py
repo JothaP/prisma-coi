@@ -237,7 +237,7 @@ def test_resumo_pendencias_e_concluidas(monkeypatch):
     assert any("Mapeamento (Pendente)" in x for x in textos)
     assert any("Verificar ativo (Em andamento)" in x for x in textos)
     assert any("Legada (Não informado)" in x for x in textos)
-    assert any("2 atividades concluídas" in x.proto.label for x in at.get("popover"))
+    assert any("2 atividades concluídas" in x.proto.popover.label for x in at.get("popover"))
     assert not any("Finalizada A (Concluído)" in x for x in textos)
     assert mem["dados"]==p
 

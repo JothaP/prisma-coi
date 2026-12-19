@@ -191,10 +191,10 @@ def mostrar_historico_registro(row,rid,collection,k):
             apresentar_registro_historico(record,collection)
 
 
-def choose(label,options,value,key):
+def choose(label,options,value,key,disabled=False):
     opts=list(options)
     return st.selectbox(label,opts,index=opts.index(value) if value in opts else None,
-                        placeholder="Não informado",key=key)
+                        placeholder="Não informado",key=key,disabled=disabled)
 
 def records_frame(p):
     return pd.DataFrame([{"Bairros":r["bairro"],"Status":r["resumo"]["status"],
@@ -220,6 +220,15 @@ def pdf_area(p,k):
         S.pop(k+"_page",None)
     if st.button("Gerar e pré-visualizar PDF",key=k+"_generate",type="primary"):
         exigir_acao("4","relatorios")
+        if k.endswith("_current"):
+            try:
+                if abrir_projeto(pid)["revisao"] != row["revisao"]:
+                    S.pop("fo_pdf",None)
+                    st.warning("Projeto atualizado em outra sessão. Recarregue para emitir.")
+                    return
+            except ErroPRISMA as exc:
+                notice(exc)
+                return
         try:
             S["fo_pdf"]=(token,pdf_bytes(p,emissao))
             S.pop(k+"_page",None)
@@ -567,8 +576,8 @@ def editar_resumo(rid):
     can_summary=allowed("editar" if rid else "criar")
     st.subheader(r["bairro"] if rid else "Novo acompanhamento")
     summary_bairros=selecionar_bairros(r,sk,can_summary,"Bairros deste acompanhamento.",catalogo,catalogo_ok)
-    status=st.radio("Status geral",STATUS_OPTIONS,index=STATUS_OPTIONS.index(sr["status"]) if sr["status"] in STATUS_OPTIONS else 0,
-        horizontal=True,key=sk+"_status",disabled=not can_summary)
+    status=st.radio("Status geral",STATUS_OPTIONS,index=STATUS_OPTIONS.index(sr["status"]) if sr["status"] in STATUS_OPTIONS else (None if rid else 0),
+        horizontal=True,key=sk+"_status",disabled=not can_summary) or ""
     dt=calendario("Data de atualização do resumo",sr["data_atualizacao"],sk+"_dt",novo=not rid,disabled=not can_summary)
     st.markdown("**Atividades**")
     st.caption("Cada atividade possui situação independente. O status geral permanece sob controle do analista.")
@@ -713,10 +722,10 @@ with tab_detail:
             selecionados=selecionar_bairros(r,dk,can,"Bairros desta ficha técnica, independentes dos acompanhamentos do Resumo Geral.",catalogo,catalogo_ok)
             if len(selecionados)>1:
                 st.caption("As informações técnicas abaixo serão compartilhadas pelos bairros selecionados.")
-            localidades=st.text_area("Localidades abrangidas",d.get("localidades",""),key=dk+"_loc")
+            localidades=st.text_area("Localidades abrangidas",d.get("localidades",""),key=dk+"_loc",disabled=not can)
             c1,c3=st.columns(2)
             c2,c4=st.columns(2)
-            with c1: area=choose("Área de abrangência",AREA_OPTIONS,d.get("area_abrangencia"),dk+"_area")
+            with c1: area=choose("Área de abrangência",AREA_OPTIONS,d.get("area_abrangencia"),dk+"_area",not can)
             with c2:
                 eco_key=dk+"_eco"
                 selection_key=dk+"_eco_selection"
@@ -792,7 +801,7 @@ with tab_detail:
                     if resultado and resultado["parcial"] is not None:
                         st.caption("Total parcial dos bairros encontrados: "+f'{resultado["parcial"]:,}'.replace(",",".")+
                             ". Não foi usado como total completo.")
-            with c3: tipo=choose("Tipo de abastecimento",SUPPLY_OPTIONS,d.get("tipo_abastecimento"),dk+"_tipo")
+            with c3: tipo=choose("Tipo de abastecimento",SUPPLY_OPTIONS,d.get("tipo_abastecimento"),dk+"_tipo",not can)
             with c4: dt=calendario("Atualização da ficha",d.get("data_atualizacao",""),dk+"_dt",novo=not rid,disabled=not can)
             st.divider()
             st.markdown("#### 2. Indicadores operacionais")
@@ -802,7 +811,7 @@ with tab_detail:
                 if dk+sufixo not in S:S[dk+sufixo]=d.get(campo,"" if sufixo=="_per" else None)
             a,b=st.columns(2)
             with a: dia=st.number_input("Reclamações do Dia",min_value=0,value=None,step=1,key=dk+"_dia",disabled=not can)
-            with b: mes=st.number_input("Reclamações Mensais",min_value=0,value=d.get("reclamacoes_mensais"),step=1,key=dk+"_mes")
+            with b: mes=st.number_input("Reclamações Mensais",min_value=0,value=d.get("reclamacoes_mensais"),step=1,key=dk+"_mes",disabled=not can)
             st.markdown("**Pressões (mca)**")
             a,b,c,e=st.columns(4)
             with a: media=st.number_input("Média",value=None,step=0.1,format="%.2f",key=dk+"_med",disabled=not can)
@@ -985,7 +994,7 @@ with tab_pdf:
     else:
         if int(meta[pid]["revisao"])!=int(row["revisao"]):
             st.warning("O projeto foi atualizado em outra sessão. Recarregue antes de emitir a versão atual.")
-        if allowed("relatorios"):filtros_pdf()
+        elif allowed("relatorios"):filtros_pdf()
         else:st.caption("Seu perfil não possui permissão para gerar relatórios.")
 
 # Apenas um diálogo por execução. O popup fica independente da listagem.

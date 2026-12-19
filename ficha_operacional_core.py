@@ -298,7 +298,7 @@ def display_localities(r):
 BLUE=HexColor('#0027BD'); CYAN=HexColor('#9DEEE7'); TEXT=HexColor('#17223B'); MUTED=HexColor('#5C697D'); LINE=HexColor('#E0E6EE'); SOFT=HexColor('#F6F8FA'); SOFTBLUE=HexColor('#EDF3FE')
 STATUS_COLORS=[HexColor('#CE3649'),HexColor('#2367D1'),HexColor('#15845E')]
 W,H=landscape(A4); M=33; PW=W-2*M; TOP=H-61; BOTTOM=31; USE=TOP-BOTTOM; GAP=10; SAFETY=3
-REG='Helvetica'; BOLD='Helvetica-Bold'; SIZE=8; LEAD=10; INNER=PW-20
+REG='Helvetica'; BOLD='Helvetica-Bold'; SIZE=9; LEAD=11; INNER=PW-20
 
 def shown(v): return '—' if v is None or v=='' else str(v)
 def fmt_num(v):
@@ -463,7 +463,7 @@ def draw_summary(c,p,page):
             take=min(total-pos,maxlines); h=max(19,take*LEAD+7)
             if h>available: finish(); start(); continue
             chunk=[ls[pos:pos+take] for ls in columns]
-            if pos and not chunk[0]: chunk[0]=wrap('(continuação)',widths[0]-14,BOLD)[:take]
+            if pos and not chunk[0]: chunk[0]=wrap(r['bairro']+' (continuação)',widths[0]-14,BOLD)[:take]
             marcadores={k-pos:v for k,v in marcas.items() if pos<=k<pos+take}
             y=table_row(c,M,y,widths,chunk,h,i%2==1,center=(3,),status=s['status'],activity_markers=marcadores); pos+=take
             if pos<total: finish(); start()
@@ -488,7 +488,7 @@ def label_block(label,values):
 
 def bands(fields,operational=False):
     gap=6; cw=(INNER-3*gap)/4; labels=[wrap(k,cw-12,BOLD,7) for k,v in fields]
-    sizes=[11 if operational and j<3 else 8 for j in range(4)]
+    sizes=[11 if operational and j<3 else 9 for j in range(4)]
     fonts=[BOLD if operational and j<3 else REG for j in range(4)]
     leads=[13 if operational else LEAD]*4
     vals=[wrap(v,cw-12,fonts[j],sizes[j]) for j,(k,v) in enumerate(fields)]; lh=max(map(len,labels))*8
@@ -524,7 +524,7 @@ def title_blocks(r):
             lines_draw(c,x,y-2,sub,12,14,BOLD,BLUE)
             if off==0:
                 for j,(label,val) in enumerate([('RECLAMAÇÕES DO DIA',d['reclamacoes_dia']),('RECLAMAÇÕES MENSAIS',d['reclamacoes_mensais'])]):
-                    xx=x+INNER-196+j*100; box(c,xx,y-25,96,25,SOFTBLUE,LINE,4); t(c,xx+48,y-9,label,6.1,BOLD,MUTED,'center'); t(c,xx+48,y-21,fmt_num(val),12,BOLD,BLUE,'center')
+                    xx=x+INNER-196+j*100; box(c,xx,y-25,96,25,SOFTBLUE,LINE,4); t(c,xx+48,y-9,label,7,BOLD,MUTED,'center'); t(c,xx+48,y-21,fmt_num(val),12,BOLD,BLUE,'center')
         out.append(Block(h,draw))
     return out
 
@@ -574,8 +574,8 @@ def draw_detail_panel(c,r,blocks,continuation,h,top):
 def generate_pdf(project_payload,output_path,emissao=None):
     p=normalize_project(project_payload); path=Path(output_path); path.parent.mkdir(parents=True,exist_ok=True)
     c=canvas.Canvas(str(path),pagesize=(W,H),pageCompression=1); c.setTitle('Acompanhamento de Pontos Críticos | Abastecimento de Água'); c.setAuthor('Controle Operacional')
-    draw_cover(c,p,emissao=emissao or hoje_operacional()); c.showPage(); page=draw_summary(c,p,2)
-    if not p['fichas']:
+    draw_cover(c,p,emissao=emissao or hoje_operacional()); c.showPage(); page=draw_summary(c,p,2) if p['resumos'] or not p['fichas'] else 2
+    if not p['fichas'] and not p['resumos']:
         header(c,'ACOMPANHAMENTO DE PONTOS CRÍTICOS | FICHAS DETALHADAS','Abastecimento de Água',page,p['demonstracao'])
         t(c,M,TOP-15,'Nenhuma ficha detalhada registrada.',9,REG,MUTED); c.showPage(); page+=1
     for panels in paginate_panels(p['fichas']):
