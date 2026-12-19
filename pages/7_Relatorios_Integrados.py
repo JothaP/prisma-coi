@@ -35,7 +35,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from streamlit_folium import st_folium
 from auth import verificar_autenticacao, tem_acesso_modulo
 from farol_graficos_temporarios import chave_logger, filtrar_loggers, rotulo_logger
-from integracao_acompanhamento_producao import listar_vinculos, dados_acompanhamento
+from concurrent.futures import ThreadPoolExecutor
 from farol_acomp_supabase_backend import fonte_supabase
 from farol_vinculos_os_manuais import (
     listar_vinculos_os_manuais, limpar_cache_vinculos_manuais,
@@ -1276,8 +1276,13 @@ def carregar_contexto_farol():
     id_acomp = str(st.secrets.get("acompanhamento_operacional_spreadsheet_id", "")).strip()
     if fonte_supabase():
         # Mesma fonte ativa do Módulo 3: fichas e vínculos atuais no Supabase.
-        contexto["vinculos_farol_producao"] = pd.DataFrame(listar_vinculos())
-        contexto["eventos_acomp"] = pd.DataFrame(dados_acompanhamento().values())
+        # Consulta explícita do relatório, sem o cache de 15 s do panorama.
+        from farol_acomp_supabase_backend import _buscar
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            vinculos = pool.submit(_buscar, "vinculos")
+            fichas = pool.submit(_buscar, "fichas")
+            contexto["vinculos_farol_producao"] = pd.DataFrame(vinculos.result())
+            contexto["eventos_acomp"] = pd.DataFrame(fichas.result())
     elif id_acomp and id_acomp != ID_FAROL:
         for aba in ("vinculos_farol_producao", "eventos"):
             destino = "eventos_acomp" if aba == "eventos" else aba
@@ -1578,48 +1583,58 @@ def _ordenar_movimentacoes(registros):
 
 
 def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True):
-    """Associa somente à ficha exata do Farol.
-
-    A consulta de movimentações é opcional; fica desativada na geração do PDF.
-    Nunca aproxima acompanhamentos só por município/bairro ou código C001.
-    """
-    vinc = contexto.get("vinculos_farol_producao", pd.DataFrame())
-    fichas = contexto.get("eventos_acomp", pd.DataFrame())
-    if vinc.empty or fichas.empty:
-        return None, [], None
-    try:
-        from integracao_acompanhamento_producao import chave_concentracao
-        numeros = sorted({str(x).strip() for x in grupo["Nº da O.S"] if str(x).strip()})
-        # O Farol utiliza o primeiro município (em ordem alfabética) das O.S.
-        # na chave de acompanhamento. O relatório integrado pode reunir municípios
-        # API, por isso NÃO usamos o texto concatenado de c["Município"].
-        municipios = sorted({str(x).strip() for x in grupo["Cidade"] if str(x).strip()},
-                            key=normalizar)
-        if not municipios:
-            return None, [], None
-        chave = chave_concentracao(
-            municipios[0], float(c["Latitude"]), float(c["Longitude"]), numeros
-        )
-    except (KeyError, TypeError, ValueError, ImportError):
-        return None, [], None
-    colunas = {normalizar(z).replace(" ", "_"): z for z in vinc.columns}
-    col_chave, col_evento = colunas.get("CHAVE"), colunas.get("EVENTO_ID")
-    if not col_chave or not col_evento:
-        return None, [], None
-    achado = vinc[vinc[col_chave].astype(str).str.strip() == str(chave).strip()]
-    if achado.empty:
-        return None, [], None
-    evento_id = str(achado.iloc[-1][col_evento]).strip()
-    col_fichas = {normalizar(z).replace(" ", "_"): z for z in fichas.columns}
-    col_id = col_fichas.get("ID")
-    if not col_id:
-        return None, [], None
-    ficha = fichas[fichas[col_id].astype(str).str.strip() == evento_id]
-    if ficha.empty:
-        return None, [], None
+    """Prioriza a chave do Farol. Referências parciais nunca gravam vínculos."""
+    from integracao_acompanhamento_producao import chave_concentracao
+    if "_indice_fichas_ri7" not in contexto:
+        chaves, por_os, fichas = {}, {}, {}
+        for nome, campos in (("vinculos_farol_producao", {"chave", "evento_id"}),
+                             ("eventos_acomp", {"id"})):
+            tabela = contexto.get(nome)
+            if tabela is None or tabela.empty:
+                return None, [], "Consulta sem dados de acompanhamento. Confira o Farol."
+            tabela = tabela.rename(columns=lambda x: normalizar(x).lower().replace(" ", "_"))
+            if not campos.issubset(tabela.columns):
+                raise ValueError("Campos de acompanhamento incompatíveis com o Farol.")
+            for item in tabela.to_dict("records"):
+                if nome == "eventos_acomp":
+                    fichas[str(item["id"]).strip()] = item
+                    continue
+                eid = str(item["evento_id"]).strip()
+                chaves.setdefault(str(item["chave"]).strip(), set()).add(eid)
+                cidade = normalizar(item.get("municipio", ""))
+                for numero in str(item.get("os_origem", "")).split(";"):
+                    if numero.strip() and cidade:
+                        por_os.setdefault((cidade, numero.strip()), set()).add(eid)
+        contexto["_indice_fichas_ri7"] = chaves, por_os, fichas
+    chaves, por_os, fichas = contexto["_indice_fichas_ri7"]
+    numeros = {str(x).strip() for x in grupo["Nº da O.S"].dropna()
+               if normalizar(x) not in ("", "NAN", "NONE", "NAT")}
+    cidades = sorted({str(x).strip() for x in grupo["Cidade"].dropna() if str(x).strip()})
+    if not cidades or not numeros:
+        return None, [], "Município ou O.S. insuficientes para identificar a ficha."
+    chave = chave_concentracao(cidades[0], c["Latitude"], c["Longitude"], numeros)
+    ids = chaves.get(chave, set())
+    if not ids:
+        if len(cidades) != 1:
+            return None, [], "Grupo com vários municípios sem vínculo exato no Farol."
+        comuns = [por_os[(normalizar(cidades[0]), n)] for n in numeros
+                  if (normalizar(cidades[0]), n) in por_os]
+        ids = set().union(*comuns)
+        if not ids:
+            return None, [], "Nenhuma ficha localizada pelas O.S. deste recorte."
+        if len(ids) == 1 and (len(comuns) < len(numeros) or len(comuns) < 2):
+            return None, [], f"Vínculo parcial ({len(comuns)}/{len(numeros)} O.S.). Confira a concentração no Farol."
+    if len(ids) != 1:
+        return None, [], "O.S. associadas a várias fichas. Confira a concentração no Farol."
+    evento_id = next(iter(ids))
+    ficha = fichas.get(evento_id)
+    if not ficha:
+        return None, [], "Vínculo encontrado, mas a ficha não foi carregada. Atualize o relatório."
+    if chave not in chaves:
+        ficha = dict(ficha, _referencia_os=True)
 
     if not incluir_movimentacoes:
-        return ficha.iloc[-1].to_dict(), [], None
+        return ficha.copy(), [], None
 
     # Mesmo mecanismo de consulta do Módulo 3; leitura apenas, sem gravação.
     # Se o serviço estiver temporariamente indisponível, tentar a aba lida
@@ -1629,12 +1644,12 @@ def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True):
         movimentos = historico_evento(evento_id)
         if movimentos is None:
             raise ValueError("Consulta de histórico sem resposta")
-        return ficha.iloc[-1].to_dict(), _ordenar_movimentacoes(movimentos), None
+        return ficha.copy(), _ordenar_movimentacoes(movimentos), None
     except Exception:
         registros_lote = _movimentacoes_em_lote(contexto, evento_id)
         if registros_lote is not None:
-            return ficha.iloc[-1].to_dict(), _ordenar_movimentacoes(registros_lote), None
-        return ficha.iloc[-1].to_dict(), [], "Histórico de movimentações temporariamente indisponível."
+            return ficha.copy(), _ordenar_movimentacoes(registros_lote), None
+        return ficha.copy(), [], "Histórico de movimentações temporariamente indisponível."
 
 
 def secao_pdf_movimentacoes(movimentacoes, erro_movimentacoes, largura, normal, pequeno,
@@ -2605,7 +2620,7 @@ def ri7_resumo_eventos_relacionados(eventos):
 
 def ri7_pagina_concentracao(pdf, conc, grupo, eventos, vinculadas, nao_vinculadas,
                             acompanhamento, contexto, pressao, inicio, fim,
-                            raio_cluster, imagem_mapa=None):
+                            raio_cluster, imagem_mapa=None, aviso_ficha=None):
     unidade = ri7_descrever_unidade(pd.DataFrame([conc]))
     ri7_cabecalho(pdf,'Farol Operacional — Relatório de Concentrações',
                   inicio,fim,unidade,'Análise da Concentração')
@@ -2649,7 +2664,8 @@ def ri7_pagina_concentracao(pdf, conc, grupo, eventos, vinculadas, nao_vinculada
                      368,201,7.3,RI7_AZUL,negrito=True)
     # Quadros inferiores, ancorados — nao se deslocam conforme o numero de O.S.
     ri7_retangulo(pdf, 25, 65, 251, 118, '#FFFFFF', '#BDD4E9')
-    ri7_tarja(pdf,'Acompanhamento Operacional',25,154,251,29,tamanho=9.5)
+    titulo_acomp = "Ficha por O.S. do recorte" if (acompanhamento or {}).get("_referencia_os") else "Acompanhamento Operacional"
+    ri7_tarja(pdf,titulo_acomp,25,154,251,29,tamanho=9.5)
     if acompanhamento:
         ri7_escrever(pdf,'Status:',34,134,8,RI7_AZUL,negrito=True)
         ri7_escrever(pdf,str(acompanhamento.get('status','') or 'Não informado'),100,134,7.7,largura=164)
@@ -2660,7 +2676,7 @@ def ri7_pagina_concentracao(pdf, conc, grupo, eventos, vinculadas, nao_vinculada
         ri7_escrever(pdf,'Regional:',34,80,8,RI7_AZUL,negrito=True)
         ri7_escrever(pdf,str(acompanhamento.get('regional','') or 'Não informado'),100,80,7.7,largura=164)
     else:
-        ri7_paragrafo(pdf,'Sem informações de acompanhamento registradas.',34,133,232,tamanho=8)
+        ri7_paragrafo(pdf,'Vínculo não confirmado.',34,133,232,tamanho=8)
     ri7_retangulo(pdf, 286, 65, 259, 118, '#FFFFFF', '#BDD4E9')
     ri7_tarja(pdf,'Validações Operacionais',286,154,259,29,tamanho=10)
     verificacoes=[('ArcGIS','arcgis'),('SIA','sia'),('Loggers','loggers'),('Retorno','retorno_operacao')]
@@ -2677,7 +2693,7 @@ def ri7_pagina_concentracao(pdf, conc, grupo, eventos, vinculadas, nao_vinculada
     ri7_tarja(pdf,'Descrição da Ocorrência',555,154,262,29,tamanho=10)
     descricao = str((acompanhamento or {}).get('descricao','') or '').strip()
     if not descricao:
-        descricao = 'Nenhum direcionamento registrado para esta concentração.'
+        descricao = aviso_ficha or 'Ficha localizada sem descrição da ocorrência.'
     descricao_continua = ri7_desenhar_descricao(pdf, descricao)
     return registros, descricao_continua
 
@@ -2966,13 +2982,13 @@ def pdf_relatorio(resumo, associados, territoriais, achados, inicio, fim, raio, 
                 if chave_manual not in vistos:
                     vistos.add(chave_manual)
                     eventos.append(manual)
-            acompanhamento,_,_ = ficha_acompanhamento(
+            acompanhamento,_,aviso_ficha = ficha_acompanhamento(
                 conc,grupo,contexto,incluir_movimentacoes=False)
             mapa = mapa_ficha_farol(conc,grupo,pressao.iloc[:0],contexto,raio_cluster)
             imagem = ri7_imagem_cartografica(mapa,850,675,grupo)
             registros, descricao_continua = ri7_pagina_concentracao(
                 pdf,conc,grupo,eventos,vinculadas,nao,acompanhamento,
-                contexto,pressao,inicio,fim,raio_cluster,imagem)
+                contexto,pressao,inicio,fim,raio_cluster,imagem,aviso_ficha=aviso_ficha)
             terminar_pagina()
             restantes = registros[9:]
             for i in range(0,len(restantes),19):
