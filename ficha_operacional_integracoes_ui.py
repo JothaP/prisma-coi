@@ -41,9 +41,8 @@ def indicadores(bairros,eq,hoje,k,can,automatico=False):
     assinatura=(tuple(sorted(normalizar_bairro(b) for b in bairros)),hoje.isoformat(),tuple(sorted((e["fonte"],e["bairro_chave"],e["alternativa_chave"]) for e in eq)))
     anterior=S.get(k+"_integracao_resultado")
     if anterior and anterior[0][0]!=assinatura[0]:
-        valores=anterior[1].get("pressao",{}).get("valores") or {}
-        f=anterior[1].get("farol",{})
-        if f.get("aplicavel"):valores={**valores,"_dia":f["total"]}
+        valores=S.pop(k+"_aplicados",{})
+        S.pop(k+"_proposta",None)
         for campo,v in valores.items():
             if S.get(k+campo)==v:S[k+campo]="" if campo=="_per" else None
         S.pop(k+"_integracao_resultado",None)
@@ -59,17 +58,35 @@ def indicadores(bairros,eq,hoje,k,can,automatico=False):
                 try:
                     p=consultar_pressao(bairros,eq,hoje)
                     retorno["pressao"]=p
-                    if p["valores"] is not None:
-                        for campo,v in p["valores"].items():S[k+campo]=v
                 except PermissionError: retorno["pressao_erro"]="Sem acesso ao Módulo 1."
                 except Exception: retorno["pressao_erro"]="Fonte de pressão indisponível; valores anteriores preservados."
                 try:
                     f=consultar_farol(bairros,eq,hoje)
                     retorno["farol"]=f
-                    if f["aplicavel"]:S[k+"_dia"]=f["total"]
                 except PermissionError: retorno["farol_erro"]="Sem acesso ao Módulo 3."
                 except Exception: retorno["farol_erro"]="Farol indisponível; valor anterior preservado."
             S[k+"_integracao_resultado"]=(assinatura,retorno)
+            proposta=dict(retorno.get("pressao",{}).get("valores") or {})
+            if retorno.get("farol",{}).get("aplicavel"):
+                proposta["_dia"]=retorno["farol"]["total"]
+            S[k+"_proposta"]=(assinatura,proposta)
+        ass,proposta=S.get(k+"_proposta",(None,{}))
+        if ass==assinatura and proposta and can:
+            nomes={"_dia":"Reclamações do dia","_min":"Menor pressão","_med":"Pressão média","_max":"Maior pressão","_per":"Período"}
+            dif=[{"Indicador":nomes[c],"Atual":str(S.get(k+c)),"Na base":str(v)} for c,v in proposta.items()
+                 if S.get(k+c) not in (None,"",v)]
+            aplicar=not dif
+            if dif:
+                st.dataframe(dif,hide_index=True,width="stretch")
+                a,b=st.columns(2)
+                aplicar=a.button("Aplicar atualização",key=k+"_aceitar",type="primary")
+                if b.button("Manter valores atuais",key=k+"_manter"):
+                    S.pop(k+"_proposta",None)
+                    st.rerun()
+            if aplicar:
+                for campo,v in proposta.items():S[k+campo]=v
+                S[k+"_aplicados"]=proposta
+                S.pop(k+"_proposta",None)
         salvo=S.get(k+"_integracao_resultado")
         if salvo and salvo[0]!=assinatura:
             st.warning("A seleção ou a data mudou. Atualize os indicadores antes de salvar.")
@@ -77,29 +94,32 @@ def indicadores(bairros,eq,hoje,k,can,automatico=False):
             r=salvo[1]
             for fonte in ("pressao","farol"):
                 if fonte+"_erro" in r: st.warning(r[fonte+"_erro"])
-            if "pressao" in r:
-                p=r["pressao"]
-                if p["n"]:
-                    st.caption(f"Módulo 1: {p['n']} aferição(ões) válidas · {p['valores']['_per']}")
-                else: st.warning("Sem aferições válidas nos últimos sete dias. Valores anteriores não substituídos.")
-                if p["sem"]:st.caption("Sem aferição localizada: "+", ".join(p["sem"]))
-                if p["invalidas"]:st.caption(f"{p['invalidas']} medições inválidas descartadas na janela de Teresina.")
-            if "farol" in r:
-                f=r["farol"]
-                st.caption("Farol: última importação "+(f["atualizado"] or "não informada"))
-                if f["aplicavel"]:
-                    st.caption(f"{f['total']} O.S. distintas do dia localizadas na base.")
-                    if f.get("cobertura_incerta"):
-                        st.warning("Quantidade localizada preenchida; registros incompletos podem afetar a cobertura. Revise o total antes de salvar.")
-                else:
-                    st.warning(f"{f['total']} O.S. localizadas (total não confirmado). Valor anterior preservado.")
-                    if not f["fresco"]:st.caption("Não há confirmação de importação no dia.")
-                    if f["sem"]:st.caption("Bairros não encontrados na base disponível: "+", ".join(f["sem"]))
-                    if f.get("cobertura_incerta") and not f["total"]:st.caption("Zero não confirmado: há registros incompletos que podem pertencer à região.")
-                if f.get("sem_id") or f.get("sem_bairro") or f.get("sem_data"):
-                    st.caption(f"Qualidade da base de Teresina: {f.get('sem_id',0)} registro(s) do dia sem O.S., "
-                        f"{f.get('sem_bairro',0)} sem bairro e {f.get('sem_data',0)} com data inválida. "
-                        "Registros não identificáveis foram desconsiderados.")
+            if r.get("pressao",{}).get("sem") or r.get("farol",{}).get("cobertura_incerta") or ("farol" in r and not r["farol"]["aplicavel"]):
+                st.warning("Cobertura parcial ou não confirmada. Confira os detalhes das fontes.")
+            with st.expander("Detalhes das fontes",expanded=False):
+                if "pressao" in r:
+                    p=r["pressao"]
+                    if p["n"]:
+                        st.caption(f"Módulo 1: {p['n']} aferição(ões) válidas · {p['valores']['_per']}")
+                    else: st.warning("Sem aferições válidas nos últimos sete dias. Valores anteriores não substituídos.")
+                    if p["sem"]:st.caption("Sem aferição localizada: "+", ".join(p["sem"]))
+                    if p["invalidas"]:st.caption(f"{p['invalidas']} medições inválidas descartadas na janela de Teresina.")
+                if "farol" in r:
+                    f=r["farol"]
+                    st.caption("Farol: última importação "+(f["atualizado"] or "não informada"))
+                    if f["aplicavel"]:
+                        st.caption(f"{f['total']} O.S. distintas do dia localizadas na base.")
+                        if f.get("cobertura_incerta"):
+                            st.warning("Quantidade localizada na base; registros incompletos podem afetar a cobertura. Revise o total antes de salvar.")
+                    else:
+                        st.warning(f"{f['total']} O.S. localizadas (total não confirmado). Valor anterior preservado.")
+                        if not f["fresco"]:st.caption("Não há confirmação de importação no dia.")
+                        if f["sem"]:st.caption("Bairros não encontrados na base disponível: "+", ".join(f["sem"]))
+                        if f.get("cobertura_incerta") and not f["total"]:st.caption("Zero não confirmado: há registros incompletos que podem pertencer à região.")
+                    if f.get("sem_id") or f.get("sem_bairro") or f.get("sem_data"):
+                        st.caption(f"Qualidade da base de Teresina: {f.get('sem_id',0)} registro(s) do dia sem O.S., "
+                            f"{f.get('sem_bairro',0)} sem bairro e {f.get('sem_data',0)} com data inválida. "
+                            "Registros não identificáveis foram desconsiderados.")
 
 def seletor_ativos(bairros,eq,k,can,anteriores):
     S=st.session_state

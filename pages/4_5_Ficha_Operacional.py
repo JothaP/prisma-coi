@@ -33,10 +33,14 @@ exigir_acesso_modulo("4")
 st.markdown("""
 <style>
 [data-testid="stSidebarNav"]{display:none}
-.fo-hero{position:relative;isolation:isolate;overflow:hidden;background:linear-gradient(110deg,#0027BD 0%,#2758C5 58%,#9DEEE7 100%);padding:25px 32px;border-radius:18px;color:white;margin-bottom:20px;box-shadow:0 8px 25px #0027bd16}
+.fo-hero{position:relative;isolation:isolate;overflow:hidden;background:linear-gradient(110deg,#0027BD 0%,#2758C5 58%,#9DEEE7 100%);padding:15px 24px;border-radius:18px;color:white;margin-bottom:12px;box-shadow:0 8px 25px #0027bd16}
 .fo-hero:after{content:"";position:absolute;z-index:-1;right:-125px;top:-170px;width:430px;height:430px;border:26px solid #ffffff30;border-radius:50%;box-shadow:0 0 0 30px #ffffff15,0 0 0 60px #ffffff20}
-.fo-hero h1{color:white;font-size:2rem;margin:5px 0}
+.fo-hero h1{color:white;font-size:1.65rem;margin:2px 0}
 .fo-hero p{color:white;margin:0}
+[class*="st-key-fo_linha_"]{padding:5px 8px;border-bottom:1px solid #8b9ea630;border-radius:7px}
+[class*="st-key-fo_linha_"]:hover{background:#5795ec12}
+@keyframes focoFo{from{background:#71c7fb55}to{background:transparent}}
+[class*="st-key-fo_linha_foco"]{animation:focoFo 5s ease-out}
 </style><div class="fo-hero"><p>CONTROLE OPERACIONAL · MÓDULO 4.5</p>
 <h1>Ficha operacional</h1><p>Acompanhamento de Pontos Críticos | Abastecimento de Água</p></div>
 """,unsafe_allow_html=True)
@@ -81,7 +85,7 @@ def save(payload,action,current=None,focus=None,fechar=None):
         if fechar:
             S.pop(fechar,None)
             S.pop(fechar+"_draft",None)
-            if aba_editor(fechar):S["fo_nav_destino"]=aba_editor(fechar)
+            if aba_editor(fechar):S["fo_nav_destino"]=aba_retorno(fechar)
         if focus:
             S["fo_nav_destino"]=ABAS[1] if focus[0]=="fichas" else ABAS[0]
         select_row(row,aviso)
@@ -185,7 +189,19 @@ def mostrar_historico_registro(row,rid,collection,k):
             "Campos alterados":", ".join(HISTORY_LABELS.get(c,c) for c in e["campos"])} for e in entries]),
             hide_index=True,use_container_width=True)
         ver=st.selectbox("Consultar dados da revisão",[e["revisao"] for e in entries],key=k+"_history_rev")
-        record=next(e["registro"] for e in entries if e["revisao"]==ver)
+        idx=next(i for i,e in enumerate(entries) if e["revisao"]==ver)
+        record=entries[idx]["registro"]
+        if record and idx+1<len(entries) and entries[idx+1]["registro"]:
+            sec="resumo" if collection=="resumos" else "detalhes"
+            def campos(x):
+                return {"Bairros":x["bairro"],**x[sec],"Sincronização":x.get("integracao",{})}
+            antes=campos(entries[idx+1]["registro"])
+            depois=campos(record)
+            dif=[{"Campo":HISTORY_LABELS.get(c,c),"Anterior":str(antes.get(c,"—")),"Nesta revisão":str(depois.get(c,"—"))}
+                 for c in sorted(set(antes)|set(depois)) if antes.get(c)!=depois.get(c)]
+            if dif:
+                st.markdown("**Alterações em relação à revisão anterior**")
+                st.dataframe(dif,hide_index=True,width="stretch")
         if record is None: st.caption("Registro removido nesta revisão.")
         else:
             st.caption(record["bairro"]+" — somente leitura")
@@ -310,8 +326,10 @@ def concluir_navegacao(pedido,chaves):
         return
     limpar_editores(chaves)
     S.pop("fo_nav_pendente",None)
+    if tipo=="sequencia":
+        abrir_editor(pedido["chave"],pedido["rid"])
     if tipo=="fechar":
-        aba=aba_editor(pedido["chave"])
+        aba=aba_retorno(pedido["chave"])
         if aba:S["fo_nav_destino"]=aba
     elif tipo=="pagina":
         st.switch_page(pedido["pagina"])
@@ -327,7 +345,7 @@ def concluir_navegacao(pedido,chaves):
     st.rerun()
 
 def contexto_navegacao(pedido,prefixo):
-    chaves=[pedido["chave"]] if pedido["tipo"]=="fechar" else editores_do_projeto(prefixo)
+    chaves=[pedido["chave"]] if pedido["tipo"] in ("fechar","sequencia") else editores_do_projeto(prefixo)
     return chaves,rascunhos_pendentes(S,chaves)
 
 def salvar_rascunhos_navegacao(pedido,chaves,rascunhos,projeto,anterior):
@@ -514,51 +532,88 @@ def fechar_editor(chave,prefixo=None):
     if aba_editor(chave):S["fo_nav_destino"]=aba_editor(chave)
     st.rerun()
 
+def aba_retorno(chave):
+    if chave==detail_editor and S.pop(chave+"_origem",None):
+        return ABAS[0]
+    return aba_editor(chave)
+
+def ir_ficha(resumo,destino,ids):
+    S[detail_editor+"_origem"]=resumo["id"]
+    S[detail_editor+"_sequencia"]=ids
+    S[detail_editor+"_inicial"]=resumo["bairros"] if not destino else []
+    S[summary_editor+"_foco"]=resumo["id"]
+    if detail_editor in S:
+        pedir_navegacao("sequencia",chave=detail_editor,rid=destino)
+    else:
+        abrir_editor(detail_editor,destino)
+
+def linha(chave,registro):
+    foco=S.get(chave+"_foco")==registro["id"]
+    if foco:
+        S.pop(chave+"_foco",None)
+    tag="foco" if foco else "normal"
+    return st.container(key="fo_linha_"+tag+"_"+chave+"_"+registro["id"],gap="xxsmall")
+
 def lista_registros(lista,colecao,chave,consulta,grupo=""):
     """Lista compacta, uma ação direta por registro; páginas de 12 linhas."""
     import math
     total=max(1,math.ceil(len(lista)/12))
     pgkey=lista_prefix+"_"+colecao+"_pag"+("_"+grupo if grupo else "")
     lembrar_widget(pgkey,1)
+    if S.get(pgkey+"_consulta")!=consulta:
+        S[pgkey+"_consulta"]=consulta
+        S[pgkey]=1
     if S[pgkey]>total:S[pgkey]=total
     pg=st.number_input("Página da lista"+(" · "+grupo if grupo else ""),min_value=1,max_value=total,step=1,key=pgkey,disabled=total==1) if total>1 else 1
     memorizar_widget(pgkey,pg)
     if not lista:
         st.caption("Nenhum registro encontrado.");return
     if colecao=="resumos":
-        h=st.columns([3,2,4,2,1.3])
+        h=st.columns([3,2,4,2,1.8])
         for c,l in zip(h,["Bairros","Status","Atividades","Atualização","Ações"]):c.markdown("**"+l+"**")
         for r in lista[(pg-1)*12:pg*12]:
-            sr=r["resumo"]; a,b,c,d,e=st.columns([3,2,4,2,1.3],vertical_alignment="center")
-            a.write(r["bairro"])
-            cor={"Pendente":"🔴","Em andamento":"🔵","Concluído":"🟢"}.get(sr["status"],"⚪")
-            b.write(cor+" "+(sr["status"] or "Não informado"))
-            itens=atividades_edicao(r)
-            abertas,concluidas=separar_atividades(itens)
-            for atividade in abertas:
-                sinal={"Pendente":"🔴","Em andamento":"🔵","Não informado":"⚪"}[atividade["status"]]
-                c.text(f"{sinal} {atividade['descricao']} ({atividade['status']})")
-            if concluidas:
-                # Popover compacto, sem expansores aninhados nos grupos de status.
-                with c.popover("🟢 "+rotulo_concluidas(len(concluidas))):
-                    for atividade in concluidas:st.text("✓ "+atividade["descricao"])
-            if not itens:c.caption("Sem atividades")
-            d.caption(sr["data_atualizacao"] or "Sem data")
-            if e.button("Editar" if allowed("editar") else "Consultar",key=chave+"_open_"+r["id"],use_container_width=True):
-                abrir_editor(chave,r["id"])
-            st.divider()
+            with linha(chave,r):
+                sr=r["resumo"]; a,b,c,d,e=st.columns([3,2,4,2,1.8],vertical_alignment="center")
+                a.write(r["bairro"])
+                cor={"Pendente":"🔴","Em andamento":"🔵","Concluído":"🟢"}.get(sr["status"],"⚪")
+                b.badge(sr["status"] or "Não informado",color={"🔴":"red","🔵":"blue","🟢":"green"}.get(cor,"gray"))
+                itens=atividades_edicao(r)
+                abertas,concluidas=separar_atividades(itens)
+                for atividade in abertas:
+                    sinal={"Pendente":"🔴","Em andamento":"🔵","Não informado":"⚪"}[atividade["status"]]
+                    c.text(f"{sinal} {atividade['descricao']} ({atividade['status']})")
+                if concluidas:
+                    # Popover compacto, sem expansores aninhados nos grupos de status.
+                    with c.popover("🟢 "+rotulo_concluidas(len(concluidas))):
+                        for atividade in concluidas:st.text("✓ "+atividade["descricao"])
+                if not itens:c.caption("Sem atividades")
+                d.caption(sr["data_atualizacao"] or "Sem data")
+                if e.button("Editar" if allowed("editar") else "Consultar",key=chave+"_open_"+r["id"],use_container_width=True):
+                    abrir_editor(chave,r["id"])
+                relacionados=fichas_dos_bairros([r],records,[r["id"]])
+                if len(relacionados)>1:
+                    with e.popover("Fichas",icon=":material/folder_open:"):
+                        for fid in relacionados:
+                            if st.button(names[fid],key=chave+"_atalho_"+r["id"]+fid):
+                                ir_ficha(r,fid,relacionados)
+                elif relacionados or allowed("criar"):
+                    if e.button("Ficha" if relacionados else "Criar ficha",icon=":material/description:",key=chave+"_atalho_"+r["id"],use_container_width=True):
+                        ir_ficha(r,relacionados[0] if relacionados else "",relacionados)
     else:
         h=st.columns([4,2,2,1.4])
         for c,l in zip(h,["Bairros","Área","Atualização","Ações"]):c.markdown("**"+l+"**")
         for r in lista[(pg-1)*12:pg*12]:
-            d=r["detalhes"];a,b,c,e=st.columns([4,2,2,1.4],vertical_alignment="center")
-            a.write(r["bairro"]);b.caption(d["area_abrangencia"] or "Não informada")
-            c.caption(d["data_atualizacao"] or "Sem data")
-            if p.get("sincronizar") or r.get("integracao"):
-                a.caption(" · ".join(FONTES[f]+" "+estado_fonte(r,f,hoje_fmt) for f in FONTES))
-            if e.button("Editar" if allowed("editar") else "Consultar",key=chave+"_open_"+r["id"],use_container_width=True):
-                abrir_editor(chave,r["id"])
-            st.divider()
+            with linha(chave,r):
+                d=r["detalhes"];a,b,c,e=st.columns([4,2,2,1.4],vertical_alignment="center")
+                a.write(r["bairro"]);b.caption(d["area_abrangencia"] or "Não informada")
+                c.caption(d["data_atualizacao"] or "Sem data")
+                if p.get("sincronizar") or r.get("integracao"):
+                    a.caption(" · ".join(FONTES[f]+" "+estado_fonte(r,f,hoje_fmt) for f in FONTES))
+                if e.button("Editar" if allowed("editar") else "Consultar",key=chave+"_open_"+r["id"],use_container_width=True):
+                    S[chave+"_sequencia"]=[x["id"] for x in lista]
+                    S.pop(chave+"_origem",None)
+                    S[chave+"_foco"]=r["id"]
+                    abrir_editor(chave,r["id"])
 
 summary_editor=prefix+"_resumos_editor"
 detail_editor=prefix+"_fichas_editor"
@@ -642,17 +697,27 @@ def editar_resumo(rid):
                     try:save(delete_record(p,rid,"resumos"),"excluir",row,fechar=summary_editor)
                     except ValidationError as e:notice(e)
 
-with tab_summary:
+def grupos_visiveis(filtro):
+    for status,_,_ in GRUPOS_RESUMO:
+        chave=lista_prefix+"_grupo_"+status
+        S[chave]=S[chave+"_mem"]=filtro in ("Todos",status)
+
+if tab_summary.open:
+  with tab_summary:
     a,b=st.columns([4,1.4],vertical_alignment="center")
     a.subheader("Panorama das áreas em acompanhamento")
     if b.button("＋ Novo acompanhamento",key=summary_editor+"_new",disabled=not allowed("criar"),type="primary",use_container_width=True):
         abrir_editor(summary_editor,"")
     cols=st.columns(4)
-    cols[0].metric("Total",len(resumos))
-    for col,sit in zip(cols[1:],STATUS_OPTIONS):col.metric(sit,sum(r["resumo"]["status"]==sit for r in resumos))
+    for col,(status,rotulo,icone) in zip(cols,[("Todos","Total",""),*GRUPOS_RESUMO[:3]]):
+        n=len(resumos) if status=="Todos" else sum(r["resumo"]["status"]==status for r in resumos)
+        col.button(f"{icone} {rotulo} · {n}",key=lista_prefix+"_ver_"+status,on_click=grupos_visiveis,args=(status,),use_container_width=True)
+    pesquisa,expandir,recolher=st.columns([4,1.4,1.4],vertical_alignment="bottom")
+    expandir.button("Expandir todos",on_click=grupos_visiveis,args=("Todos",),icon=":material/unfold_more:")
+    recolher.button("Recolher todos",on_click=grupos_visiveis,args=("Nenhum",),icon=":material/unfold_less:")
     busca_key=lista_prefix+"_summary_search"
     lembrar_widget(busca_key,"")
-    busca=memorizar_widget(busca_key,st.text_input("Pesquisar acompanhamentos por bairro",key=busca_key))
+    busca=memorizar_widget(busca_key,pesquisa.text_input("Pesquisar acompanhamentos por bairro",key=busca_key))
     visiveis=[r for r in sorted_records(resumos) if not busca or bairro_key(busca) in bairro_key(r["bairro"])]
     grupos=agrupar_acompanhamentos(visiveis)
     totais=agrupar_acompanhamentos(resumos)
@@ -660,14 +725,17 @@ with tab_summary:
     for situacao,rotulo,icone in GRUPOS_RESUMO:
         registros_grupo=grupos[situacao]
         if situacao=="Não informado" and not totais[situacao]:continue
-        chave_grupo=lista_prefix+"_grupo_"+situacao
-        aberto_padrao=situacao in ("Pendente","Em andamento","Não informado")
+        if busca and not registros_grupo:continue
+        chave_grupo=lista_prefix+"_grupo_"+situacao+("_busca" if busca else "")
+        aberto_padrao=bool(busca) or situacao=="Pendente"
+        if busca and S.get(chave_grupo+"_texto")!=busca:
+            S[chave_grupo+"_texto"]=busca
+            S[chave_grupo]=True
         lembrar_widget(chave_grupo,aberto_padrao)
         quantidade=str(len(registros_grupo)) if not busca else f"{len(registros_grupo)} de {len(totais[situacao])}"
         grupo=st.expander(f"{icone} {rotulo} ({quantidade})",expanded=aberto_padrao,key=chave_grupo,on_change="rerun")
         memorizar_widget(chave_grupo,S.get(chave_grupo,aberto_padrao))
-        # Mantém os widgets de edição acessíveis ao AppTest e o estado nativo
-        # da seção; fechada, somente o cabeçalho aparece no navegador.
+        if not grupo.open:continue
         with grupo:
             lista_registros(registros_grupo,"resumos",summary_editor,busca,grupo=situacao)
 
@@ -692,11 +760,13 @@ def editar_equivalencias():
         S.pop(prefix+"_equiv_cache",None)
         fechar_editor(territorio_dialog)
 
-with tab_detail:
+if tab_detail.open or detail_editor in S:
+  with tab_detail:
     if detail_editor not in S:
         a,b,c=st.columns([3,1.5,1.5],vertical_alignment="center")
         a.subheader("Fichas detalhadas")
         if b.button("＋ Nova ficha",key=detail_editor+"_new",disabled=not allowed("criar"),type="primary",use_container_width=True):
+            for suffix in ("_origem","_inicial","_sequencia"):S.pop(detail_editor+suffix,None)
             abrir_editor(detail_editor,"")
         if c.button("Configurações territoriais",key=territorio_dialog+"_open",use_container_width=True):
             abrir_editor(territorio_dialog,"")
@@ -728,146 +798,172 @@ with tab_detail:
         filtro=memorizar_widget(filtro_key,b.selectbox("Atualização",["Todas","Atualizadas hoje","A revisar"],key=filtro_key))
         fichas_visiveis=[r for r in sorted(records,key=lambda r:bairro_key(r["bairro"])) if (not busca_ficha or bairro_key(busca_ficha) in bairro_key(r["bairro"])) and
             (filtro=="Todas" or (r["detalhes"]["data_atualizacao"]==hoje_fmt)==(filtro=="Atualizadas hoje"))]
-        lista_registros(fichas_visiveis,"fichas",detail_editor,busca_ficha)
+        lista_registros(fichas_visiveis,"fichas",detail_editor,(busca_ficha,filtro))
     else:
         rid=S[detail_editor]
-        r=find_record(p,rid) if rid else {"bairro":"","bairros":[],"detalhes":{}}
+        r=find_record(p,rid) if rid else {"bairro":"","bairros":S.get(detail_editor+"_inicial",[]),"detalhes":{}}
         d=r["detalhes"]
         dk=record_key(prefix,"fichas",r,rid)
         can=allowed("editar" if rid else "criar")
         equivalencias=carregar_equivalencias_sessao(prefix+"_equiv")
         with st.container(border=True):
-            st.subheader("Editando: "+r["bairro"] if rid else "Nova ficha detalhada")
+            st.subheader(r["bairro"] if rid else "Nova ficha detalhada")
             topo=st.container()
             integracao=dict(r.get("integracao",{}))
             if p.get("sincronizar") or integracao:
                 st.caption(" · ".join(FONTES[f]+" "+estado_fonte(r,f,data_str(hoje_operacional())) for f in FONTES))
             protegidas=[f for f,c in zip(FONTES,st.columns(2)) if c.checkbox("Proteger "+FONTES[f].lower()+" de importações",value=f in integracao.get("proteger",[]),key=dk+"_lock_"+f,disabled=not can)]
-            st.markdown("#### 1. Caracterização da região")
-            selecionados=selecionar_bairros(r,dk,can,"Bairros desta ficha técnica, independentes dos acompanhamentos do Resumo Geral.",catalogo,catalogo_ok)
-            if len(selecionados)>1:
-                st.caption("As informações técnicas abaixo serão compartilhadas pelos bairros selecionados.")
-            localidades=st.text_area("Localidades abrangidas",d.get("localidades",""),key=dk+"_loc",disabled=not can)
-            c1,c3=st.columns(2)
-            c2,c4=st.columns(2)
-            with c1: area=choose("Área de abrangência",AREA_OPTIONS,d.get("area_abrangencia"),dk+"_area",not can)
-            with c2:
-                eco_key=dk+"_eco"
-                selection_key=dk+"_eco_selection"
-                assinatura=tuple(sorted({normalizar_bairro(n) for n in selecionados}))
-                anterior=tuple(sorted({normalizar_bairro(n) for n in r.get("bairros",[])}))
-                assinatura_anterior=S.get(selection_key,anterior)
-                mudou=assinatura!=assinatura_anterior
-                estimativa=None
-                ausentes=()
-                erro_base=False
-                resultado=None
-                mapa={}
-                mapa_assinatura=()
-                if selecionados and can:
-                    try:
-                        resultado=consultar_economias(selecionados,equivalencias=equivalencias)
-                        if resultado["ausentes"]:
-                            # As associações são escolhas explícitas, nunca aproximações automáticas.
-                            with st.expander("Relacionar bairros com nomes diferentes na base"):
-                                st.caption("Selecione os nomes cadastrais equivalentes. Não use o total de um bairro inteiro para uma subdivisão.")
-                                for nome in resultado["ausentes"]:
-                                    chave=normalizar_bairro(nome)
-                                    opcoes=resultado["opcoes"]
-                                    chave_widget=dk+"_alias_"+hashlib.sha256(chave.encode()).hexdigest()[:16]
-                                    sugestoes=resultado["sugestoes"].get(nome,[])
-                                    ordenadas=sugestoes+[n for n in opcoes if n not in sugestoes]
-                                    escolhidos=st.multiselect("Correspondência de "+nome,ordenadas,
-                                        key=chave_widget,format_func=str.upper,placeholder="Selecionar nome na base")
-                                    if escolhidos:
-                                        mapa[chave]=escolhidos
-                                        if len(escolhidos)==1 and allowed("editar"):
-                                            confirmar_alias=st.checkbox("Mesmo território, sem relação de subdivisão",key=chave_widget+"_confirmar")
-                                            if st.button("Gravar equivalência de "+nome,key=chave_widget+"_persistir",disabled=not confirmar_alias):
-                                                try:
-                                                    salvar_equivalencia("matriculas",nome,escolhidos[0])
-                                                    S.pop(prefix+"_equiv_cache",None)
-                                                    st.success("Equivalência permanente registrada.")
-                                                except (ValueError,PermissionError) as exc: st.warning(str(exc))
-                                                except Exception: st.warning("Não foi possível gravar a equivalência. Confira se já existe.")
-                            if mapa:
-                                resultado=consultar_economias(selecionados,mapa,equivalencias=equivalencias)
-                        estimativa,ausentes=resultado["total"],resultado["ausentes"]
-                        mapa_assinatura=tuple(sorted((k,tuple(sorted(v))) for k,v in mapa.items()))
-                    except Exception: erro_base=True
-                map_key=dk+"_eco_map_signature"
-                mudou=mudou or mapa_assinatura!=S.get(map_key,())
-                S[map_key]=mapa_assinatura
-                # A edição de uma ficha mantém os valores já salvos, até mudar a seleção.
-                if eco_key not in S or mudou:
-                    if mudou or (not rid and selecionados) or d.get("economias_ativas") is None:
-                        S[eco_key]=estimativa
-                    else:
-                        S[eco_key]=d.get("economias_ativas")
-                S[selection_key]=assinatura
-                econ=st.number_input("Economias Ativas (aproximado)",min_value=0,value=None,
-                    step=1,key=eco_key,disabled=not can,
-                    help="Estimativa baseada nas matrículas distintas do cadastro. Pode ser ajustada manualmente.")
-                if estimativa is not None:
-                    st.caption("Base de matrículas: "+f"{estimativa:,}".replace(",",".")+" ligações distintas.")
-                    st.button("Usar valor da base",key=dk+"_eco_recalc",disabled=not can,
-                        on_click=lambda: S.__setitem__(eco_key,estimativa))
-                    if resultado:
-                        eq_exibidas=[nome+" → "+", ".join(n.upper() for n in nomes)
-                            for nome,nomes in resultado["correspondencias"].items()
-                            if len(nomes)!=1 or normalizar_bairro(nome)!=nomes[0]]
-                        if eq_exibidas:
-                            with st.expander("Correspondências utilizadas"):
-                                for eq in eq_exibidas: st.caption(eq)
-                elif erro_base:
-                    st.warning("Base de matrículas indisponível. Informe o valor manualmente, se conhecido.")
-                elif ausentes:
-                    st.warning("Sem correspondência: "+", ".join(ausentes)+". Relacione os nomes na base ou informe o valor manualmente.")
-                    if resultado and resultado["parcial"] is not None:
-                        st.caption("Total parcial dos bairros encontrados: "+f'{resultado["parcial"]:,}'.replace(",",".")+
-                            ". Não foi usado como total completo.")
-            with c3: tipo=choose("Tipo de abastecimento",SUPPLY_OPTIONS,d.get("tipo_abastecimento"),dk+"_tipo",not can)
-            with c4: dt=calendario("Atualização da ficha",d.get("data_atualizacao",""),dk+"_dt",novo=not rid,disabled=not can)
-            st.divider()
-            st.markdown("#### 2. Indicadores operacionais")
-            indicadores(selecionados,equivalencias,hoje_operacional(),dk,can,automatico=not rid)
-            econ=S.get(eco_key,econ)
-            for sufixo,campo in (("_dia","reclamacoes_dia"),("_med","pressao_media"),("_min","pressao_minima"),("_max","pressao_maxima"),("_per","periodo_afericoes")):
-                if dk+sufixo not in S:S[dk+sufixo]=d.get(campo,"" if sufixo=="_per" else None)
-            a,b=st.columns(2)
-            with a: dia=st.number_input("Reclamações do Dia",min_value=0,value=None,step=1,key=dk+"_dia",disabled=not can)
-            with b: mes=st.number_input("Reclamações Mensais",min_value=0,value=d.get("reclamacoes_mensais"),step=1,key=dk+"_mes",disabled=not can)
-            st.markdown("**Pressões (mca)**")
-            a,b,c,e=st.columns(4)
-            with a: media=st.number_input("Média",value=None,step=0.1,format="%.2f",key=dk+"_med",disabled=not can)
-            with b: minima=st.number_input("Menor",value=None,step=0.1,format="%.2f",key=dk+"_min",disabled=not can)
-            with c: maxima=st.number_input("Maior",value=None,step=0.1,format="%.2f",key=dk+"_max",disabled=not can)
-            with e:
+            with st.expander("1. Caracterização da região",expanded=not rid):
+                selecionados=selecionar_bairros(r,dk,can,"Bairros desta ficha técnica, independentes dos acompanhamentos do Resumo Geral.",catalogo,catalogo_ok)
+                if len(selecionados)>1:
+                    st.caption("As informações técnicas abaixo serão compartilhadas pelos bairros selecionados.")
+                localidades=st.text_area("Localidades abrangidas",d.get("localidades",""),key=dk+"_loc",disabled=not can)
+                c1,c3=st.columns(2)
+                c2,c4=st.columns(2)
+                with c1: area=choose("Área de abrangência",AREA_OPTIONS,d.get("area_abrangencia"),dk+"_area",not can)
+                with c2:
+                    eco_key=dk+"_eco"
+                    selection_key=dk+"_eco_selection"
+                    assinatura=tuple(sorted({normalizar_bairro(n) for n in selecionados}))
+                    anterior=tuple(sorted({normalizar_bairro(n) for n in r.get("bairros",[])}))
+                    assinatura_anterior=S.get(selection_key,anterior)
+                    mudou=assinatura!=assinatura_anterior
+                    estimativa=None
+                    ausentes=()
+                    erro_base=False
+                    resultado=None
+                    mapa={}
+                    mapa_assinatura=()
+                    if selecionados and can:
+                        try:
+                            resultado=consultar_economias(selecionados,equivalencias=equivalencias)
+                            if resultado["ausentes"]:
+                                # As associações são escolhas explícitas, nunca aproximações automáticas.
+                                with st.expander("Relacionar bairros com nomes diferentes na base"):
+                                    st.caption("Selecione os nomes cadastrais equivalentes. Não use o total de um bairro inteiro para uma subdivisão.")
+                                    for nome in resultado["ausentes"]:
+                                        chave=normalizar_bairro(nome)
+                                        opcoes=resultado["opcoes"]
+                                        chave_widget=dk+"_alias_"+hashlib.sha256(chave.encode()).hexdigest()[:16]
+                                        sugestoes=resultado["sugestoes"].get(nome,[])
+                                        ordenadas=sugestoes+[n for n in opcoes if n not in sugestoes]
+                                        escolhidos=st.multiselect("Correspondência de "+nome,ordenadas,
+                                            key=chave_widget,format_func=str.upper,placeholder="Selecionar nome na base")
+                                        if escolhidos:
+                                            mapa[chave]=escolhidos
+                                            if len(escolhidos)==1 and allowed("editar"):
+                                                confirmar_alias=st.checkbox("Mesmo território, sem relação de subdivisão",key=chave_widget+"_confirmar")
+                                                if st.button("Gravar equivalência de "+nome,key=chave_widget+"_persistir",disabled=not confirmar_alias):
+                                                    try:
+                                                        salvar_equivalencia("matriculas",nome,escolhidos[0])
+                                                        S.pop(prefix+"_equiv_cache",None)
+                                                        st.success("Equivalência permanente registrada.")
+                                                    except (ValueError,PermissionError) as exc: st.warning(str(exc))
+                                                    except Exception: st.warning("Não foi possível gravar a equivalência. Confira se já existe.")
+                                if mapa:
+                                    resultado=consultar_economias(selecionados,mapa,equivalencias=equivalencias)
+                            estimativa,ausentes=resultado["total"],resultado["ausentes"]
+                            mapa_assinatura=tuple(sorted((k,tuple(sorted(v))) for k,v in mapa.items()))
+                        except Exception: erro_base=True
+                    map_key=dk+"_eco_map_signature"
+                    mudou=mudou or mapa_assinatura!=S.get(map_key,())
+                    S[map_key]=mapa_assinatura
+                    # A edição de uma ficha mantém os valores já salvos, até mudar a seleção.
+                    if eco_key not in S or mudou:
+                        if mudou or (not rid and selecionados) or d.get("economias_ativas") is None:
+                            S[eco_key]=estimativa
+                        else:
+                            S[eco_key]=d.get("economias_ativas")
+                    S[selection_key]=assinatura
+                    econ=st.number_input("Economias Ativas (aproximado)",min_value=0,value=None,
+                        step=1,key=eco_key,disabled=not can,
+                        help="Estimativa baseada nas matrículas distintas do cadastro. Pode ser ajustada manualmente.")
+                    if estimativa is not None:
+                        st.caption("Base de matrículas: "+f"{estimativa:,}".replace(",",".")+" ligações distintas.")
+                        st.button("Usar valor da base",key=dk+"_eco_recalc",disabled=not can,
+                            on_click=lambda: S.__setitem__(eco_key,estimativa))
+                        if resultado:
+                            eq_exibidas=[nome+" → "+", ".join(n.upper() for n in nomes)
+                                for nome,nomes in resultado["correspondencias"].items()
+                                if len(nomes)!=1 or normalizar_bairro(nome)!=nomes[0]]
+                            if eq_exibidas:
+                                with st.expander("Correspondências utilizadas"):
+                                    for eq in eq_exibidas: st.caption(eq)
+                    elif erro_base:
+                        st.warning("Base de matrículas indisponível. Informe o valor manualmente, se conhecido.")
+                    elif ausentes:
+                        st.warning("Sem correspondência: "+", ".join(ausentes)+". Relacione os nomes na base ou informe o valor manualmente.")
+                        if resultado and resultado["parcial"] is not None:
+                            st.caption("Total parcial dos bairros encontrados: "+f'{resultado["parcial"]:,}'.replace(",",".")+
+                                ". Não foi usado como total completo.")
+                with c3: tipo=choose("Tipo de abastecimento",SUPPLY_OPTIONS,d.get("tipo_abastecimento"),dk+"_tipo",not can)
+                with c4: dt=calendario("Atualização da ficha",d.get("data_atualizacao",""),dk+"_dt",novo=not rid,disabled=not can)
+            with st.expander("2. Indicadores operacionais",expanded=True):
+                indicadores(selecionados,equivalencias,hoje_operacional(),dk,can,automatico=not rid)
+                econ=S.get(eco_key,econ)
+                for sufixo,campo in (("_dia","reclamacoes_dia"),("_med","pressao_media"),("_min","pressao_minima"),("_max","pressao_maxima"),("_per","periodo_afericoes")):
+                    if dk+sufixo not in S:S[dk+sufixo]=d.get(campo,"" if sufixo=="_per" else None)
+                a,b=st.columns(2)
+                with a: dia=st.number_input("Reclamações do Dia",min_value=0,value=None,step=1,key=dk+"_dia",disabled=not can)
+                with b: mes=st.number_input("Reclamações Mensais",min_value=0,value=d.get("reclamacoes_mensais"),step=1,key=dk+"_mes",disabled=not can)
+                st.markdown("**Pressões (mca)**")
+                b,a,c=st.columns(3)
+                with a: media=st.number_input("Média",value=None,step=0.1,format="%.2f",key=dk+"_med",disabled=not can)
+                with b: minima=st.number_input("Menor",value=None,step=0.1,format="%.2f",key=dk+"_min",disabled=not can)
+                with c: maxima=st.number_input("Maior",value=None,step=0.1,format="%.2f",key=dk+"_max",disabled=not can)
                 periodo=st.text_input("Período das aferições",key=dk+"_per",disabled=not can)
-            with st.expander("Selecionar período das aferições no calendário"):
-                intervalo=st.date_input("Início e fim",value=(),format="DD/MM/YYYY",key=dk+"_intervalo",disabled=not can)
-                def aplicar_periodo():
-                    v=S.get(dk+"_intervalo",())
-                    if len(v)==2: S[dk+"_per"]=data_str(v[0])+" a "+data_str(v[1])
-                st.button("Aplicar período",key=dk+"_apply_period",disabled=not can or len(intervalo)!=2,on_click=aplicar_periodo)
-            st.divider()
-            st.markdown("#### 3. Ativos na região")
-            st.caption("Use + para adicionar e selecione linhas para removê-las. Informe a data apenas quando a verificação for realizada.")
-            cols=["ativo","verificado","data_verificacao"]
-            base_ativos,editor_key=seletor_ativos(selecionados,equivalencias,dk,can,d.get("ativos",[]))
-            tabela_ativos=pd.DataFrame(base_ativos,columns=cols)
-            tabela_ativos["ativo"]=tabela_ativos["ativo"].astype("string")
-            tabela_ativos["verificado"]=tabela_ativos["verificado"].astype("string")
-            tabela_ativos["data_verificacao"]=pd.Series([data_obj(v) for v in tabela_ativos["data_verificacao"]],dtype=pd.ArrowDtype(pa.date32()))
-            ativos=st.data_editor(tabela_ativos,
-                num_rows="dynamic",hide_index=True,use_container_width=True,key=editor_key,disabled=not can,
-                column_config={"ativo":st.column_config.TextColumn("Ativo / identificação",width="large"),
-                    "verificado":st.column_config.SelectboxColumn("Verificação realizada?",options=["Sim","Não"]),
-                    "data_verificacao":st.column_config.DateColumn("Data da verificação",format="DD/MM/YYYY")})
-            S[dk+"_ativos_rascunho"]=[{k:("" if pd.isna(v) else (data_str(v) if k=="data_verificacao" else str(v))) for k,v in a.items()} for a in ativos.to_dict("records")]
-            st.divider()
-            st.markdown("#### 4. Observações operacionais")
-            obs=st.text_area("Observações operacionais",d.get("observacoes",""),height=120,key=dk+"_obs",disabled=not can)
+                with st.expander("Selecionar período das aferições no calendário"):
+                    intervalo=st.date_input("Início e fim",value=(),format="DD/MM/YYYY",key=dk+"_intervalo",disabled=not can)
+                    def aplicar_periodo():
+                        v=S.get(dk+"_intervalo",())
+                        if len(v)==2: S[dk+"_per"]=data_str(v[0])+" a "+data_str(v[1])
+                    st.button("Aplicar período",key=dk+"_apply_period",disabled=not can or len(intervalo)!=2,on_click=aplicar_periodo)
+            with st.expander("3. Ativos na região",expanded=False):
+                st.caption("Use + para adicionar e selecione linhas para removê-las. Informe a data apenas quando a verificação for realizada.")
+                cols=["ativo","verificado","data_verificacao"]
+                base_ativos,editor_key=seletor_ativos(selecionados,equivalencias,dk,can,d.get("ativos",[]))
+                tabela_ativos=pd.DataFrame(base_ativos,columns=cols)
+                tabela_ativos["ativo"]=tabela_ativos["ativo"].astype("string")
+                tabela_ativos["verificado"]=tabela_ativos["verificado"].astype("string")
+                tabela_ativos["data_verificacao"]=pd.Series([data_obj(v) for v in tabela_ativos["data_verificacao"]],dtype=pd.ArrowDtype(pa.date32()))
+                ativos=st.data_editor(tabela_ativos,
+                    num_rows="dynamic",hide_index=True,use_container_width=True,key=editor_key,disabled=not can,
+                    column_config={"ativo":st.column_config.TextColumn("Ativo / identificação",width="large"),
+                        "verificado":st.column_config.SelectboxColumn("Verificação realizada?",options=["Sim","Não"]),
+                        "data_verificacao":st.column_config.DateColumn("Data da verificação",format="DD/MM/YYYY")})
+                S[dk+"_ativos_rascunho"]=[{k:("" if pd.isna(v) else (data_str(v) if k=="data_verificacao" else str(v))) for k,v in a.items()} for a in ativos.to_dict("records")]
+                rasc=S[dk+"_ativos_rascunho"]
+                if any(x["data_verificacao"] and x["verificado"]!="Sim" for x in rasc):
+                    st.warning("Confira as datas dos ativos sem verificação confirmada.")
+                if can:
+                    def trocar_ativos(novos):
+                        S[dk+"_ativos_base"]=novos
+                        S[dk+"_ativos_versao"]+=1
+                    a,b,c=st.columns(3)
+                    if a.button("Adicionar ativo",key=dk+"_inserir",icon=":material/add:"):
+                        trocar_ativos(rasc+[{"ativo":"","verificado":"","data_verificacao":""}])
+                        st.rerun()
+                    with b.popover("Remover ativo",icon=":material/delete:"):
+                        for i,x in enumerate(rasc):
+                            if st.button(x["ativo"] or "Linha vazia",key=dk+"_remove_"+str(i)):
+                                S[dk+"_removido"]=(i,x)
+                                trocar_ativos(rasc[:i]+rasc[i+1:])
+                                st.rerun()
+                    if c.button("Desfazer remoção",disabled=dk+"_removido" not in S,key=dk+"_undo"):
+                        i,x=S.pop(dk+"_removido")
+                        trocar_ativos(rasc[:i]+[x]+rasc[i:])
+                        st.rerun()
+            with st.expander("4. Observações operacionais",expanded=True):
+                obs=st.text_area("Observações operacionais",d.get("observacoes",""),height=200,key=dk+"_obs",disabled=not can)
+                if rid and st.button("Consultar observação anterior",key=dk+"_anterior"):
+                    try:
+                        entradas=historico_registro(listar_snapshots(pid,row["revisao"]),rid,"fichas")
+                        antiga=next((x for x in entradas if x["registro"] and x["registro"]["detalhes"]["observacoes"]!=obs),None)
+                        if antiga:
+                            st.caption("Revisão "+str(antiga["revisao"]))
+                            st.text(antiga["registro"]["detalhes"]["observacoes"] or "Sem observação")
+                        else:st.caption("Sem observação anterior diferente.")
+                    except (ErroPRISMA,ValidationError) as exc:notice(exc)
             marcar_hoje=st.checkbox("Atualizar data para hoje ao salvar",key=dk+"_hoje",disabled=not can)
             asset_list=[a for a in S[dk+"_ativos_rascunho"] if any(a.values())]
             modified={**r,"bairro":", ".join(selecionados),"bairros":selecionados,"detalhes":{"localidades":localidades,"area_abrangencia":area,
@@ -895,19 +991,28 @@ with tab_detail:
             S[detail_editor+"_draft"]={"dirty":bool(sujo and can),"valid":valido,"key":dk,"rid":rid,"collection":"fichas","modified":modified}
             with topo:
                 a,b,c=st.columns([2,2,2],vertical_alignment="center")
-                a.caption("Alterações não salvas" if sujo else "Ficha salva")
+                a.badge("Somente leitura" if not can else "Alterações não salvas" if sujo else "Ficha salva" if rid else "Nova ficha",color="gray" if not can else "orange" if sujo else "green")
                 salvar_topo=b.button("Salvar ficha",key=dk+"_save_top",type="primary",disabled=not can or not selecionados or (not rid and not catalogo_ok),use_container_width=True)
                 voltar=c.button("Voltar à lista",key=dk+"_back",use_container_width=True,help="Se houver alterações, escolha salvar ou descartar.")
                 if voltar:pedir_navegacao("fechar",chave=detail_editor)
             a,b,c,e=st.columns([2,2,2,2])
             salvar_rodape=a.button("Salvar alterações da ficha" if rid else "Salvar nova ficha",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save",type="primary",use_container_width=True)
             salvar_voltar=b.button("Salvar e voltar",disabled=not can or not selecionados or (not rid and not catalogo_ok),key=dk+"_save_back",use_container_width=True)
-            ordem=[x["id"] for x in sorted(records,key=lambda x:bairro_key(x["bairro"]))]
+            ordem=[x for x in S.get(detail_editor+"_sequencia",[]) if x in names]
             proxima=ordem[ordem.index(rid)+1] if rid in ordem and ordem.index(rid)+1<len(ordem) else None
             salvar_proxima=c.button("Salvar e próxima",key=dk+"_save_next",disabled=not can or not selecionados or not proxima,use_container_width=True)
-            descartar=e.button("Descartar e voltar" if sujo and can else "Fechar",key=dk+"_discard_back",use_container_width=True)
-            if descartar:pedir_navegacao("fechar",chave=detail_editor)
+            if rid in ordem:
+                pos=ordem.index(rid)
+                with topo:
+                    ant,meio,prox=st.columns([1,3,1])
+                    meio.progress((pos+1)/len(ordem),text=f"Ficha {pos+1} de {len(ordem)}"+(" · Fim da sequência" if not proxima else ""))
+                    if ant.button("Anterior",disabled=pos==0,icon=":material/chevron_left:",key=dk+"_prev"):
+                        pedir_navegacao("sequencia",chave=detail_editor,rid=ordem[pos-1])
+                    if prox.button("Próxima",disabled=not proxima,icon=":material/chevron_right:",key=dk+"_next"):
+                        pedir_navegacao("sequencia",chave=detail_editor,rid=proxima)
+            if e.button("Voltar",key=dk+"_discard_back",use_container_width=True):pedir_navegacao("fechar",chave=detail_editor)
             if salvar_topo or salvar_rodape or salvar_voltar or salvar_proxima:
+                S[detail_editor+"_foco"]=rid
                 try:
                     updated,saved_id=upsert_record(p,modified,rid or None)
                     save(updated,"editar" if rid else "criar",row,focus=None if salvar_voltar else ("fichas",proxima if salvar_proxima else saved_id),
@@ -1014,7 +1119,8 @@ def filtros_pdf():
     st.caption("Os indicadores e a paginação do PDF serão calculados com os registros desta seleção. O PDF usa apenas informações salvas.")
     pdf_area(recorte,revprefix+"_current")
 
-with tab_pdf:
+if tab_pdf.open:
+  with tab_pdf:
     st.subheader("Relatório consolidado")
     st.caption("A4 paisagem · Capa · Resumo Geral · Fichas detalhadas · Paginação dinâmica.")
     st.caption("A competência da capa é a data da emissão, inclusive na reexportação histórica.")

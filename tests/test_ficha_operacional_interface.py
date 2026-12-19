@@ -67,7 +67,14 @@ def rodar(at):
     at.run()
     assert not at.exception, [x.message for x in at.exception]
 
+def aba(at,nome):
+    at.session_state["fo_nav_destino"]=nome
+    rodar(at)
+
 def abrir(at,colecao,rid=None):
+    aba(at,"Ficha Detalhada" if colecao=="fichas" else "Resumo Geral")
+    if colecao=="resumos" and rid:
+        widget(at.button,"Expandir todos").click();rodar(at)
     if rid:
         w=next(x for x in at.button if x.key and x.key.endswith("_"+colecao+"_editor_open_"+rid))
     else:
@@ -156,8 +163,10 @@ def test_reclamacoes_com_aviso_de_cobertura(monkeypatch):
         "cobertura_incerta":True,"sem_id":1,"sem_bairro":1,"sem_data":0})
     rodar(at);abrir(at,"fichas",did)
     widget(at.button,"Atualizar dados integrados").click();rodar(at)
+    assert widget(at.number_input,"Reclamações do Dia").value==99
+    widget(at.button,"Aplicar atualização").click();rodar(at)
     assert widget(at.number_input,"Reclamações do Dia").value==18
-    assert any("Quantidade localizada preenchida" in w.value for w in at.warning)
+    assert any("Quantidade localizada na base" in w.value for w in at.warning)
     assert mem["dados"]["fichas"][0]["detalhes"]["reclamacoes_dia"]==99
     widget(at.button,"Salvar alterações da ficha").click();rodar(at)
     assert mem["dados"]["fichas"][0]["detalhes"]["reclamacoes_dia"]==18
@@ -194,6 +203,7 @@ def test_navegacao_preserva_aba_e_filtros(monkeypatch):
         p,rid=upsert_record(p,{"bairros":[f"BAIRRO {i:02d}"],"detalhes":{"observacoes":"antes"}})
         ids.append(rid)
     at,mem=instalar(monkeypatch,p);rodar(at)
+    aba(at,"Ficha Detalhada")
     widget(at.text_input,"Pesquisar fichas por bairro").set_value("BAIRRO");rodar(at)
     widget(at.number_input,"Página da lista").set_value(2);rodar(at)
     abrir(at,"fichas",ids[12])
@@ -233,6 +243,7 @@ def test_resumo_pendencias_e_concluidas(monkeypatch):
     for item,status in zip(itens,["Concluído","Concluído","Pendente","Em andamento","Não informado"]):item["status"]=status
     p,_=upsert_record(p,{**r,"resumo":{**r["resumo"],"atividades_detalhes":itens}},sid,collection="resumos")
     at,mem=instalar(monkeypatch,p);rodar(at)
+    widget(at.button,"Expandir todos").click();rodar(at)
     textos=[x.value for x in at.text]
     assert any("Mapeamento (Pendente)" in x for x in textos)
     assert any("Verificar ativo (Em andamento)" in x for x in textos)
@@ -272,7 +283,8 @@ def test_grupos_resumo_e_historico_sob_demanda(monkeypatch):
     widget(at.text_input,"Pesquisar acompanhamentos por bairro").set_value("PEND");rodar(at)
     labels=[x.label for x in at.expander]
     assert any("Pendentes (1 de 1)" in l for l in labels)
-    assert any("Concluídos (0 de 1)" in l for l in labels)
+    assert not any("Concluídos" in l for l in labels)
+    aba(at,"Relatório PDF")
     widget(at.radio,"Versão do relatório").set_value("Consultar versões anteriores");rodar(at)
     assert chamadas==["projeto-teste"]
     widget(at.button,"Abrir revisão").click();rodar(at)
@@ -287,6 +299,7 @@ def test_filtros_pdf_independentes_e_invalidacao(monkeypatch):
     p,fa=upsert_record(p,{"bairros":["AREA_A","AREA_C"],"detalhes":{"observacoes":"DETALHE_AC"}})
     p,fb=upsert_record(p,{"bairros":["AREA_B"],"detalhes":{"observacoes":"DETALHE_B"}})
     at,mem=instalar(monkeypatch,p);rodar(at)
+    aba(at,"Relatório PDF")
     widget(at.button,"Não concluídos").click();rodar(at)
     assert "Concluído" not in widget(at.multiselect,"Status incluídos no resumo").value
     # Atalho do resumo usa o conjunto efetivo e nunca recorta uma ficha de vários bairros.
