@@ -65,11 +65,11 @@ def test_pdf_apenas_uma_secao(tmp_path):
     p,_=upsert_record(new_project(),resumo(["BAIRRO_RESUMO_A"]),collection="resumos")
     with fitz.open(generate_pdf(p,tmp_path/"resumo.pdf")) as doc:
         assert "BAIRRO_RESUMO_A" in doc[1].get_text()
-        assert "Nenhuma ficha detalhada registrada" in doc[2].get_text()
+        assert len(doc)==2
     p,_=upsert_record(new_project(),detalhe(["BAIRRO_DETALHE_C"]))
     with fitz.open(generate_pdf(p,tmp_path/"detalhe.pdf")) as doc:
-        assert "Nenhum acompanhamento registrado" in doc[1].get_text()
-        assert "BAIRRO_DETALHE_C" in doc[2].get_text()
+        assert len(doc)==2
+        assert "BAIRRO_DETALHE_C" in doc[1].get_text()
 
 def test_schema_incompleto():
     with pytest.raises(ValidationError):

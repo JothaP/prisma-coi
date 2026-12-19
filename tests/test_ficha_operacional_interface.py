@@ -342,3 +342,51 @@ def test_recorte_pdf_sem_inferir_subarea():
     assert copia["fichas"][0]["bairros"]==["Itararé II","Outro"]
     copia["fichas"][0]["detalhes"]["economias_ativas"]=999
     assert p["fichas"][1]["detalhes"]["economias_ativas"]==100
+
+def test_revisao_filtrada_e_volta(monkeypatch):
+    p=new_project()
+    for bairro in "ABC":
+        p,rid=upsert_record(p,{"bairros":[bairro],"detalhes":{"observacoes":bairro,"data_atualizacao":hoje_operacional().strftime("%d/%m/%Y") if bairro=="B" else ""}})
+        if bairro=="A":primeira=rid
+    at,mem=instalar(monkeypatch,p);rodar(at);aba(at,"Ficha Detalhada")
+    widget(at.selectbox,"Atualização").set_value("A revisar");rodar(at)
+    abrir(at,"fichas",primeira)
+    widget(at.checkbox,"Atualizar data para hoje ao salvar").check();rodar(at)
+    widget(at.button,"Salvar e próxima").click();rodar(at)
+    assert widget(at.text_area,"Observações operacionais").value=="C"
+    widget(at.button,"Anterior").click();rodar(at)
+    if any(x.label=="Descartar alterações" for x in at.button):
+        widget(at.button,"Descartar alterações").click();rodar(at)
+    assert widget(at.text_area,"Observações operacionais").value=="A"
+
+def test_atalho_e_status_legado(monkeypatch):
+    p,rid=upsert_record(new_project(),{"bairros":["A"],"resumo":{"status":""}},collection="resumos")
+    at,mem=instalar(monkeypatch,p);rodar(at)
+    abrir(at,"resumos",rid)
+    assert widget(at.radio,"Status geral").value is None
+    widget(at.button,"Salvar alterações do acompanhamento").click();rodar(at)
+    assert mem["dados"]["resumos"][0]["resumo"]["status"]==""
+    widget(at.button,"Expandir todos").click();rodar(at)
+    widget(at.button,"Criar ficha").click();rodar(at)
+    assert widget(at.multiselect,"Bairros (Obrigatório)").value==["A"]
+    widget(at.button,"Salvar e voltar").click();rodar(at)
+    assert at.session_state["fo_aba_ativa"]=="Resumo Geral"
+
+def test_pdf_parcial_exclusao_e_revisao(monkeypatch):
+    import fitz
+    p,_=upsert_record(new_project(),{"bairros":["A"],"resumo":{"status":"Pendente"}},collection="resumos")
+    p,_=upsert_record(p,{"bairros":["A","B"],"detalhes":{"observacoes":"SIGILO"}})
+    at,mem=instalar(monkeypatch,p);rodar(at);aba(at,"Relatório PDF")
+    widget(at.multiselect,"Excluir bairros desta emissão").set_value(["B"]);rodar(at)
+    widget(at.button,"Gerar e pré-visualizar PDF").click();rodar(at)
+    with fitz.open(stream=at.session_state["fo_pdf"][1],filetype="pdf") as doc:
+        assert len(doc)==2 and "SIGILO" not in doc[1].get_text()
+    widget(at.button,"Última").click();rodar(at)
+    assert widget(at.number_input,"Página da pré-visualização").value==2
+    widget(at.button,"Só fichas").click();rodar(at)
+    widget(at.button,"Gerar e pré-visualizar PDF").click();rodar(at)
+    with fitz.open(stream=at.session_state["fo_pdf"][1],filetype="pdf") as doc:
+        assert len(doc)==2 and "SIGILO" in doc[1].get_text()
+    mem["revisao"]+=1;rodar(at)
+    assert not any(x.label=="Gerar e pré-visualizar PDF" for x in at.button)
+    assert not at.get("download_button") or all(x.label!="Baixar PDF consolidado" for x in at.get("download_button"))

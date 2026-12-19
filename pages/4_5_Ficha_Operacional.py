@@ -249,6 +249,9 @@ def pdf_area(p,k):
         try:
             S["fo_pdf"]=(token,pdf_bytes(p,emissao))
             S.pop(k+"_page",None)
+            if k.endswith("_current"):
+                S["fo_fechar_filtros"]=True
+                st.rerun()
         except Exception:
             st.error("Não foi possível gerar o PDF. Verifique os dados da ficha.")
     saved=S.get("fo_pdf")
@@ -259,11 +262,36 @@ def pdf_area(p,k):
                                file_name="acompanhamento_pontos_criticos_"+emissao.isoformat()+".pdf",
                                mime="application/pdf",key=k+"_dl")
         import fitz
-        with fitz.open(stream=data,filetype="pdf") as doc:
-            page=st.number_input("Página da pré-visualização",min_value=1,max_value=len(doc),
-                                 value=1,step=1,key=k+"_page")
-            st.image(doc[int(page)-1].get_pixmap(matrix=fitz.Matrix(1.45,1.45),alpha=False).tobytes("png"),
-                     caption=f"Página {page} de {len(doc)}",use_container_width=True)
+        cache=S.get("fo_previa")
+        if not cache or cache[0]!=token:
+            with fitz.open(stream=data,filetype="pdf") as doc:
+                cache=(token,len(doc))
+                S["fo_previa"]=cache
+        total=cache[1]
+        pk=k+"_page"
+        if pk not in S or not 1<=S[pk]<=total:S[pk]=1
+        def pagina(n):
+            S[pk]=max(1,min(n,total))
+        atual=S[pk]
+        a,b,c,d,e,z=st.columns([1,1.1,1.3,1.1,1,1.8],vertical_alignment="bottom")
+        for col,label,n,icon in [(a,"Primeira",1,"first_page"),(b,"Anterior",atual-1,"chevron_left"),
+                                  (d,"Próxima",atual+1,"chevron_right"),(e,"Última",total,"last_page")]:
+            col.button(label,key=k+"_go_"+icon,icon=":material/"+icon+":",disabled=n==atual or n<1 or n>total,on_click=pagina,args=(n,))
+        page=c.number_input("Página da pré-visualização",min_value=1,max_value=total,step=1,key=pk)
+        zoom=z.selectbox("Zoom",["Largura","Página inteira","100%","125%","150%","200%"],key=k+"_zoom")
+        largura={"Largura":"stretch","Página inteira":760,"100%":1123,"125%":1404,"150%":1684,"200%":2246}[zoom]
+        chave=(token,page,zoom)
+        if S.get("fo_imagem",(None,))[0]!=chave:
+            with fitz.open(stream=data,filetype="pdf") as doc:
+                escala=max(1.5,largura/842) if isinstance(largura,int) else 1.8
+                S["fo_imagem"]=(chave,doc[int(page)-1].get_pixmap(matrix=fitz.Matrix(escala,escala),alpha=False).tobytes("png"))
+        st.caption(f"Página {page} de {total}")
+        if zoom in ("Largura","Página inteira"):
+            st.image(S["fo_imagem"][1],width=largura)
+        else:
+            import base64
+            src=base64.b64encode(S["fo_imagem"][1]).decode()
+            st.html(f'<div style="overflow:auto;max-height:75vh"><img alt="Página {page}" style="max-width:none;width:{largura}px" src="data:image/png;base64,{src}"></div>')
 
 def selecionar_bairros(registro, chave, pode, descricao, catalogo, disponivel):
     anteriores=registro.get("bairros", [registro["bairro"]] if registro["bairro"] else [])
@@ -1083,31 +1111,66 @@ def filtros_pdf():
         S[srkey]=list(rs);S[stkey]=list(status_opcoes)
     def nao_concluidos():
         S[srkey]=list(rs);S[stkey]=[s for s in status_opcoes if s!="Concluído"]
-    st.markdown("#### Resumo Geral")
-    a,b,c=st.columns(3)
-    a.button("Todos os acompanhamentos",key=k+"_rs_todos",on_click=todos_resumos,use_container_width=True)
-    b.button("Não concluídos",key=k+"_rs_abertos",on_click=nao_concluidos,use_container_width=True)
-    c.button("Limpar resumo",key=k+"_rs_limpar",on_click=lambda:S.__setitem__(srkey,[]),use_container_width=True)
-    status=memorizar_widget(stkey,st.multiselect("Status incluídos no resumo",status_opcoes,key=stkey,placeholder="Selecione os status"))
-    sr=memorizar_widget(srkey,st.multiselect("Acompanhamentos no PDF",rs,key=srkey,
-        format_func=lambda rid:resumo_por_id[rid]["bairro"]+" · "+status_resumo(resumo_por_id[rid]),
-        placeholder="Pesquisar ou selecionar bairros"))
-    ids_resumos=selecionar_resumos(resumos,sr,status)
-    if len(ids_resumos)!=len(sr):
-        st.caption(f"{len(sr)-len(ids_resumos)} acompanhamento(s) selecionado(s) não serão incluídos por causa do filtro de status.")
-    st.markdown("#### Fichas Detalhadas")
-    a,b,c=st.columns(3)
-    a.button("Todas as fichas",key=k+"_fd_todos",on_click=lambda:S.__setitem__(fdkey,list(fs)),use_container_width=True)
+    bairros=sorted({nome for r in resumos+records for nome in r["bairros"]},key=bairro_key)
+    exc=k+"_exc"
+    preparar_selecao_pdf(exc,bairros,[])
+    def atalho(tipo):
+        todos_resumos()
+        S[fdkey]=list(fs)
+        S[exc]=[]
+        if tipo=="resumo":S[fdkey]=[]
+        if tipo=="fichas":S[srkey]=[]
+        if tipo=="abertos":
+            nao_concluidos()
+            usar_bairros()
     def usar_bairros():
-        # Os IDs de resumo e de ficha são independentes, mesmo em bairros iguais.
         selecionados=selecionar_resumos(resumos,S.get(srkey,[]),S.get(stkey,[]))
         S[fdkey]=fichas_dos_bairros(resumos,records,selecionados)
-    b.button("Usar bairros do resumo",key=k+"_fd_bairros",on_click=usar_bairros,use_container_width=True,
-        help="Seleciona fichas com pelo menos um bairro em comum; a ficha inteira será incluída.")
-    c.button("Limpar fichas",key=k+"_fd_limpar",on_click=lambda:S.__setitem__(fdkey,[]),use_container_width=True)
-    ids_fichas=memorizar_widget(fdkey,st.multiselect("Fichas detalhadas no PDF",fs,key=fdkey,
-        format_func=lambda rid:ficha_por_id[rid]["bairro"],placeholder="Pesquisar ou selecionar bairros"))
-    st.caption("Cada registro é incluído integralmente, inclusive quando abrange mais de um bairro. A seleção das fichas é independente do status do resumo.")
+    for col,(titulo,tipo) in zip(st.columns(4),[("Completo","todos"),("Em aberto e fichas","abertos"),("Só resumo","resumo"),("Só fichas","fichas")]):
+        col.button(titulo,key=k+"_rapido_"+tipo,on_click=atalho,args=(tipo,),use_container_width=True)
+    filtro=k+"_expandido"
+    if S.pop("fo_fechar_filtros",False):S[filtro]=False
+    with st.expander("Personalizar inclusão e exclusão de bairros",expanded=True,key=filtro,on_change="rerun"):
+        excluir=memorizar_widget(exc,st.multiselect("Excluir bairros desta emissão",bairros,key=exc,placeholder="Nenhum bairro excluído"))
+        st.markdown("#### Resumo Geral")
+        a,b,c=st.columns(3)
+        a.button("Todos os acompanhamentos",key=k+"_rs_todos",on_click=todos_resumos,use_container_width=True)
+        b.button("Não concluídos",key=k+"_rs_abertos",on_click=nao_concluidos,use_container_width=True)
+        c.button("Limpar resumo",key=k+"_rs_limpar",on_click=lambda:S.__setitem__(srkey,[]),use_container_width=True)
+        status=memorizar_widget(stkey,st.multiselect("Status incluídos no resumo",status_opcoes,key=stkey,placeholder="Selecione os status"))
+        sr=memorizar_widget(srkey,st.multiselect("Acompanhamentos no PDF",rs,key=srkey,
+            format_func=lambda rid:resumo_por_id[rid]["bairro"]+" · "+status_resumo(resumo_por_id[rid]),
+            placeholder="Pesquisar ou selecionar bairros"))
+        ids_resumos=selecionar_resumos(resumos,sr,status)
+        if len(ids_resumos)!=len(sr):
+            st.caption(f"{len(sr)-len(ids_resumos)} acompanhamento(s) selecionado(s) não serão incluídos por causa do filtro de status.")
+        st.markdown("#### Fichas Detalhadas")
+        a,b,c=st.columns(3)
+        a.button("Todas as fichas",key=k+"_fd_todos",on_click=lambda:S.__setitem__(fdkey,list(fs)),use_container_width=True)
+        b.button("Usar bairros do resumo",key=k+"_fd_bairros",on_click=usar_bairros,use_container_width=True,
+            help="Seleciona fichas com pelo menos um bairro em comum; a ficha inteira será incluída.")
+        c.button("Limpar fichas",key=k+"_fd_limpar",on_click=lambda:S.__setitem__(fdkey,[]),use_container_width=True)
+        ids_fichas=memorizar_widget(fdkey,st.multiselect("Fichas detalhadas no PDF",fs,key=fdkey,
+            format_func=lambda rid:ficha_por_id[rid]["bairro"],placeholder="Pesquisar ou selecionar bairros"))
+        st.caption("Cada registro é incluído integralmente, inclusive quando abrange mais de um bairro. A seleção das fichas é independente do status do resumo.")
+    fora={bairro_key(x) for x in excluir}
+    def retirar(ids,indice):
+        incluidos=[]
+        for rid in ids:
+            r=indice[rid]
+            if any(bairro_key(b) in fora for b in r["bairros"]):
+                if len(r["bairros"])>1:
+                    st.warning("Registro compartilhado excluído por inteiro · "+r["bairro"])
+            else:incluidos.append(rid)
+        return incluidos
+    ids_resumos=retirar(ids_resumos,resumo_por_id)
+    ids_fichas=retirar(ids_fichas,ficha_por_id)
+    if excluir:st.caption("Bairros excluídos · "+", ".join(excluir))
+    comuns={bairro_key(b) for rid in ids_resumos for b in resumo_por_id[rid]["bairros"]}
+    for rid in ids_fichas:
+        f=ficha_por_id[rid]
+        if len(f["bairros"])>1 and any(bairro_key(b) not in comuns for b in f["bairros"]):
+            st.warning("Ficha compartilhada incluída integralmente · "+f["bairro"])
     recorte=recorte_relatorio(p,ids_resumos,ids_fichas)
     a,b=st.columns(2)
     a.metric("Acompanhamentos incluídos",f"{len(recorte['resumos'])} de {len(resumos)}")
