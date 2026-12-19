@@ -73,6 +73,9 @@ def atualizar(estado, atuais, registros, hoje, agora):
 
 
 def abrir(chave, pendentes):
+    from auth import tem_acesso_modulo
+    if not tem_acesso_modulo("9"):
+        return
     pendentes.pop(chave, None)
     st.session_state["pd_destino_alerta"] = chave
     st.switch_page("pages/9_Painel_de_Direcionamento.py")
@@ -111,9 +114,10 @@ INTERVALO_ALERTAS = 30 * 60
 # O pulso leve preserva o prazo entre trocas de página e cliques no sino.
 @st.fragment(run_every=60)
 def central():
-    from auth import tem_acesso_modulo
-    if not all(tem_acesso_modulo(m) for m in ("9", "1", "3")):
+    from auth import verificar_autenticacao, tem_acesso_modulo
+    if not verificar_autenticacao():
         return
+    pode_abrir = tem_acesso_modulo("9")
     usuario = str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", ""))
     estado = st.session_state.setdefault("pd_alertas", {})
     agora = time()
@@ -150,7 +154,11 @@ def central():
                 with st.container(height=min(340, 70 * len(pendentes) + 20), border=False):
                     for cidade, bairro in reversed(pendentes):
                         if st.button(f"⚠️ Bairro {bairro} · {cidade}", key=f"pd_sino_{cidade}_{bairro}", width="stretch"):
-                            abrir((cidade, bairro), pendentes)
+                            if pode_abrir:
+                                abrir((cidade, bairro), pendentes)
+                            else:
+                                pendentes.pop((cidade, bairro), None)
+                                st.rerun(scope="fragment")
         if recentes:
             idade = max(0, agora - pendentes[recentes[0]])
             st.html(f"""<style>
@@ -161,4 +169,8 @@ def central():
             with st.container(key="pd_pilha"):
                 for cidade, bairro in recentes:
                     if st.button(f"⚠️ Bairro {bairro}", key=f"pd_popup_{cidade}_{bairro}", width="stretch"):
-                        abrir((cidade, bairro), pendentes)
+                        if pode_abrir:
+                            abrir((cidade, bairro), pendentes)
+                        else:
+                            pendentes.pop((cidade, bairro), None)
+                            st.rerun(scope="fragment")
