@@ -16,6 +16,7 @@ from ficha_operacional_core import (
     sorted_records, generate_pdf, key as bairro_key, hoje_operacional, formatar_instante, historico_registro,
     atividades_edicao, sugerir_status_atividades, normalize_detail,
 )
+from ficha_operacional_sync import FONTES, situacao as estado_fonte, executar, CAMPOS
 from ficha_operacional_bairros import listar_bairros_teresina
 from ficha_operacional_economias import consultar_economias, normalizar_bairro
 from ficha_operacional_integracoes_ui import cadastro_equivalencias, indicadores, seletor_ativos
@@ -428,6 +429,7 @@ with st.sidebar:
             try:
                 if upload.size>10*1024*1024:raise ValidationError("Arquivo superior a 10 MB.")
                 pedido=normalize_project(json.loads(upload.getvalue().decode("utf-8-sig")))
+                pedido.pop("sincronizar",None)
                 pedir_navegacao("importar",dados=pedido)
             except (UnicodeError,json.JSONDecodeError,ValidationError) as e:notice(e)
 
@@ -552,6 +554,8 @@ def lista_registros(lista,colecao,chave,consulta,grupo=""):
             d=r["detalhes"];a,b,c,e=st.columns([4,2,2,1.4],vertical_alignment="center")
             a.write(r["bairro"]);b.caption(d["area_abrangencia"] or "Não informada")
             c.caption(d["data_atualizacao"] or "Sem data")
+            if p.get("sincronizar") or r.get("integracao"):
+                a.caption(" · ".join(FONTES[f]+" "+estado_fonte(r,f,hoje_fmt) for f in FONTES))
             if e.button("Editar" if allowed("editar") else "Consultar",key=chave+"_open_"+r["id"],use_container_width=True):
                 abrir_editor(chave,r["id"])
             st.divider()
@@ -696,10 +700,27 @@ with tab_detail:
             abrir_editor(detail_editor,"")
         if c.button("Configurações territoriais",key=territorio_dialog+"_open",use_container_width=True):
             abrir_editor(territorio_dialog,"")
-        cols=st.columns(3)
+        if not p["demonstracao"] and allowed("editar"):
+            with st.expander("Sincronização automática · "+("Ativa" if p.get("sincronizar") else "Desativada")):
+                st.caption("Habilite apenas projetos em operação. Novas importações substituem indicadores sem proteção. A revisão manual permanece independente.")
+                ativo=st.checkbox("Projeto operacional ativo",value=bool(p.get("sincronizar")),key=revprefix+"_sync")
+                if st.button("Salvar configuração",disabled=ativo==bool(p.get("sincronizar"))):
+                    save({**p,"sincronizar":ativo},"editar",row)
+                if p.get("sincronizar"):
+                    for col,fonte in zip(st.columns(2),FONTES):
+                        if col.button("Sincronizar · "+FONTES[fonte],disabled=meta[pid]["revisao"]!=row["revisao"]):
+                            msg,erro=executar(fonte,pid)
+                            if not erro:S.pop("fo_sync_pendente_"+fonte,None)
+                            S["fo_notice"]=msg or "Confira a configuração do projeto."
+                            S.pop("fo_row",None)
+                            st.rerun()
+            for fonte in FONTES:
+                if S.get("fo_sync_pendente_"+fonte):st.warning(S["fo_sync_pendente_"+fonte])
+        cols=st.columns(4)
         hoje_fmt=data_str(hoje_operacional())
         atualizadas=sum(r["detalhes"]["data_atualizacao"]==hoje_fmt for r in records)
         cols[0].metric("Fichas cadastradas",len(records));cols[1].metric("Atualizadas hoje",atualizadas);cols[2].metric("A revisar",len(records)-atualizadas)
+        cols[3].metric("Dados sincronizados hoje",sum(all(estado_fonte(x,f,hoje_fmt).startswith("🟢") for f in FONTES) for x in records))
         a,b=st.columns([3,1])
         busca_key=lista_prefix+"_detail_search";filtro_key=lista_prefix+"_detail_filter"
         lembrar_widget(busca_key,"");lembrar_widget(filtro_key,"Todas")
@@ -718,6 +739,10 @@ with tab_detail:
         with st.container(border=True):
             st.subheader("Editando: "+r["bairro"] if rid else "Nova ficha detalhada")
             topo=st.container()
+            integracao=dict(r.get("integracao",{}))
+            if p.get("sincronizar") or integracao:
+                st.caption(" · ".join(FONTES[f]+" "+estado_fonte(r,f,data_str(hoje_operacional())) for f in FONTES))
+            protegidas=[f for f,c in zip(FONTES,st.columns(2)) if c.checkbox("Proteger "+FONTES[f].lower()+" de importações",value=f in integracao.get("proteger",[]),key=dk+"_lock_"+f,disabled=not can)]
             st.markdown("#### 1. Caracterização da região")
             selecionados=selecionar_bairros(r,dk,can,"Bairros desta ficha técnica, independentes dos acompanhamentos do Resumo Geral.",catalogo,catalogo_ok)
             if len(selecionados)>1:
@@ -850,9 +875,18 @@ with tab_detail:
                 "reclamacoes_mensais":mes,"pressao_media":media,"pressao_minima":minima,"pressao_maxima":maxima,
                 "periodo_afericoes":periodo,"ativos":asset_list,"observacoes":obs,
                 "data_atualizacao":data_str(hoje_operacional()) if marcar_hoje else dt}}
+            if selecionados!=r.get("bairros",[]):integracao={}
+            integracao.pop("proteger",None)
+            if protegidas:integracao["proteger"]=protegidas
+            for suf,campo in CAMPOS.items():
+                if modified["detalhes"][campo]!=d.get(campo):
+                    fonte="farol" if suf=="_dia" else "pressao"
+                    integracao.pop(fonte,None)
+                    integracao.pop(fonte+"_aviso",None)
+            modified["integracao"]=integracao
             valido=bool(can and selecionados and (rid or catalogo_ok))
             try:
-                if rid:sujo=normalize_detail(modified)["detalhes"]!=d or selecionados!=r["bairros"]
+                if rid:sujo=normalize_detail(modified)["detalhes"]!=d or selecionados!=r["bairros"] or integracao!=r.get("integracao",{})
                 else:
                     campos=modified["detalhes"]
                     sujo=bool(selecionados or any(v not in (None,"",[]) for k,v in campos.items() if k!="data_atualizacao") or dt!=data_str(hoje_operacional()))

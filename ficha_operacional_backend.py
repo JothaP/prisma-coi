@@ -26,7 +26,7 @@ def _lista(tabela, params):
 
 def listar_projetos():
     _acesso()
-    return _lista(PROJETOS, {"select":"id,revisao,criado_em,atualizado_em,competencia:dados->>competencia,data_relatorio:dados->>data_relatorio,demonstracao:dados->>demonstracao","order":"criado_em.desc,id.asc"})
+    return _lista(PROJETOS, {"select":"id,revisao,criado_em,atualizado_em,competencia:dados->>competencia,data_relatorio:dados->>data_relatorio,sincronizar:dados->>sincronizar,demonstracao:dados->>demonstracao","order":"criado_em.desc,id.asc"})
 
 def abrir_projeto(pid):
     _acesso()
@@ -70,6 +70,8 @@ def gravar_projeto(dados, acao, anterior=None):
         raise ValidationError("Importe como novo projeto.")
     ator = _acesso(acao)
     dados = normalize_project(dados)
+    if anterior is None:
+        dados.pop("sincronizar", None)  # uma cópia importada nunca herda autorização
     payload={"dados":dados,"ator":ator,"acao":acao}
     if anterior is None:
         if acao=="importar": _acesso("criar")

@@ -182,7 +182,16 @@ def normalize_detail(data):
              'ativos':[normalize_asset(a) for a in assets], 'observacoes':text(pick(d,'observacoes','observações','obs'))}
     ps=[details[k] for k in ('pressao_minima','pressao_media','pressao_maxima') if details[k] is not None]
     if ps!=sorted(ps): raise ValidationError('Pressões incoerentes: menor ≤ média ≤ maior.')
-    return {**identity,'detalhes':details}
+    meta = data.get("integracao", {})
+    if not isinstance(meta,dict):
+        raise ValidationError("Metadados de integração inválidos.")
+    validos = {k:text(meta[k]) for k in ("farol","pressao","farol_aviso","pressao_aviso") if meta.get(k)}
+    locks = meta.get("proteger", [])
+    if not isinstance(locks,list):
+        raise ValidationError("Proteção de indicadores inválida.")
+    if locks:
+        validos["proteger"] = [f for f in ("farol","pressao") if f in locks]
+    return {**identity,'detalhes':details, **({"integracao":validos} if validos else {})}
 
 def normalize_record(data):
     """Compatibilidade com os registros combinados das versões 1 e 2."""
@@ -218,6 +227,7 @@ def normalize_project(payload):
         fichas=[normalize_detail(r) for r in antigos]
     return {'schema_version':3,'competencia':competence(pick(payload,'competencia','competência')),
             'data_relatorio':date_value(pick(payload,'data_relatorio','data_geral','data'),'Data geral do relatório'),
+            **({"sincronizar":True} if payload.get("sincronizar") is True and not payload.get("demonstracao") else {}),
             'demonstracao':payload.get('demonstracao') is True,'resumos':resumos,'fichas':fichas}
 
 def new_project(): return normalize_project({'schema_version':3,'resumos':[],'fichas':[],'competencia':hoje_operacional().strftime('%m/%Y'),'data_relatorio':hoje_operacional().strftime('%d/%m/%Y')})
@@ -263,6 +273,7 @@ def historico_registro(revisoes,rid,collection):
         else:
             action='Alteração'
             changed=['Bairros'] if current['bairros']!=previous['bairros'] else []
+            if current.get("integracao")!=previous.get("integracao"): changed.append("Sincronização")
             changed.extend(k for k,v in current[section].items() if previous[section].get(k)!=v)
         record=current if current is not None else previous
         out.append({'revisao':revision['revisao'],'registrado_em':revision.get('registrado_em'),

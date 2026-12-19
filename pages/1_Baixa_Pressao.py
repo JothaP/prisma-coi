@@ -54,6 +54,9 @@ st.set_page_config(
 
 from auth import exigir_acesso_modulo as _prisma_exigir_acesso
 _prisma_exigir_acesso("1")
+_retorno_ficha = st.session_state.pop("resultado_ficha_pressao", None)
+if _retorno_ficha and _retorno_ficha[0]:
+    (st.warning if _retorno_ficha[1] else st.success)(_retorno_ficha[0])
 
 st.markdown(
     """
@@ -2338,6 +2341,11 @@ def modal_previa_upload():
             st.session_state.file_uploader_key_bp += 1
 
             if qtd_inserida > 0:
+                try:
+                    from ficha_operacional_sync import executar as sincronizar_fichas
+                    st.session_state["resultado_ficha_pressao"] = sincronizar_fichas("pressao")
+                except Exception:
+                    st.session_state["resultado_ficha_pressao"] = ("Importação salva. Sincronização pendente na Ficha Operacional.", True)
 
                 st.success(
                     f"✅ {qtd_inserida} novos registros importados com sucesso!"

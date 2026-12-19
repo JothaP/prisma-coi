@@ -96,6 +96,9 @@ st.set_page_config(
 
 from auth import exigir_acesso_modulo as _prisma_exigir_acesso
 _prisma_exigir_acesso("3")
+_retorno_ficha = st.session_state.pop("resultado_ficha_farol", None)
+if _retorno_ficha and _retorno_ficha[0]:
+    (st.warning if _retorno_ficha[1] else st.success)(_retorno_ficha[0])
 
 # Módulo 3 — produção. Perfil operador: somente leitura.
 if not verificar_autenticacao():
@@ -4407,6 +4410,11 @@ def modal_importacao():
                                 "da falha de uma operação subsequente."
                             )
                     else:
+                        try:
+                            from ficha_operacional_sync import executar as sincronizar_fichas
+                            st.session_state["resultado_ficha_farol"] = sincronizar_fichas("farol")
+                        except Exception:
+                            st.session_state["resultado_ficha_farol"] = ("Importação salva. Sincronização pendente na Ficha Operacional.", True)
                         st.success(
                             f"Importação concluída: {inseridas:,} O.S. únicas processadas "
                             f"de {len(arquivos_os)} arquivo(s). PONTOS contém {total:,} registros."
