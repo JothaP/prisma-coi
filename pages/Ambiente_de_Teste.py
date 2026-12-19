@@ -26,13 +26,10 @@ import uuid
 import zipfile
 import json
 import xml.etree.ElementTree as ET
-from branca.element import Element
-
-import folium
-from folium.plugins import Draw, Fullscreen
+import pydeck as pdk
 import pandas as pd
 import streamlit as st
-from streamlit_folium import st_folium
+
 
 # Compatibilidade com importação de auth.py no Streamlit Cloud.
 RAIZ = Path(__file__).resolve().parent.parent
@@ -592,27 +589,6 @@ def _interpretar_pesquisa(texto: str) -> tuple[list[str], list[str]]:
             vistos.add(numero)
             matriculas.append(numero)
     return matriculas, invalidos
-
-
-def _popup_cliente(linha: pd.Series) -> str:
-    """Exatamente os três campos pedidos; escape contra HTML nas planilhas e no KML."""
-    campos = (
-        ("Matrícula", linha.get("NUM_LIGACAO", "")),
-        ("Endereço", linha.get("END_LIGACAO", "")),
-        ("Área de Influência", linha.get("_influencia", "Área de influência não identificada")),
-    )
-    return "<div style='min-width:245px'>" + "".join(
-        f"<div><b>{html_escape(str(k))}:</b> {html_escape(str(v))}</div>" for k, v in campos
-    ) + "</div>"
-
-
-def _popup_ativo(ativo: dict) -> str:
-    return "<div style='min-width:190px'>" + "".join(
-        f"<div><b>{html_escape(k)}:</b> {html_escape(str(v))}</div>"
-        for k, v in (("Tipo", ativo.get("_tipo", "")),
-                     ("Identificação", ativo.get("IDENTIFICACAO_ATIVO", "")),
-                     ("Nome / endereço", ativo.get("_nome", "")))
-    ) + "</div>"
 
 
 def _arquivos_bairros_municipais() -> tuple[Path, ...]:
@@ -1288,22 +1264,6 @@ def _m8_formatar_cota(cota):
     return f"{float(cota):.0f} m" if cota is not None and math.isfinite(float(cota)) else ""
 
 
-def _m8_area_desenhada(desenhos):
-    """Converte o último polígono/retângulo do Leaflet para Shapely (WGS84)."""
-    from shapely.geometry import shape
-    if not desenhos:
-        return None
-    for item in reversed(desenhos):
-        try:
-            geometria = shape(item.get("geometry", item))
-            geometria, erro = _validar_area_selecionada(geometria)
-            if erro is None:
-                return geometria
-        except (ValueError, TypeError, KeyError, AttributeError):
-            continue
-    return None
-
-
 def _m8_ativos_na_area(area, bases):
     """Conserva os ativos dentro do polígono, inclusive na borda."""
     if area is None:
@@ -1335,320 +1295,263 @@ def _m8_unir_ativos(ativos_proximos, ativos_area):
     return list(saida.values())
 
 
-def _m8_rótulo_html(texto, tipo="matricula"):
-    classe = ("m8-label-ponto" if tipo == "ponto" else
-              "m8-label-equip" if tipo == "ativo" else "m8-label-mat")
-    return f'<div class="{classe}">{html_escape(str(texto))}</div>'
+# O componente usa o próprio bundle WebGL distribuído pelo PyDeck.
+# A geometria final volta ao Python apenas na conclusão do desenho.
+_PAGINA_WEBGL = r"""<!doctype html>
+<html lang="pt-BR"><meta charset="utf-8">
+<style>
+*{box-sizing:border-box}body{margin:0;font:13px system-ui;color:#14334c;background:#e9eff3}
+#mapa,canvas{position:absolute;inset:0;width:100%;height:100%}
+nav,#painel,#info,#aviso,footer{position:absolute;z-index:2}
+nav{top:10px;left:10px;right:10px;display:flex;gap:5px;flex-wrap:wrap;pointer-events:none}
+button,#painel,#info,#aviso{background:white;color:inherit;border:1px solid #cbd9df;border-radius:7px;box-shadow:0 2px 6px #1938491f}
+button{padding:8px;font:600 12px system-ui;cursor:pointer;pointer-events:auto}
+button:hover,.on{color:white;background:#066d81}button:disabled{opacity:.55}
+#painel{right:9px;top:60px;padding:10px;max-height:65%;overflow:auto}
+label{display:block;padding:5px;cursor:pointer}input{accent-color:#087d8c;vertical-align:middle}
+#info{left:10px;bottom:50px;max-width:min(360px,94%);max-height:45%;overflow:auto;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+#aviso{bottom:20px;left:8px;padding:6px;max-width:95%}
+footer{bottom:0;right:0;background:#ffffffdf;font-size:11px;padding:1px 5px}
+a{color:inherit}
+</style>
+<div id="mapa"></div>
+<nav><button id="poly">Polígono</button><button id="rect">Retângulo</button>
+<button id="fim" hidden>Concluir</button><button id="undo" hidden>Desfazer</button>
+<button id="cancel" hidden>Cancelar</button><button id="zoomIn" aria-label="Aproximar">＋</button>
+<button id="zoomOut" aria-label="Afastar">−</button><button id="home">Enquadrar</button>
+<button id="layers">Camadas</button><button id="full">Tela cheia</button></nav>
+<div id="painel" hidden></div><div id="info" hidden></div><div id="aviso" hidden></div>
+<footer>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></footer>
+<script src="pydeck.js"></script><script>
+const $=id=>document.getElementById(id);
+const send=(type,args={})=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:'+type,...args},'*');
+let mapa, camadas=[], foco, versao, modo='', vertices=[], cursor, fixo=false, base;
+const escolhas=new Map();
+function aviso(msg){$('aviso').textContent=msg;$('aviso').hidden=!msg}
+function contorno(p){
+ const a=vertices[0];
+ if(modo==='rect' && a && p)return [a,[p[0],a[1]],p,[a[0],p[1]],a];
+ return p?[...vertices,p]:vertices;
+}
+function atualizar(){
+ if(!mapa)return;
+ const layers=[base,...camadas.filter(l=>escolhas.get(l.id))];
+ if(vertices.length){
+   const path=contorno(cursor);
+   if(path.length>1)layers.push(new deck.PathLayer({id:'guia',data:[{path}],getPath:d=>d.path,getColor:[6,98,160],widthUnits:'pixels',getWidth:3}));
+   layers.push(new deck.ScatterplotLayer({id:'vertices',data:[...vertices],getPosition:d=>d,getRadius:5,radiusUnits:'pixels',getFillColor:[9,70,120]}));
+ }
+ mapa.setProps({layers});
+}
+function iniciar(tipo){
+ modo=tipo;vertices=[];cursor=null;fixo=false;$('info').hidden=true;$('painel').hidden=true;
+ for(const id of ['poly','rect'])$(id).classList.toggle('on',id===tipo);
+ $('fim').hidden=tipo!=='poly';$('undo').hidden=!tipo;$('cancel').hidden=!tipo;
+ aviso(tipo==='poly'?'Marque pelo menos três vértices e clique em Concluir.':tipo?'Clique em dois cantos opostos.':'');
+ atualizar();
+}
+function concluir(anel){
+ if(anel.length<4)return aviso('Marque pelo menos três vértices.');
+ iniciar('');
+ send('setComponentValue',{dataType:'json',value:{id:Date.now(),anel}});
+}
+function exibir(o){
+ const el=$('info');el.hidden=!o;
+ if(o){
+   el.textContent=(o.properties||o).ficha||'';
+   if(fixo){
+     const fechar=document.createElement('button');fechar.textContent='Fechar';
+     fechar.onclick=()=>{fixo=false;exibir(null)};el.prepend(fechar,document.createElement('br'));
+   }
+ }
+}
+function clique(i){
+ if(!modo){fixo=!!i.object;exibir(i.object);return}
+ if(!i.coordinate)return;
+ const p=i.coordinate.slice(0,2);
+ if(modo==='rect'&&vertices.length)return concluir(contorno(p));
+ vertices.push(p);cursor=null;atualizar();
+}
+// A seleção em tela usa a projeção da câmera, mesmo sobre pontos clicáveis.
+let origem=null;
+$('mapa').addEventListener('pointerdown',e=>{
+ origem=modo && e.isPrimary && e.button===0?[e.clientX,e.clientY]:null;
+},true);
+$('mapa').addEventListener('pointerup',e=>{
+ if(modo && origem && Math.hypot(e.clientX-origem[0],e.clientY-origem[1])<6){
+   const v=mapa.getViewports()[0];
+   clique({coordinate:v.unproject([e.clientX,e.clientY])});
+ }
+ origem=null;
+},true);
+function focar(view){mapa.setProps({initialViewState:{...view}})}
+function zoom(n){
+ const v=mapa.getViewports()[0];
+ focar({longitude:v.longitude,latitude:v.latitude,zoom:Math.min(20,Math.max(2,v.zoom+n))});
+}
+$('zoomIn').onclick=()=>zoom(1);$('zoomOut').onclick=()=>zoom(-1);$('home').onclick=()=>focar(foco);
+$('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{aviso('Tela cheia indisponível neste navegador.')}};
+$('layers').onclick=()=>{$('painel').hidden=!$('painel').hidden};
+$('poly').onclick=()=>iniciar('poly');$('rect').onclick=()=>iniciar('rect');
+$('cancel').onclick=()=>iniciar('');$('undo').onclick=()=>{vertices.pop();cursor=null;atualizar()};
+$('fim').onclick=()=>concluir([...vertices,vertices[0]]);
+window.onkeydown=e=>{if(e.key==='Escape')iniciar('')};
+let ultima=null;
+function render(args){
+ if(ultima && ultima.versao===args.versao && ultima.mapa===args.mapa && JSON.stringify(ultima.bounds)===JSON.stringify(args.bounds))return;
+ ultima=args;
+ const spec=JSON.parse(args.mapa);
+ foco=spec.initialViewState;
+ if(args.bounds){
+   const v=new deck.WebMercatorViewport({width:Math.max(innerWidth,250),height:innerHeight}).fitBounds(args.bounds,{padding:44,maxZoom:18});
+   foco={latitude:v.latitude,longitude:v.longitude,zoom:v.zoom};
+ }
+ const converter=new deck.JSONConverter({configuration:{classes:deck}});
+ $('painel').replaceChildren();
+ camadas=spec.layers.map(({data,...props})=>{
+    const layer=converter.convert({...props,data:[]}).clone({data,visible:true});
+    if(!escolhas.has(layer.id))escolhas.set(layer.id,props.visible!==false);
+    const label=document.createElement('label'), box=document.createElement('input');
+    box.type='checkbox';box.checked=escolhas.get(layer.id);
+    box.onchange=()=>{escolhas.set(layer.id,box.checked);fixo=false;exibir(null);atualizar()};
+    label.append(box,document.createTextNode(' '+layer.id));$('painel').append(label);
+    return layer;
+ });
+ if(!mapa){
+    base=new deck.TileLayer({id:'ruas',data:'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      minZoom:0,maxZoom:19,tileSize:256,pickable:false,
+      renderSubLayers:props=>{
+        const {west,south,east,north}=props.tile.bbox;
+        return new deck.BitmapLayer(props,{data:null,image:props.data,bounds:[west,south,east,north]});
+      }});
+    mapa=new deck.Deck({parent:$('mapa'),controller:{doubleClickZoom:false,dragRotate:false,touchRotate:false},
+      initialViewState:foco,onClick:i=>{if(!modo)clique(i)},getCursor:({isDragging,isHovering})=>modo?'crosshair':isDragging?'grabbing':isHovering?'pointer':'grab',
+      onHover:i=>{
+        if(modo){if(vertices.length && i.coordinate){cursor=i.coordinate.slice(0,2);atualizar()}}
+        else if(!fixo)exibir(i.object)
+      },onError:e=>{console.error(e);aviso('Falha ao carregar o mapa. Verifique a conexão e o suporte a WebGL.')}});
+ }else if(versao!==args.versao)focar(foco);
+ versao=args.versao;iniciar('');
+}
+window.addEventListener('message',e=>{
+ if(e.source!==parent || e.data.type!=='streamlit:render')return;
+ try{render(e.data.args)}catch(err){console.error(err);aviso('Falha na inicialização do PyDeck. Verifique o suporte a WebGL.')}
+ send('setFrameHeight',{height:660});
+});
+send('componentReady',{apiVersion:1});send('setFrameHeight',{height:660});
+</script></html>"""
 
 
-def _m8_adicionar_rotulo(mapa_grupo, lat, lon, texto, tipo="matricula", deslocamento=15):
-    """Rótulo Leaflet não interativo: clique continua no marcador original."""
-    folium.Marker(
-        [lat, lon],
-        icon=folium.DivIcon(
-            html=_m8_rótulo_html(texto, tipo),
-            icon_size=(0, 0),
-            icon_anchor=(-deslocamento, 15),
-            class_name="m8-label-anchor",
-        ),
-        interactive=False,
-    ).add_to(mapa_grupo)
+@st.cache_resource(show_spinner=False)
+def _componente_pydeck(versao, pagina):
+    import streamlit.components.v1 as components
+    import shutil
+    pasta = Path(tempfile.mkdtemp(prefix="prisma_lab8_"))
+    bundle = Path(pdk.__file__).parent / "nbextension" / "static" / "index.js"
+    shutil.copyfile(bundle, pasta / "pydeck.js")
+    (pasta / "index.html").write_text(pagina, encoding="utf-8")
+    return components.declare_component("prisma_lab8_pydeck", path=str(pasta))
 
 
 def _m8_mapa_unificado(clientes, ativos, raio, bairros, influencias, area,
                         rede, cotas, exibir_rotulos=True, ponto_pesquisado=None,
                         matriculas_area=None, foco_equipamentos=None, analise=None):
-    """Mapa único: consulta por ID e pontos do polígono em camada independente."""
     from shapely.geometry import mapping
-
-    lats = clientes["_lat"].astype(float).tolist()
-    lons = clientes["_lon"].astype(float).tolist()
+    from html import unescape
+    layers = []
     pontos = _m8_normalizar_pontos(ponto_pesquisado)
-    # A pesquisa por coordenadas tem prioridade sobre os demais enquadramentos.
-    if pontos:
-        centro = [
-            sum(lat for lat, _ in pontos) / len(pontos),
-            sum(lon for _, lon in pontos) / len(pontos),
-        ]
-        zoom_inicial = 17 if len(pontos) == 1 else 12
-    elif lats:
-        centro = [sum(lats) / len(lats), sum(lons) / len(lons)]
-        zoom_inicial = 16 if len(clientes) == 1 else 13
-    elif area is not None:
-        centro = [float(area.centroid.y), float(area.centroid.x)]
-        zoom_inicial = 13
-    elif foco_equipamentos:
-        # A busca por planta/logger enquadra o equipamento cadastrado.
-        centro = [
-            float(foco_equipamentos[0]["_lat"]),
-            float(foco_equipamentos[0]["_lon"]),
-        ]
-        zoom_inicial = 17 if len(foco_equipamentos) == 1 else 12
-    else:
-        centro = [-5.089, -42.801]
-        zoom_inicial = 12
-    mapa = folium.Map(location=centro, zoom_start=zoom_inicial,
-                      tiles="OpenStreetMap", control_scale=True)
-    # Tela cheia nativa do Leaflet: mantém ferramentas de desenho, rede,
-    # marcadores, pop-ups e camadas no mesmo mapa (sem novo componente).
-    Fullscreen(
-        position="topright",
-        title="Expandir mapa para tela cheia",
-        title_cancel="Sair da tela cheia",
-        force_separate_button=True,
-    ).add_to(mapa)
-    mapa.get_root().header.add_child(Element("""
-    <style>
-    .m8-label-anchor {background:transparent!important; border:0!important;}
-    .m8-label-mat,.m8-label-equip,.m8-label-ponto {
-      white-space:nowrap; display:inline-block; pointer-events:none;
-      padding:3px 6px; border-radius:5px;
-      background:rgba(255,255,255,.96); color:#18354a;
-      box-shadow:0 1px 5px rgba(12,42,64,.28);
-      border:1px solid rgba(22,84,128,.25);
-      font:600 11px/1.2 Arial,sans-serif;
-    }
-    .m8-label-mat{border-left:3px solid #16934b;}
-    .m8-label-equip{border-left:3px solid #e68e23;font-size:10px;}
-    .m8-label-ponto{border-left:3px solid #b91c1c;color:#991b1b;font-size:12px;}
-    .leaflet-control-layers-expanded {max-height:260px;overflow-y:auto;
-       font:11px/1.25 Arial,sans-serif;}
-    </style>
-    """))
 
-    if bairros:
-        # Uma única camada GeoJSON renderiza TODOS os polígonos selecionados
-        # pela localização, inclusive os sem nome e aqueles com anéis internos.
-        # Atributos servem apenas como texto do tooltip.
-        grupo = folium.FeatureGroup(name="Limites dos bairros", show=True)
-        geometrias_bairros = [
-            {
-                "type": "Feature",
-                "properties": {"bairro": str(bairro.get("nome", "Área sem nome"))},
-                "geometry": mapping(bairro.get("geometria_mapa") or bairro["geometria"]),
-            }
-            for bairro in bairros if bairro.get("geometria") is not None
-        ]
-        if geometrias_bairros:
-            folium.GeoJson(
-                {"type": "FeatureCollection", "features": geometrias_bairros},
-                name="Limites dos bairros",
-                style_function=lambda _feature: {
-                    "color": "#6387a3", "weight": 1.15,
-                    "fillColor": "#88b8de", "fillOpacity": 0.035,
-                },
-                tooltip=folium.GeoJsonTooltip(
-                    fields=["bairro"], aliases=["Bairro:"], sticky=True,
-                ),
-            ).add_to(grupo)
-            grupo.add_to(mapa)
-    if influencias:
-        grupo = folium.FeatureGroup(name="Áreas de influência", show=True)
-        for zona in influencias:
-            folium.Polygon(locations=([zona["contorno"]] + zona["buracos"]
-                                      if zona["buracos"] else zona["contorno"]),
-                           color="#9871b2", weight=1.5, fill=True,
-                           fill_opacity=.06, tooltip=html_escape(str(zona["nome"]))).add_to(grupo)
-        grupo.add_to(mapa)
+    def geometrias(nome, feicoes, cor, largura, transparencia):
+        if feicoes:
+            layers.append(pdk.Layer("GeoJsonLayer", id=nome,
+                data={"type":"FeatureCollection", "features":feicoes},
+                pickable=True, stroked=True, filled=True, get_fill_color=[*cor,transparencia],
+                get_line_color=cor, line_width_min_pixels=largura))
+
+    def feicao(geo, ficha):
+        return {"type":"Feature", "geometry":geo, "properties":{"ficha":ficha}}
+
+    geometrias("Limites dos bairros", [feicao(mapping(b.get("geometria_mapa") or b["geometria"]),
+                str(b["nome"])) for b in bairros], [69,112,150], 1, 12)
+    geometrias("Áreas de influência", [feicao({"type":"Polygon",
+        "coordinates":[[[lon,lat] for lat,lon in anel] for anel in [z["contorno"],*z["buracos"]]]},
+        str(z["nome"])) for z in influencias], [128,74,163], 1.5, 14)
     if area is not None:
-        folium.GeoJson(mapping(area), name="Área desenhada", show=True,
-                       style_function=lambda _: {"color":"#087d8c", "weight":3,
-                                                  "fillColor":"#22b8b8", "fillOpacity":.09}).add_to(mapa)
-    if rede and rede.get("trechos", 0):
-        folium.GeoJson(
-            rede["geojson"], name="Rede de água — recorte", show=True,
-            style_function=lambda _: {"color": "#0874bc", "weight": 2.6, "opacity": .9},
-            tooltip=folium.GeoJsonTooltip(
-                fields=["identificacao", "diametro_nominal", "material", "tipo_pavimento"],
-                aliases=["Trecho (GID):", "Diâmetro nominal:", "Material:", "Pavimento:"],
-                sticky=True, labels=True,
-            ),
-            popup=folium.GeoJsonPopup(
-                fields=["identificacao", "trecho_atual", "trecho_antigo",
-                        "diametro_nominal", "material", "tipo_pavimento",
-                        "extensao", "profundidade", "funcao", "situacao",
-                        "data_implantacao"],
-                aliases=["Trecho (GID):", "Trecho atual:", "Trecho antigo:",
-                         "Diâmetro nominal:", "Material:", "Tipo de pavimento:",
-                         "Extensão:", "Profundidade:", "Função:", "Situação:",
-                         "Data de implantação:"],
-                labels=True,
-                style="font-family:Segoe UI,Arial,sans-serif;font-size:12px;",
-            ),
-        ).add_to(mapa)
+        geometrias("Área selecionada",[feicao(mapping(area),"Área selecionada")],[3,129,145],3,19)
+    if rede and rede.get("trechos"):
+        geometrias("Rede de água", [feicao(f["geometry"],"\n".join(
+            f"{k.replace('_',' ').capitalize()} · {unescape(str(v))}" for k,v in f["properties"].items()))
+            for f in rede["geojson"]["features"]], [0,100,211], 3, 0)
 
-    # Rótulos P1, P2... sempre visíveis, mesmo com rótulos de ativos desativados.
-    for indice, (lat, lon) in enumerate(pontos, start=1):
-        identificacao = f"P{indice}"
-        elevacao = _m8_formatar_cota(cotas.get((lat, lon)))
-        popup_ponto = (
-            f"<div style='min-width:180px'><b>Ponto {identificacao}</b>"
-            f"<div><b>Latitude:</b> {lat:.8f}</div>"
-            f"<div><b>Longitude:</b> {lon:.8f}</div>"
-            + (f"<div><b>Cota da superfície:</b> {elevacao}</div>"
-               if elevacao else "")
-            + "</div>"
-        )
-        folium.Marker(
-            [lat, lon],
-            tooltip=f"{identificacao} — coordenada pesquisada",
-            popup=folium.Popup(popup_ponto, max_width=300),
-            icon=folium.Icon(color="red", icon="crosshairs", prefix="fa"),
-        ).add_to(mapa)
-        folium.CircleMarker(
-            location=[lat, lon], radius=5, color="#B91C1C",
-            weight=2, fill=True, fill_color="#FFFFFF", fill_opacity=1,
-            tooltip=identificacao,
-        ).add_to(mapa)
-        _m8_adicionar_rotulo(mapa, lat, lon, identificacao,
-                             tipo="ponto", deslocamento=18)
+    def ponto(lat,lon,texto,ficha,cor):
+        cota = _m8_formatar_cota(cotas.get((lat,lon)))
+        if cota:
+            ficha += f"\nCota da superfície · {cota}"
+        return dict(pos=[float(lon),float(lat)], texto=str(texto), ficha=ficha, cor=cor)
 
-    # Matrículas no polígono: camada independente e agrupada, sem rótulos
-    # permanentes. Em zoom próximo, ao passar o mouse, cada ponto informa
-    # sua matrícula. A rede continua em camada própria, sem interferência.
+    def marcadores(nome, dados, tamanho, rotular=False, mostrar=True):
+        if not dados:
+            return
+        layers.append(pdk.Layer("ScatterplotLayer", id=nome,data=dados,
+            get_position="pos",get_fill_color="cor",radius_units='"pixels"',get_radius=tamanho,
+            stroked=True,get_line_color=[255,255,255],line_width_min_pixels=1.5,
+            pickable=True,visible=mostrar))
+        if rotular:
+            layers.append(pdk.Layer("TextLayer", id="Rótulos · "+nome, data=dados,
+                get_position="pos", get_text="texto", get_size=13, get_color=[255,255,255],
+                get_pixel_offset=[0,-21],background=True,get_background_color="cor",
+                background_padding=[5,3],font_weight=700,character_set='"auto"',pickable=False))
+
+    matriculas = set(clientes.NUM_LIGACAO.astype(str))
     if matriculas_area is not None and not matriculas_area.empty:
-        grupo_area = folium.plugins.MarkerCluster(
-            name="Matrículas dentro do polígono",
-            show=analise is None, control=True,
-            max_cluster_radius=55,
-            show_coverage_on_hover=False,
-            spiderfy_on_max_zoom=True,
-            chunked_loading=True,
-            remove_outside_visible_bounds=True,
-        )
-        marcadores_consultados = {
-            (str(linha["NUM_LIGACAO"]), round(float(linha["_lat"]), 7),
-             round(float(linha["_lon"]), 7))
-            for _, linha in clientes.iterrows()
-        }
-        for _, linha in matriculas_area.iterrows():
-            lat, lon = float(linha["_lat"]), float(linha["_lon"])
-            matricula = str(linha["NUM_LIGACAO"])
-            if (matricula, round(lat, 7), round(lon, 7)) in marcadores_consultados:
-                continue
-            popup_area = (
-                "<div style='min-width:170px'><b>Matrícula:</b> "
-                + html_escape(matricula)
-                + "<div><b>Bairro:</b> "
-                + html_escape(str(linha.get("BAIRRO", "")))
-                + "</div></div>"
-            )
-            folium.Marker(
-                [lat, lon],
-                tooltip=folium.Tooltip(
-                    "Matrícula: " + html_escape(matricula), sticky=True,
-                ),
-                popup=folium.Popup(popup_area, max_width=280),
-                icon=folium.Icon(color="lightblue", icon="home", prefix="fa"),
-            ).add_to(grupo_area)
-        grupo_area.add_to(mapa)
-
-
-    # Marcadores sempre visíveis: não constam no controle de camadas.
-    # As opções "Matrículas consultadas", "Poço / Ativo(s)" e
-    # "Logger(s)" controlam SOMENTE os respectivos rótulos fixos.
-    grupo_clientes = folium.FeatureGroup(
-        name="Marcadores de matrículas", show=True, control=False,
-    )
-    rotulos_matriculas = (
-        folium.FeatureGroup(name="Matrículas consultadas", show=True)
-        if exibir_rotulos else None
-    )
-    for _, linha in clientes.iterrows():
-        lat, lon = float(linha["_lat"]), float(linha["_lon"])
-        matricula = str(linha["NUM_LIGACAO"])
-        cota = cotas.get((lat, lon))
-        elevacao = _m8_formatar_cota(cota)
-        pop = _popup_cliente(linha)
-        if elevacao:
-            pop += f"<div><b>Cota da superfície:</b> {elevacao}</div>"
-        # Tooltip do próprio marcador: funciona com rótulos fixos desligados.
-        tooltip_matricula = folium.Tooltip(
-            f"Matrícula: {html_escape(matricula)} • "
-            f"Elevação: {html_escape(elevacao) if elevacao else 'indisponível'}",
-            sticky=True,
-        )
-        folium.Marker(
-            [lat, lon], tooltip=tooltip_matricula,
-            popup=folium.Popup(pop, max_width=380),
-            icon=folium.Icon(color="green", icon="home", prefix="fa"),
-        ).add_to(grupo_clientes)
-        folium.Circle([lat, lon], radius=raio, color="#397cba", fill=False,
-                      opacity=.32, weight=1, tooltip=f"Proximidade: {raio} m").add_to(grupo_clientes)
-        if rotulos_matriculas is not None:
-            _m8_adicionar_rotulo(rotulos_matriculas, lat, lon,
-                                 f"{matricula} • {elevacao}" if elevacao else matricula,
-                                 deslocamento=19)
-    grupo_clientes.add_to(mapa)
-    if rotulos_matriculas is not None:
-        rotulos_matriculas.add_to(mapa)
-
-    for tipo, cor, icone in (("Poço / Ativo", "blue", "tint"), ("Logger", "orange", "signal")):
-        # Ícones e popups ficam nesta camada permanente (control=False).
-        grupo = folium.FeatureGroup(
-            name="Marcadores — " + tipo, show=True, control=False,
-        )
-        # Cada checkbox do Leaflet comanda apenas o texto da categoria.
-        rotulos_equipamento = (
-            folium.FeatureGroup(name=tipo + "(s)", show=True)
-            if exibir_rotulos else None
-        )
-        filtrados = [ativo for ativo in ativos if ativo.get("_tipo") == tipo]
-        for i, ativo in enumerate(filtrados[:LIMITE_EQUIPAMENTOS_MAPA]):
-            lat, lon = float(ativo["_lat"]), float(ativo["_lon"])
-            nome = str(ativo.get("IDENTIFICACAO_ATIVO") or ativo.get("_nome") or "").strip()
-            elevacao = _m8_formatar_cota(cotas.get((lat, lon)))
-            # A cota é do terreno (DSM/MDE), nunca a altitude hidráulica do ativo.
-            popup = _popup_ativo(ativo)
-            if elevacao:
-                popup += f"<div><b>Cota da superfície:</b> {elevacao}</div>"
-            tooltip = f"{tipo}: {nome}" + (f" • {elevacao}" if elevacao else "")
-            folium.Marker([lat, lon], popup=folium.Popup(popup, max_width=360),
-                          tooltip=tooltip,
-                          icon=folium.Icon(color=cor, icon=icone, prefix="fa")).add_to(grupo)
-            if rotulos_equipamento is not None and i < 110 and nome:
-                texto_rotulo = f"{nome[:36]} • {elevacao}" if elevacao else nome[:36]
-                _m8_adicionar_rotulo(rotulos_equipamento, lat, lon, texto_rotulo,
-                                     tipo="ativo", deslocamento=17)
-        grupo.add_to(mapa)
-        if rotulos_equipamento is not None:
-            rotulos_equipamento.add_to(mapa)
-
-    Draw(export=False, position="topleft",
-         draw_options={"polygon": {"allowIntersection": False, "showArea": True},
-                       "rectangle": True, "polyline": False, "circle": False,
-                       "circlemarker": False, "marker": False},
-         edit_options={"edit": False, "remove": True}).add_to(mapa)
-    if pontos:
-        # Enquadra todos os pontos da lista; para ponto único mantém zoom 17.
-        if len(pontos) > 1:
-            latitudes = [lat for lat, _ in pontos]
-            longitudes = [lon for _, lon in pontos]
-            mapa.fit_bounds(
-                [[min(latitudes), min(longitudes)],
-                 [max(latitudes), max(longitudes)]],
-                padding=(55, 55), max_zoom=17,
-            )
-    elif area is not None:
-        oeste, sul, leste, norte = area.bounds
-        mapa.fit_bounds([[sul, oeste], [norte, leste]], padding=(35, 35), max_zoom=17)
-    elif foco_equipamentos and len(foco_equipamentos) > 1:
-        latitudes = [float(a["_lat"]) for a in foco_equipamentos]
-        longitudes = [float(a["_lon"]) for a in foco_equipamentos]
-        mapa.fit_bounds(
-            [[min(latitudes), min(longitudes)],
-             [max(latitudes), max(longitudes)]],
-            padding=(55, 55), max_zoom=17,
-        )
-    elif len(clientes) > 1:
-        mapa.fit_bounds([[min(lats), min(lons)], [max(lats), max(lons)]],
-                        padding=(60, 60), max_zoom=16)
+        marcadores("Matrículas dentro do polígono", [
+            ponto(r["_lat"],r["_lon"],m,f"Matrícula {m}\n{r.get('BAIRRO','')}",[43,137,186])
+            for r in matriculas_area.to_dict("records") if (m:=str(r["NUM_LIGACAO"])) not in matriculas],
+            4,mostrar=analise is None)
+    consultados = [ponto(r["_lat"],r["_lon"],r["NUM_LIGACAO"],
+        f"Matrícula {r['NUM_LIGACAO']}\n{r.get('END_LIGACAO','')}\nÁrea de influência · {r.get('_influencia','')}",
+        [11,121,84]) for r in clientes.to_dict("records")]
+    if consultados:
+        layers.append(pdk.Layer("ScatterplotLayer",id="Raio de consulta",data=consultados,
+            get_position="pos",get_radius=int(raio),filled=False,stroked=True,
+            get_line_color=[38,112,172,180],line_width_min_pixels=2))
+    marcadores("Matrículas consultadas",consultados,8,exibir_rotulos)
     if analise is not None:
-        _camada_pressao(mapa, analise)
-        oeste, sul, leste, norte = area.bounds
-        mapa.fit_bounds([[sul, oeste], [norte, leste]], padding=(35,35), max_zoom=18)
-    folium.LayerControl(collapsed=True, position="topright").add_to(mapa)
-    return mapa
+        df, _, resumo, modo, *_ = analise
+        freq = modo.startswith("Frequência")
+        historicos = df.iloc[::-1].groupby("Ponto",sort=False)
+        medicoes = []
+        for chave,r in resumo.iterrows():
+            valor = r.Frequencia if freq else r.Media if modo.startswith("Média") else r.Pressao
+            texto = f"{valor:.1%}" if freq else f"{valor:.1f} mca"
+            cor = list(bytes.fromhex(_cor(valor,freq)[1:]))
+            ficha = [f"{chave} · {texto}",f"Medições · {r.Medicoes} | Média · {r.Media:.1f} mca",
+                     f"Abaixo de 10 mca em {r.Frequencia:.1%}"]
+            for med in historicos.get_group(chave).head(8).itertuples():
+                ref = f"O.S. {med.OS}" if med.OS else f"Atividade {med.Atividade}" if med.Atividade else f"Protocolo {med.Protocolo}" if med.Protocolo else ""
+                ficha.append(f"{med.Data:%d/%m/%Y} {med.Hora} · {med.Pressao:g} mca {ref}")
+            medicoes.append(ponto(r.Lat,r.Lon,texto,"\n".join(ficha),cor))
+        marcadores("Pressões · "+modo,medicoes,7)
+    for tipo,cor in (("Poço / Ativo",[11,90,182]),("Logger",[195,85,8])):
+        itens = [a for a in ativos if a["_tipo"]==tipo][:LIMITE_EQUIPAMENTOS_MAPA]
+        marcadores(tipo,[ponto(a["_lat"],a["_lon"],a.get("IDENTIFICACAO_ATIVO") or a.get("_nome"),
+            f"{tipo} · {a.get('IDENTIFICACAO_ATIVO','')}\n{a.get('_nome','')}",cor) for a in itens],
+            9,exibir_rotulos)
+    marcadores("Coordenadas",[ponto(lat,lon,f"P{i}",f"P{i} · {lat:.8f}, {lon:.8f}",[185,28,28])
+                              for i,(lat,lon) in enumerate(pontos,1)],7,True)
+    foco = pontos or [(float(a["_lat"]),float(a["_lon"])) for a in (foco_equipamentos or [])]
+    foco = foco or [(c["pos"][1],c["pos"][0]) for c in consultados]
+    bounds = None
+    if area is not None:
+        x,y,X,Y = area.bounds
+        bounds = [[x,y],[X,Y]]
+    elif len(set(foco))>1:
+        ys,xs = zip(*foco)
+        bounds = [[min(xs),min(ys)],[max(xs),max(ys)]]
+    lat,lon = foco[0] if foco else (-5.089,-42.801)
+    camera = pdk.ViewState(latitude=lat,longitude=lon,zoom=17 if foco else 12)
+    mapa = pdk.Deck(layers=layers,initial_view_state=camera,map_style=None,map_provider=None)
+    return mapa.to_json(), bounds
 
 
 @st.dialog("📉 Análise de Comportamento de Logger", width="large")
@@ -1867,31 +1770,6 @@ def _cor(valor, frequencia):
                 "#eab308" if valor <= .5 else "#ea580c" if valor <= .75 else "#dc2626")
     return ("#dc2626" if valor == 0 else "#ea580c" if valor <= 5 else
             "#eab308" if valor < 10 else "#15803d" if valor <= 15 else "#2563eb")
-
-
-def _camada_pressao(mapa, analise):
-    df, _, resumo, modo, *_ = analise
-    camada = folium.FeatureGroup(name="Pressões • "+modo).add_to(mapa)
-    freq = modo.startswith("Frequência")
-    historicos = df.iloc[::-1].groupby("Ponto", sort=False)
-    if len(resumo)>1000:
-        st.caption("Mapa limitado aos 1.000 pontos mais recentes. Os indicadores e a tabela consideram todos.")
-    for ponto, r in resumo.head(1000).iterrows():
-        valor = r.Frequencia if freq else r.Media if modo.startswith("Média") else r.Pressao
-        texto = f"{valor:.1%}" if freq else f"{valor:.1f} mca"
-        titulo = html_escape(ponto).replace(chr(96), "&#96;").replace("$","&#36;")
-        linhas = [f"<b>{titulo} · {texto}</b>", f"{r.Medicoes} medições · média {r.Media:.1f} mca",
-                  f"Abaixo de 10 mca em {r.Frequencia:.1%}"]
-        for med in historicos.get_group(ponto).head(8).itertuples():
-            linhas.append(f"{med.Data:%d/%m/%Y} {med.Hora} · {med.Pressao:g} mca")
-            if med.OS or med.Atividade or med.Protocolo:
-                ref = "O.S. "+med.OS if med.OS else "Atividade "+med.Atividade if med.Atividade else "Protocolo "+med.Protocolo
-                linhas.append(html_escape(ref).replace(chr(96), "&#96;").replace("$","&#36;"))
-        linhas.append("Histórico completo na tabela abaixo do mapa.")
-        folium.CircleMarker([r.Lat,r.Lon], radius=7, weight=2, color="#ffffff",
-            fill=True, fill_color=_cor(valor, freq), fill_opacity=.95,
-            tooltip=f"{titulo} · {texto} · n={r.Medicoes}",
-            popup=folium.Popup("<br>".join(linhas), max_width=340)).add_to(camada)
 
 
 def _contexto(resumo, rede):
@@ -2507,7 +2385,7 @@ def exibir_consulta_operacional() -> None:
     col_mapa, col_rede, col_limpar = st.columns([3.5, 1.4, 1.2], vertical_alignment="bottom")
     with col_mapa:
         st.subheader("🗺️ Mapa integrado")
-        st.caption("Use as ferramentas de polígono ou retângulo no canto superior esquerdo do mapa. A listagem será atualizada ao terminar o desenho.")
+        st.caption("PyDeck • Para traçar um polígono, marque os vértices e clique em Concluir. Para um retângulo, marque dois cantos opostos.")
     with col_rede:
         rede_ativa = bool(area_id and st.session_state.get("lab8_integrado_rede_id") == area_id)
         rotulo_botao = "Ocultar rede" if rede_ativa else "Exibir rede da área"
@@ -2553,7 +2431,7 @@ def exibir_consulta_operacional() -> None:
     if area is not None and not pontos_area.empty and analise is None:
         st.caption(
             f"Matrículas no mapa: {len(pontos_area):,} ponto(s), "
-            "em camada agrupada. Aproxime e passe o mouse para ver a matrícula."
+            "na camada de matrículas. Aproxime e passe o mouse para ver a matrícula."
             .replace(",", ".")
         )
     rotulos = st.checkbox("Exibir rótulos fixos das matrículas pesquisadas e equipamentos", value=True,
@@ -2565,32 +2443,29 @@ def exibir_consulta_operacional() -> None:
         matriculas_area=pontos_area,
         foco_equipamentos=ativos_pesquisados, analise=analise,
     )
-    # Trocar a chave ao alternar rótulos força a reconstrução correta do
-    # componente Leaflet. A consulta, a área desenhada e os filtros continuam
-    # preservados em st.session_state, sem alterar a base de matrículas.
-    # A identidade do mapa inclui a versão das feições. Sem isso, o componente
-    # Leaflet pode conservar a camada anterior mesmo após uma nova leitura GPKG.
-    hash_bairros = hashlib.sha256(
-        repr(assinaturas_bairros).encode("utf-8")
-    ).hexdigest()[:12]
-    chave_mapa = (
-        f"lab8_mapa_integrado_{st.session_state.get('lab8_integrado_versao_mapa', 0)}"
-        f"_rotulos_{int(rotulos)}_bairros_{hash_bairros}"
-    )
-    if analise is not None:
-        chave_mapa += hashlib.sha256(repr((area_id, analise[3:])).encode()).hexdigest()[:16]
-    retorno = st_folium(
-        mapa, width=None, height=660, returned_objects=["all_drawings"],
-        key=chave_mapa,
-    )
-    if isinstance(retorno, dict):
-        nova_area = _m8_area_desenhada(retorno.get("all_drawings") or [])
-        if nova_area is not None:
-            novo_wkb = nova_area.wkb
-            if novo_wkb != st.session_state.get("lab8_integrado_area"):
-                st.session_state["lab8_integrado_area"] = novo_wkb
-                st.session_state.pop("lab8_integrado_rede_id", None)
+    componente = _componente_pydeck(pdk.__version__, _PAGINA_WEBGL)
+    versao = f"{st.session_state.get('lab8_integrado_versao_mapa',0)}-{area_id}"
+    evento = componente(mapa=mapa[0], bounds=mapa[1], versao=versao,
+                        key="lab8_webgl", default=None)
+    if isinstance(evento,dict) and evento.get("id") != st.session_state.get("lab8_desenho_recebido"):
+        from shapely.geometry import Polygon
+        st.session_state["lab8_desenho_recebido"] = evento.get("id")
+        anel = evento.get("anel")
+        try:
+            if not isinstance(anel,list) or not 4 <= len(anel) <= 5000:
+                raise ValueError
+            geometria = Polygon([(float(x),float(y)) for x,y in anel])
+            if not geometria.is_valid:
+                raise ValueError
+            nova_area, erro = _validar_area_selecionada(geometria)
+            if erro:
+                st.warning(erro)
+            elif nova_area.wkb != st.session_state.get("lab8_integrado_area"):
+                st.session_state["lab8_integrado_area"] = nova_area.wkb
+                st.session_state.pop("lab8_integrado_rede_id",None)
                 st.rerun()
+        except (ValueError,TypeError,OverflowError):
+            st.warning("Desenho inválido. Selecione uma área sem cruzamentos.")
 
     if analise is not None:
         _detalhes(analise, rede)
