@@ -1660,20 +1660,14 @@ def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True, inicio=
         referencias = referencias_periodo_ri7(grupo, fichas, por_os, inicio, fim)
         if len(referencias) == 1:
             item, comuns = referencias[0]
-            ficha = dict(item, _referencia_os=True,
-                         _titulo_ri7=f"Ficha do período ({len(comuns)}/{len(numeros)} O.S.)")
-            if comuns != numeros:
-                ficha["descricao"] = ("Registro das O.S. em comum. " +
-                                      (str(item.get("descricao") or "").strip() or "Ficha sem descrição."))
-            return ficha, [], None
+            return dict(item, _referencia_os=True), [], None
         if referencias:
             relatos = []
-            for item, comuns in referencias:
-                relatos.append(f"{item.get('data_identificacao')} • {item.get('titulo') or item['id']} "
-                               f"({len(comuns)} O.S. em comum) — {item.get('status') or 'Status não informado'}"
-                               + "\n" + (str(item.get("descricao") or "").strip() or "Ficha sem descrição."))
-            return {"_titulo_ri7": "Ocorrências do período", "_varias": True,
-                    "descricao": "\n\n".join(relatos)}, [], None
+            for item, _ in referencias:
+                identificacao = " — ".join(str(item.get(k) or "").strip()
+                    for k in ("data_identificacao", "titulo", "status") if item.get(k))
+                relatos.append((identificacao + "\n" + str(item.get("descricao") or "")).strip())
+            return {"_varias": True, "descricao": "\n\n".join(relatos)}, [], None
         if inicio is not None and fim is not None:
             return None, [], "Não foi possível identificar uma ficha com segurança neste período."
         comuns = [{eid for eid, _ in por_os.get((normalizar(cidades[0]), n), [])} for n in numeros]
@@ -2409,7 +2403,7 @@ def ri7_quadro_imagem(pdf, imagem, x, y, w, h):
             return
         except Exception:
             pass
-    ri7_escrever(pdf, 'Mapa indisponível para esta seleção', x+w/2, y+h/2,
+    ri7_escrever(pdf, '—', x+w/2, y+h/2,
                  10, RI7_AZUL_ESCURO, alinhar='center')
 
 
@@ -2423,7 +2417,7 @@ def ri7_imagem_cartografica(mapa, largura, altura, registros=None):
     imagem = _ri7_PILImage.new('RGB', (largura, altura), '#F2F6FA')
     desenho = _ri7_ImageDraw.Draw(imagem)
     desenho.rectangle((8, 8, largura-8, altura-8), outline='#B9CAD9', width=2)
-    desenho.text((15, 17), 'MAPA-BASE INDISPONIVEL - COORDENADAS REAIS', fill='#174E88')
+    desenho.text((15, 17), 'DISTRIBUICAO ESPACIAL DOS PONTOS', fill='#174E88')
     coordenadas = []
     if isinstance(registros, pd.DataFrame) and not registros.empty:
         for _, linha in registros.iterrows():
@@ -2480,7 +2474,7 @@ def ri7_descrever_unidade(concentracoes):
 
 def ri7_pagina_panorama(pdf, concentracoes, grupos, pressao, pontos_todos,
                         inicio, fim, contexto, raio_cluster, raio_proximidade):
-    ri7_cabecalho(pdf,'Farol Operacional — Relatório de Concentrações',
+    ri7_cabecalho(pdf,'Relatório de Concentrações',
                   inicio,fim,ri7_descrever_unidade(concentracoes),'Visão Geral')
     ri7_tarja(pdf, 'Panorama Territorial das Concentrações', 25, 459, 370, 30)
     ri7_tarja(pdf, 'Panorama do Período', 410, 459, 407, 30)
@@ -2676,9 +2670,9 @@ def ri7_resumo_eventos_relacionados(eventos):
 
 def ri7_pagina_concentracao(pdf, conc, grupo, eventos, vinculadas, nao_vinculadas,
                             acompanhamento, contexto, pressao, inicio, fim,
-                            raio_cluster, imagem_mapa=None, aviso_ficha=None):
+                            raio_cluster, imagem_mapa=None):
     unidade = ri7_descrever_unidade(pd.DataFrame([conc]))
-    ri7_cabecalho(pdf,'Farol Operacional — Relatório de Concentrações',
+    ri7_cabecalho(pdf,'Relatório de Concentrações',
                   inicio,fim,unidade,'Análise da Concentração')
     codigo = str(conc.get('Concentração',''))
     regional = str(conc.get("Regional", "") or "")
@@ -2718,14 +2712,15 @@ def ri7_pagina_concentracao(pdf, conc, grupo, eventos, vinculadas, nao_vinculada
     if len(registros)>max_registros:
         ri7_escrever(pdf, f'+ {len(registros)-max_registros} O.S. na página de continuação',
                      368,201,7.3,RI7_AZUL,negrito=True)
-    # Quadros inferiores, ancorados — nao se deslocam conforme o numero de O.S.
+    if not acompanhamento:
+        return registros, False
+    if acompanhamento.get("_varias"):
+        ri7_retangulo(pdf, 25, 65, 792, 118, '#FFFFFF', '#BDD4E9')
+        ri7_tarja(pdf, "Ocorrências do período", 25, 154, 792, 29, tamanho=10)
+        return registros, ri7_desenhar_descricao(pdf, acompanhamento["descricao"], x=38, largura=766)
     ri7_retangulo(pdf, 25, 65, 251, 118, '#FFFFFF', '#BDD4E9')
-    titulo_acomp = "Ficha por O.S. do recorte" if (acompanhamento or {}).get("_referencia_os") else "Acompanhamento Operacional"
-    titulo_acomp = (acompanhamento or {}).get("_titulo_ri7", titulo_acomp)
-    ri7_tarja(pdf,titulo_acomp,25,154,251,29,tamanho=9.5)
-    if (acompanhamento or {}).get("_varias"):
-        ri7_paragrafo(pdf, "Há várias fichas compatíveis. Os relatos foram separados por ocorrência.", 34,133,232,tamanho=8)
-    elif acompanhamento:
+    ri7_tarja(pdf, "Acompanhamento Operacional",25,154,251,29,tamanho=9.5)
+    if acompanhamento:
         ri7_escrever(pdf,'Status:',34,134,8,RI7_AZUL,negrito=True)
         ri7_escrever(pdf,str(acompanhamento.get('status','') or 'Não informado'),100,134,7.7,largura=164)
         ri7_escrever(pdf,'Finalizado:',34,116,8,RI7_AZUL,negrito=True)
@@ -2734,8 +2729,6 @@ def ri7_pagina_concentracao(pdf, conc, grupo, eventos, vinculadas, nao_vinculada
         ri7_escrever(pdf,str(acompanhamento.get('municipio','') or conc.get('Município','')),100,98,7.7,largura=164)
         ri7_escrever(pdf,'Regional:',34,80,8,RI7_AZUL,negrito=True)
         ri7_escrever(pdf,str(acompanhamento.get('regional','') or 'Não informado'),100,80,7.7,largura=164)
-    else:
-        ri7_paragrafo(pdf,'Vínculo não confirmado.',34,133,232,tamanho=8)
     ri7_retangulo(pdf, 286, 65, 259, 118, '#FFFFFF', '#BDD4E9')
     ri7_tarja(pdf,'Validações Operacionais',286,154,259,29,tamanho=10)
     verificacoes=[('ArcGIS','arcgis'),('SIA','sia'),('Loggers','loggers'),('Retorno','retorno_operacao')]
@@ -2752,13 +2745,13 @@ def ri7_pagina_concentracao(pdf, conc, grupo, eventos, vinculadas, nao_vinculada
     ri7_tarja(pdf,'Descrição da Ocorrência',555,154,262,29,tamanho=10)
     descricao = str((acompanhamento or {}).get('descricao','') or '').strip()
     if not descricao:
-        descricao = aviso_ficha or 'Ficha localizada sem descrição da ocorrência.'
+        descricao = '—'
     descricao_continua = ri7_desenhar_descricao(pdf, descricao)
     return registros, descricao_continua
 
 
 def ri7_pagina_os_continuacao(pdf, conc, registros, inicio, fim, n_pagina):
-    ri7_cabecalho(pdf,'Farol Operacional — Relatório de Concentrações',inicio,fim,
+    ri7_cabecalho(pdf,'Relatório de Concentrações',inicio,fim,
                   ri7_descrever_unidade(pd.DataFrame([conc])),
                   'O.S. vinculadas — continuação')
     ri7_tarja(pdf,f"{conc.get('Concentração','')} — O.S. vinculadas (continuação {n_pagina})",
@@ -2778,22 +2771,25 @@ def ri7_pagina_os_continuacao(pdf, conc, registros, inicio, fim, n_pagina):
         ri7_escrever(pdf,grupo,685,yy,8,RI7_AZUL,largura=128)
 
 
-def ri7_pagina_evidencia(pdf, conc, graficos, inicio, fim):
+def ri7_pagina_evidencia(pdf, conc, graficos, inicio, fim, avisos):
     for numero,(logger, imagem) in enumerate(graficos, 1):
-        ri7_cabecalho(pdf,'Farol Operacional — Relatório de Concentrações',
+        try:
+            with _ri7_PILImage.open(io.BytesIO(imagem)) as im:
+                im.load()
+                iw,ih=im.size
+            _ri7_ImageReader(io.BytesIO(imagem)).getRGBData()
+        except Exception:
+            avisos.append(f"{conc.get('Concentração', '')} — Imagem de logger inválida.")
+            continue
+        ri7_cabecalho(pdf,'Relatório de Concentrações',
                       inicio,fim,ri7_descrever_unidade(pd.DataFrame([conc])),
                       'Evidências de loggers')
         ri7_tarja(pdf,f"Evidência de Logger — {conc.get('Concentração','')}",25,458,792,30)
         texto = f"Logger {numero}: {rotulo_logger(logger)}  |  Distância: {logger.get('Distância','')}"
         ri7_escrever(pdf,texto,36,428,10.5,RI7_AZUL,negrito=True,largura=762)
-        try:
-            with _ri7_PILImage.open(io.BytesIO(imagem)) as im:
-                iw,ih=im.size
-            fator=min(763/iw,350/ih)
-            ww,hh=iw*fator,ih*fator
-            ri7_quadro_imagem(pdf,imagem, (RI7_A4_LARGURA-ww)/2, 87+(350-hh)/2, ww, hh)
-        except Exception:
-            ri7_escrever(pdf,'Imagem de logger inválida; não exibida.',40,399,9)
+        fator=min(763/iw,350/ih)
+        ww,hh=iw*fator,ih*fator
+        ri7_quadro_imagem(pdf,imagem, (RI7_A4_LARGURA-ww)/2, 87+(350-hh)/2, ww, hh)
         yield
 
 
@@ -2953,7 +2949,7 @@ def ri7_pagina_sanear_continuacao(pdf, restante, inicio, fim, municipio, num):
 
 
 def ri7_pagina_descricao_continuacao(pdf, conc, linhas, inicio, fim, numero):
-    ri7_cabecalho(pdf,'Farol Operacional — Relatório de Concentrações',
+    ri7_cabecalho(pdf,'Relatório de Concentrações',
                   inicio,fim,ri7_descrever_unidade(pd.DataFrame([conc])),
                   'Descrição da ocorrência — continuação')
     ri7_tarja(pdf,f"{conc.get('Concentração','')} — Descrição da ocorrência "
@@ -2971,7 +2967,7 @@ def ri7_pagina_descricao_continuacao(pdf, conc, linhas, inicio, fim, numero):
 def pdf_relatorio(resumo, associados, territoriais, achados, inicio, fim, raio, n_os, n_bp,
                   concentracoes=None, grupos=None, raio_cluster=RAIO_CONCENTRACOES_M, contexto=None, pressao=None,
                   pontos_todos=None, indice_graficos=None, raio_operacional_loggers=RAIO_OPERACIONAL_EVIDENCIAS,
-                  incluir_sanear=True, regional_api=""):
+                  incluir_sanear=True, regional_api="", avisos=None):
     """Novo relatorio institucional, com paginas dinamicas e sem celulas nao quebraveis.
 
     Secoes: panorama; ficha por concentracao + excedentes; imagens reais de loggers;
@@ -2990,7 +2986,8 @@ def pdf_relatorio(resumo, associados, territoriais, achados, inicio, fim, raio, 
     buffer = io.BytesIO()
     pdf = RI7CanvasNumerado(buffer, pagesize=landscape(A4), pageCompression=1)
     pdf.regional_api = regional_api
-    pdf.setTitle('PRISMA COI — Relatório Integrado: Farol e Baixa Pressão')
+    avisos = [] if avisos is None else avisos
+    pdf.setTitle('Relatório Integrado de Concentrações e Baixa Pressão')
     if regional_api:
         pdf.setSubject("Regionais API — " + regional_api)
     pdf.setAuthor('COI — Centro de Operações Integradas')
@@ -3043,11 +3040,13 @@ def pdf_relatorio(resumo, associados, territoriais, achados, inicio, fim, raio, 
                     eventos.append(manual)
             acompanhamento,_,aviso_ficha = ficha_acompanhamento(
                 conc,grupo,contexto,incluir_movimentacoes=False,inicio=inicio,fim=fim)
+            if aviso_ficha:
+                avisos.append(f"{codigo} — {aviso_ficha}")
             mapa = mapa_ficha_farol(conc,grupo,pressao.iloc[:0],contexto,raio_cluster)
             imagem = ri7_imagem_cartografica(mapa,850,675,grupo)
             registros, descricao_continua = ri7_pagina_concentracao(
                 pdf,conc,grupo,eventos,vinculadas,nao,acompanhamento,
-                contexto,pressao,inicio,fim,raio_cluster,imagem,aviso_ficha=aviso_ficha)
+                contexto,pressao,inicio,fim,raio_cluster,imagem)
             terminar_pagina()
             restantes = registros[9:]
             for i in range(0,len(restantes),19):
@@ -3067,7 +3066,7 @@ def pdf_relatorio(resumo, associados, territoriais, achados, inicio, fim, raio, 
                     terminar_pagina()
             for _ in ri7_pagina_evidencia(
                 pdf,conc,ri7_imagens_loggers(conc,contexto,indice_graficos,
-                                              raio_operacional_loggers),inicio,fim):
+                                              raio_operacional_loggers),inicio,fim,avisos):
                 terminar_pagina()
 
     if not pressao.empty:
@@ -3101,13 +3100,7 @@ def pdf_relatorio(resumo, associados, territoriais, achados, inicio, fim, raio, 
                                                                    inicio,fim,municipios,i//19+1)
                                     terminar_pagina()
             except (ET.ParseError,OSError,ValueError,TypeError,KeyError,IndexError) as erro:
-                # Mantem PDF valido mesmo se a camada de terceiro for invalida.
-                ri7_cabecalho(pdf,'Monitoramento de Baixa Pressão — COI',inicio,fim,
-                              municipios,'Anexo Sanear', tipo_campo='Município(s)')
-                ri7_tarja(pdf,'Anexo Sanear — indisponível',25,458,792,31)
-                ri7_paragrafo(pdf,'Não foi possível processar a camada Sanear: ' + str(erro),
-                              36,405,760,9)
-                terminar_pagina()
+                avisos.append("Não foi possível completar o anexo Sanear.")
     pdf.save()
     return buffer.getvalue()
 
@@ -3373,6 +3366,7 @@ if r:
                         carregar_graficos_do_dia_somente_leitura(ID_FAROL, dia_graficos)
                         if r["inicio"] <= dia_graficos <= r["fim"] else {}
                     )
+                    avisos_pdf = []
                     pdf = pdf_relatorio(
                         r["resumo"], r["associados"], r["territoriais"], r["achados"],
                         r["inicio"], r["fim"], r["raio"], r["n_os"], r["n_bp"],
@@ -3380,8 +3374,9 @@ if r:
                         r["contexto"], r["pressao_mapa"], r["os_base"],
                         indice_graficos=indice_graficos,
                         raio_operacional_loggers=RAIO_OPERACIONAL_EVIDENCIAS,
-                        incluir_sanear=incluir_sanear_pdf, regional_api=", ".join(r["regional"]),
+                        avisos=avisos_pdf, incluir_sanear=incluir_sanear_pdf, regional_api=", ".join(r["regional"]),
                     )
+                    st.session_state["ri7_avisos_pdf"] = avisos_pdf
                     st.session_state["ri7_pdf_relatorio_integrado_farol"] = pdf
                     st.session_state["ri7_pdf_relatorio_integrado_dia"] = dia_graficos.isoformat()
                 # Atualiza também os indicadores na tela para refletirem
@@ -3394,6 +3389,10 @@ if r:
             except Exception as erro_pdf:
                 st.error(f"Não foi possível preparar o PDF integrado: {erro_pdf}")
         if st.session_state.get("ri7_pdf_relatorio_integrado_farol"):
+            if st.session_state.get("ri7_avisos_pdf"):
+                with st.expander("Avisos da geração do PDF"):
+                    for aviso in st.session_state["ri7_avisos_pdf"]:
+                        st.write(aviso)
             st.download_button("⬇️ Baixar relatório institucional integrado (PDF)",
                 data=st.session_state["ri7_pdf_relatorio_integrado_farol"],
                 file_name=f"relatorio_operacional_integrado_coi{sufixo}.pdf",mime="application/pdf")
