@@ -5606,6 +5606,13 @@ if historico_v2_ativo:
 # ABAS
 # ============================================================
 
+@st.dialog("📉 Análise de Comportamento de Logger", width="large")
+def modal_comportamento_logger_farol():
+    from m8_comportamento_logger import exibir_comportamento
+
+    exibir_comportamento()
+
+
 with st.sidebar:
     st.markdown("### 🚰 Farol — Módulo 3")
     st.markdown("### 🧭 Navegação")
@@ -5664,6 +5671,9 @@ with st.sidebar:
                     st.rerun()
                 except Exception as erro:
                     st.error(f"Não foi possível ativar o histórico: {erro}")
+    if st.button("📉 Análise de Comportamento de Logger",
+                 key="farol_m3_analise_comportamento_logger", width="stretch"):
+        modal_comportamento_logger_farol()
     st.divider()
     st.markdown("### ⚙️ Configuração")
     # Motor nativo WebGL por padrão; o Folium antigo permanece acessível
