@@ -93,11 +93,16 @@ _ESTILO = """
 .st-key-pd_central [data-testid="stPopover"] button {
     border-radius:2rem; box-shadow:0 3px 12px #0002;
 }
-.st-key-m10_aviso [data-testid="stButton"] {display:flex;justify-content:flex-end}
-.st-key-m10_aviso button {
+:is(.st-key-m10_aviso,.st-key-m10_aviso_pessoal) [data-testid="stButton"] {display:flex;justify-content:flex-end}
+:is(.st-key-m10_aviso,.st-key-m10_aviso_pessoal) button {
     background:#fff1b5 !important;color:#493509 !important;border:1px solid #e9c962 !important;
     border-radius:1.4rem;box-shadow:0 3px 10px #0002;font-weight:650;
 }
+.st-key-m10_aviso_pessoal button {
+    background:#be1c2d !important;color:#fff !important;border-color:#9f1423 !important;
+}
+.st-key-m10_aviso_pessoal button:hover {background:#991b27 !important}
+.st-key-m10_aviso_pessoal button * {color:#fff !important}
 .st-key-m10_aviso button:hover {background:#ffe58a !important}
 .st-key-pd_pilha {
     width:min(18rem,88vw) !important; max-height:45vh; overflow:auto; gap:.35rem !important;

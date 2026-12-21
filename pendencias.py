@@ -16,22 +16,31 @@ FUSO = ZoneInfo("America/Fortaleza")
 
 @st.cache_data(ttl=15, show_spinner=False)
 def _total():
-    return int(_tabela(TABELA + "_total", params={"select": "total"})[0]["total"])
+    linha = _tabela(TABELA + "_total", params={"select": "total,destinatarios"})[0]
+    return int(linha["total"]), frozenset(linha["destinatarios"] or [])
+
+
+def destinatarios_ativos():
+    perfis = consultar("prisma_perfis", {"select": "id,nome", "status": "eq.ativo",
+                                         "perfil": "in.(admin,usuario)", "order": "nome.asc,id.asc"})
+    return {p["id"]: nome(p, "nome") for p in perfis}
 
 
 def aviso_no_sino():
     if not tem_acesso_modulo("10"):
         return
     try:
-        total = _total()
+        total, destinatarios = _total()
     except Exception:
         logging.exception("Contagem de pendências indisponível")
         return
     if total:
         texto = "1 pendência" if total == 1 else f"{total} pendências"
-        with st.container(key="m10_aviso"):
+        pessoal = str(st.session_state.get("prisma_usuario_id")) in destinatarios
+        ajuda = "Há pendências direcionadas a você" if pessoal else "Abrir Pendências"
+        with st.container(key="m10_aviso_pessoal" if pessoal else "m10_aviso"):
             if st.button(texto, icon=":material/pending_actions:", key="m10_abrir",
-                         help="Abrir Pendências"):
+                         help=ajuda):
                 st.switch_page("pages/10_Pendencias.py")
 
 
@@ -126,7 +135,7 @@ def historico():
                 gravar("Pendência reaberta. Atendimento anterior preservado.", item, reabrir=True)
 
 
-def salvar(item=None, titulo="", descricao="", *, atender=False, reabrir=False):
+def salvar(item=None, titulo="", descricao="", *, atender=False, reabrir=False, direcionado_a=None):
     acao = "editar" if item else "criar"
     if not pode_executar_acao("10", acao):
         raise ValueError("Você não tem permissão para esta ação.")
@@ -143,7 +152,9 @@ def salvar(item=None, titulo="", descricao="", *, atender=False, reabrir=False):
     else:
         if not titulo.strip():
             raise ValueError("Informe o título da pendência.")
-        dados.update(titulo=titulo.strip(), descricao=descricao.strip())
+        if direcionado_a and direcionado_a != (item or {}).get("direcionado_a") and direcionado_a not in destinatarios_ativos():
+            raise ValueError("Destinatário indisponível. Selecione outro perfil ativo.")
+        dados.update(titulo=titulo.strip(), descricao=descricao.strip(), direcionado_a=direcionado_a)
     filtros = {"select": "id"}
     if item:
         filtros.update(id="eq." + item["id"], versao=f"eq.{item['versao']}", atendido_em="not.is.null" if reabrir else "is.null")
@@ -179,14 +190,28 @@ def formulario(item=None):
         return
     atual = item or {}
     st.subheader("Editar pendência" if item else "Nova pendência")
+    try:
+        pessoas = destinatarios_ativos()
+    except ErroPRISMA:
+        st.error("Não foi possível consultar os destinatários. Abra o formulário novamente.")
+        return
+    anterior = atual.get("direcionado_a")
+    if anterior and anterior not in pessoas:
+        pessoas[anterior] = nome(atual, "destinatario") + " (inativo)"
+    opcoes = ["", *pessoas]
+    rotulos = {uid: valor if list(pessoas.values()).count(valor) == 1 else f"{valor} · {uid[:6]}"
+               for uid, valor in pessoas.items()}
+    rotulos[""] = "Sem direcionamento"
     with st.form(f"m10_form_{atual.get('id', 'nova')}_{atual.get('versao', 0)}"):
         titulo = st.text_input("Título", value=atual.get("titulo", ""), max_chars=150,
                                placeholder="Ex. Validar registro no Gurupi")
+        destino = st.selectbox("Direcionado a", opcoes, index=opcoes.index(anterior or ""),
+                               format_func=rotulos.get)
         descricao = st.text_area("Descrição (opcional)", value=atual.get("descricao", ""),
                                  max_chars=4000, height=160)
         if st.form_submit_button("Salvar alterações" if item else "Criar pendência",
                                  type="primary", width="stretch"):
-            gravar("Pendência atualizada." if item else "Pendência criada.", item, titulo, descricao)
+            gravar("Pendência atualizada." if item else "Pendência criada.", item, titulo, descricao, direcionado_a=destino or None)
 
 
 def horario(valor):
@@ -245,6 +270,8 @@ def estilo_registros():
 
 def registro_html(item):
     datas = f"Criada por <strong>{escape(nome(item, 'criador'))}</strong> · {horario(item['criado_em'])}"
+    if item.get("direcionado_a"):
+        datas += f" · Direcionado a <strong>{escape(nome(item, 'destinatario'))}</strong>"
     if item.get("atendido_em"):
         datas += f"<br>Atendida por <strong>{escape(nome(item, 'atendente'))}</strong> · {horario(item['atendido_em'])}"
         if item.get("reaberto_em"):
