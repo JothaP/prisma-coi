@@ -189,6 +189,8 @@ def exibir_sessao_indisponivel():
 def tem_acesso_modulo(modulo):
     if not verificar_autenticacao():
         return False
+    if str(modulo) == "10" and st.session_state.get("perfil") not in {"admin", "usuario"}:
+        return False
     if str(modulo) == "9" and str(st.session_state.get("perfil") or "").strip().lower() != "admin":
         return False
     return bool(
@@ -199,6 +201,8 @@ def pode_executar_acao(modulo,acao):
     if acao not in ("visualizar","criar","importar","editar","excluir","exportar","relatorios"):
         return False
     if not verificar_autenticacao():
+        return False
+    if str(modulo) == "10" and st.session_state.get("perfil") not in {"admin", "usuario"}:
         return False
     if str(modulo) == "9" and str(st.session_state.get("perfil") or "").strip().lower() != "admin":
         return False

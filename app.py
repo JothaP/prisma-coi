@@ -672,14 +672,14 @@ st.markdown(
 )
 
 # Autorização original: todas as permissões continuam sendo lidas de auth.py.
-acessos = {str(numero): tem_acesso_modulo(str(numero)) for numero in range(1, 10)}
+acessos = {str(numero): tem_acesso_modulo(str(numero)) for numero in range(1, 11)}
 acesso_teste = tem_acesso_modulo("teste")
 acesso_historico = tem_acesso_modulo("historico")
 # Os cartões dos módulos em manutenção são desabilitados para usuários
 # comuns, sem retirar as permissões que já possuem no cadastro.
 bloqueios = {}
 if perfil_interno != "admin":
-    for modulo_codigo in [str(n) for n in range(1, 10)] + ["teste", "historico"]:
+    for modulo_codigo in [str(n) for n in range(1, 11)] + ["teste", "historico"]:
         bloqueios[modulo_codigo] = situacao(modulo_codigo)[0]
 
 # Um único centro de avisos para manutenções globais e específicas.
@@ -753,6 +753,13 @@ MODULOS = [
         "visivel": True,
     },
     {
+        "numero": "10", "titulo": "Pendências", "icone": "📋",
+        "descricao": "Registre, atualize e conclua as pendências da equipe.",
+        "botao": "Acessar Pendências", "chave": "acessar_pendencias",
+        "pagina": "pages/10_Pendencias.py", "autorizado": acessos["10"],
+        "visivel": acessos["10"],
+    },
+    {
         "numero": "teste", "titulo": "Ambiente de Teste", "icone": "🧪",
         "descricao": "Validação de funcionalidades antes da publicação.",
         "botao": "Acessar Ambiente de Teste", "chave": "acessar_ambiente_teste",
@@ -802,7 +809,7 @@ def exibir_cartao(modulo):
             st.caption("Restabelecimento: " + texto_fim(bloqueado_manutencao))
 
 
-# Módulos 8 e 9 encerram a terceira linha; Ambiente de Teste inicia a quarta.
+MODULOS = [m for m in MODULOS if m["visivel"]]
 for indice_linha in range((len(MODULOS) + 2) // 3):
     colunas = st.columns(3, gap="large")
     for indice_coluna in range(3):

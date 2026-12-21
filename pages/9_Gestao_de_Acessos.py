@@ -206,6 +206,11 @@ with aba_individuais:
             for mod,nome in MODULOS.items():
                 if mod == "gestao":
                     continue
+                if mod == "10":
+                    st.markdown("**Pendências**")
+                    st.caption("Acesso definido pelo perfil. Disponível apenas para Administrador e Usuário.")
+                    st.divider()
+                    continue
                 if mod == "9":
                     st.markdown(f"**{nome}**")
                     st.caption("Suspenso para Usuários e Operadores. Acesso exclusivo de Administradores.")
@@ -278,7 +283,8 @@ with aba_tipos:
     )
     st.info(
         "Administrador permanece com acesso integral. A Gestão de Acessos e o "
-        "Módulo 09 — Painel de Direcionamento são exclusivos de administradores."
+        "Módulo 09 — Painel de Direcionamento são exclusivos de administradores. "
+        "O Módulo 10 — Pendências está disponível apenas para Administrador e Usuário."
     )
     if st.button("Recarregar padrões do banco", key="ga_recarregar_tipos"):
         for chave in list(st.session_state):
@@ -289,7 +295,7 @@ with aba_tipos:
     with st.form("ga_form_perfil_" + perfil_padrao):
         alteracoes_perfil = {}
         for modulo, nome in MODULOS.items():
-            if modulo in {"gestao", "9"}:
+            if modulo in {"gestao", "9", "10"}:
                 continue
             rotulo_modulo = (
                 "Módulo 3B — Farol Histórico" if modulo == "historico" else nome

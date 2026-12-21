@@ -14,7 +14,7 @@ import streamlit as st
 MODULOS = {"1":"Baixa Pressão", "2":"Mapeamento de Pressão", "3":"Farol Operacional",
            "4":"Ferramentas Operacionais", "5":"Cadastros e Consultas",
            "6":"Ferramentas Adicionais", "7":"Relatórios Integrados",
-           "8":"Consulta Operacional", "9":"Painel de Direcionamento", "historico":"Módulo 3B — Farol Histórico", "teste":"Ambiente de Teste",
+           "8":"Consulta Operacional", "9":"Painel de Direcionamento", "10":"Pendências", "historico":"Módulo 3B — Farol Histórico", "teste":"Ambiente de Teste",
            "gestao":"Gestão de Acessos"}
 ACOES = ("visualizar", "criar", "importar", "editar", "excluir", "exportar", "relatorios")
 
@@ -202,12 +202,16 @@ def permissoes_padrao(perfil, regras_perfil=None):
             perfil != "operador" or a in ("visualizar","exportar","relatorios")
         )
     ) for m in MODULOS for a in ACOES}
+    # Módulo 10 tem acesso fixo por perfil, inclusive no espelhamento.
+    if perfil == "usuario":
+        for acao in ("visualizar", "criar", "editar"):
+            base[("10", acao)] = True
     if perfil in {"usuario","operador"}:
         for item in (regras_perfil or []):
             modulo, acao = item.get("modulo"), item.get("acao")
             if (item.get("perfil") == perfil
                     and (modulo, acao) in base
-                    and modulo not in {"gestao", "9"}):
+                    and modulo not in {"gestao", "9", "10"}):
                 base[(modulo,acao)] = item.get("permitido") is True
     return base
 
@@ -222,7 +226,7 @@ def permissoes_efetivas(perfil, linhas, regras_perfil=None):
     if perfil != "admin":
         for r in linhas:
             modulo, acao = r.get("modulo"), r.get("acao")
-            if (modulo,acao) in base and modulo not in {"gestao", "9"}:
+            if (modulo,acao) in base and modulo not in {"gestao", "9", "10"}:
                 base[(modulo,acao)] = r.get("permitido") is True
         # Exceções individuais antigas não podem reabrir o Módulo 9.
         for acao in ACOES:
@@ -242,7 +246,7 @@ def salvar_permissoes_por_perfil(ator, perfil, matriz):
     _exigir_admin_permissoes(ator)
     if perfil not in {"usuario","operador"}:
         raise ErroPRISMA("Somente os perfis Usuário e Operador podem ser configurados.")
-    modulos_editaveis = [m for m in MODULOS if m not in {"gestao", "9"}]
+    modulos_editaveis = [m for m in MODULOS if m not in {"gestao", "9", "10"}]
     esperadas = {(modulo,acao) for modulo in modulos_editaveis for acao in ACOES}
     if not isinstance(matriz, dict) or set(matriz) != esperadas:
         raise ErroPRISMA("A matriz de permissões do perfil está incompleta ou inválida.")
@@ -438,7 +442,7 @@ def salvar_permissoes(ator,alvo,matriz,*,origem_id=None):
     if not perfil:raise ErroPRISMA("Usuário não encontrado")
     if perfil["perfil"]=="admin":raise ErroPRISMA("As permissões de administradores são gerenciadas pelo perfil.")
     itens=[{"usuario_id":str(alvo),"modulo":m,"acao":a,"permitido":bool(v)} for (m,a),v in matriz.items()
-            if m in MODULOS and m not in {"gestao", "9"} and a in ACOES]
+            if m in MODULOS and m not in {"gestao", "9", "10"} and a in ACOES]
     _tabela("prisma_permissoes",method="POST",params={"on_conflict":"usuario_id,modulo,acao"},
             payload=itens,prefer="resolution=merge-duplicates,return=minimal")
     detalhes=(f"Espelhamento das permissões de {origem_id}; {len(itens)} permissões atualizadas"

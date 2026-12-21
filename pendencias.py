@@ -1,4 +1,4 @@
-"""Lista compartilhada do Módulo 10, isolada no Ambiente de Teste."""
+"""Lista compartilhada do Módulo 10."""
 from datetime import datetime, timezone
 from html import escape
 import logging
@@ -9,7 +9,7 @@ import streamlit as st
 from auth import pode_executar_acao, tem_acesso_modulo
 from prisma_backend import ErroPRISMA, _tabela
 
-TABELA = "prisma_teste_pendencias"
+TABELA = "prisma_pendencias"
 FUSO = ZoneInfo("America/Fortaleza")
 
 
@@ -19,23 +19,24 @@ def _total():
 
 
 def aviso_no_sino():
-    if not tem_acesso_modulo("teste"):
+    if not tem_acesso_modulo("10"):
         return
     try:
         total = _total()
     except Exception:
-        logging.exception("Contagem de pendências de teste indisponível")
+        logging.exception("Contagem de pendências indisponível")
         return
     if total:
         texto = "1 pendência" if total == 1 else f"{total} pendências"
-        with st.container(key="lab10_aviso"):
-            if st.button(texto, icon=":material/pending_actions:", key="lab10_abrir",
-                         help="Abrir Pendências no Ambiente de Teste"):
-                st.session_state["lab10_destino"] = True
-                st.switch_page("pages/Ambiente_de_Teste.py")
+        with st.container(key="m10_aviso"):
+            if st.button(texto, icon=":material/pending_actions:", key="m10_abrir",
+                         help="Abrir Pendências"):
+                st.switch_page("pages/10_Pendencias.py")
 
 
 def abertas():
+    if not tem_acesso_modulo("10"):
+        raise ErroPRISMA("Sem acesso a Pendências.")
     resultado = []
     while True:
         lote = _tabela(TABELA, params={
@@ -50,7 +51,7 @@ def abertas():
 
 def salvar(item=None, titulo="", descricao="", *, atender=False):
     acao = "editar" if item else "criar"
-    if not pode_executar_acao("teste", acao):
+    if not pode_executar_acao("10", acao):
         raise ValueError("Você não tem permissão para esta ação.")
     autor = str(st.session_state["prisma_usuario_id"])
     dados = {"atualizado_por": autor}
@@ -85,15 +86,18 @@ def gravar(mensagem, *args, **kwargs):
         logging.exception("Falha ao salvar pendência")
         st.error("Não foi possível confirmar a gravação. Atualize a lista antes de tentar novamente.")
     else:
-        st.session_state["lab10_mensagem"] = mensagem
+        st.session_state["m10_mensagem"] = mensagem
         st.rerun()
 
 
 @st.dialog("Pendência")
 def formulario(item=None):
+    if not pode_executar_acao("10", "editar" if item else "criar"):
+        st.error("Sem permissão para esta ação.")
+        return
     atual = item or {}
     st.subheader("Editar pendência" if item else "Nova pendência")
-    with st.form(f"lab10_form_{atual.get('id', 'nova')}_{atual.get('versao', 0)}"):
+    with st.form(f"m10_form_{atual.get('id', 'nova')}_{atual.get('versao', 0)}"):
         titulo = st.text_input("Título", value=atual.get("titulo", ""), max_chars=150,
                                placeholder="Ex. Validar registro no Gurupi")
         descricao = st.text_area("Descrição (opcional)", value=atual.get("descricao", ""),
@@ -109,12 +113,12 @@ def horario(valor):
 
 @st.fragment(run_every=60)
 def lista():
-    if not tem_acesso_modulo("teste"):
+    if not tem_acesso_modulo("10"):
         st.rerun()
-    if aviso := st.session_state.pop("lab10_mensagem", None):
+    if aviso := st.session_state.pop("m10_mensagem", None):
         st.success(aviso)
-    criar = pode_executar_acao("teste", "criar")
-    editar = pode_executar_acao("teste", "editar")
+    criar = pode_executar_acao("10", "criar")
+    editar = pode_executar_acao("10", "editar")
     try:
         itens = abertas()
     except ErroPRISMA:
@@ -133,14 +137,14 @@ def lista():
         return
     st.html("""
     <style>
-    .lab10-registro {line-height:1.35; overflow-wrap:anywhere;}
-    .lab10-registro .titulo {font-size:15px; font-weight:600;}
-    .lab10-registro .descricao {font-size:13px; white-space:pre-wrap; margin-top:2px;}
-    .lab10-registro .datas {font-size:12px; opacity:.75; margin-top:3px;}
+    .m10-registro {line-height:1.35; overflow-wrap:anywhere;}
+    .m10-registro .titulo {font-size:15px; font-weight:600;}
+    .m10-registro .descricao {font-size:13px; white-space:pre-wrap; margin-top:2px;}
+    .m10-registro .datas {font-size:12px; opacity:.75; margin-top:3px;}
     </style>
     """)
     for item in itens:
-        chave = f"lab10_{item['id']}_{item['versao']}"
+        chave = f"m10_{item['id']}_{item['versao']}"
         with st.container(border=True):
             texto, botoes = st.columns([3, 1.4], vertical_alignment="center")
             with texto:
@@ -160,7 +164,7 @@ def registro_html(item):
     descricao = escape(item["descricao"])
     detalhe = f'<div class="descricao">{descricao}</div>' if descricao else ""
     return (
-        '<div class="lab10-registro">'
+        '<div class="m10-registro">'
         f'<div class="titulo">{escape(item["titulo"])}</div>'
         f'{detalhe}<div class="datas">{datas}</div></div>'
     )
@@ -172,7 +176,7 @@ def exibir():
     if st.sidebar.button("Atualizar lista", icon=":material/refresh:", width="stretch"):
         _total.clear()
         st.rerun()
-    st.caption("PRISMA COI   /   AMBIENTE DE TESTE   /   MÓDULO 10")
+    st.caption("PRISMA COI   /   MÓDULO 10")
     st.title("Pendências")
     st.caption("Lista compartilhada · Mais antigas primeiro · Ao marcar Atendido, a pendência sai da lista.")
     lista()
