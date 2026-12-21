@@ -1,5 +1,6 @@
 """Lista compartilhada do Módulo 10, isolada no Ambiente de Teste."""
 from datetime import datetime, timezone
+from html import escape
 import logging
 from zoneinfo import ZoneInfo
 
@@ -130,27 +131,39 @@ def lista():
     if not itens:
         st.info("Nenhuma pendência em aberto.")
         return
+    st.html("""
+    <style>
+    .lab10-registro {line-height:1.35; overflow-wrap:anywhere;}
+    .lab10-registro .titulo {font-size:15px; font-weight:600;}
+    .lab10-registro .descricao {font-size:13px; white-space:pre-wrap; margin-top:2px;}
+    .lab10-registro .datas {font-size:12px; opacity:.75; margin-top:3px;}
+    </style>
+    """)
     for item in itens:
         chave = f"lab10_{item['id']}_{item['versao']}"
         with st.container(border=True):
-            texto, botoes = st.columns([3, 1], vertical_alignment="center")
+            texto, botoes = st.columns([3, 1.4], vertical_alignment="center")
             with texto:
-                st.subheader(item["titulo"].translate(ESCAPES), anchor=False)
-                if item["descricao"]:
-                    st.text(item["descricao"])
-                datas = "Criada em " + horario(item["criado_em"])
-                if item["versao"] > 1:
-                    datas += " · Atualizada em " + horario(item["atualizado_em"])
-                st.caption(datas)
-            with botoes:
-                if st.button("Editar", icon=":material/edit:", key=chave+"_editar", disabled=not editar, width="stretch"):
+                st.html(registro_html(item))
+            with botoes, st.container(horizontal=True, horizontal_alignment="right", gap="small"):
+                if st.button("Editar", icon=":material/edit:", key=chave+"_editar", disabled=not editar):
                     formulario(item)
                 if st.button("Atendido", icon=":material/check_circle:", key=chave+"_atender",
-                             disabled=not editar, width="stretch"):
+                             disabled=not editar):
                     gravar("Pendência atendida e retirada da lista.", item, atender=True)
 
 
-ESCAPES = str.maketrans({c: chr(92) + c for c in r"\*_[]()~`<>$:"})
+def registro_html(item):
+    datas = "Criada em " + horario(item["criado_em"])
+    if item["versao"] > 1:
+        datas += " · Atualizada em " + horario(item["atualizado_em"])
+    descricao = escape(item["descricao"])
+    detalhe = f'<div class="descricao">{descricao}</div>' if descricao else ""
+    return (
+        '<div class="lab10-registro">'
+        f'<div class="titulo">{escape(item["titulo"])}</div>'
+        f'{detalhe}<div class="datas">{datas}</div></div>'
+    )
 
 
 def exibir():
