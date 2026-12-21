@@ -1,7 +1,8 @@
 """Lista compartilhada do Módulo 10."""
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from html import escape
 import logging
+import unicodedata
 from zoneinfo import ZoneInfo
 
 import streamlit as st
@@ -34,28 +35,108 @@ def aviso_no_sino():
                 st.switch_page("pages/10_Pendencias.py")
 
 
-def abertas():
+def consultar(tabela, filtros):
     if not tem_acesso_modulo("10"):
         raise ErroPRISMA("Sem acesso a Pendências.")
     resultado = []
     while True:
-        lote = _tabela(TABELA, params={
-            "select": "id,titulo,descricao,criado_em,atualizado_em,versao",
-            "atendido_em": "is.null", "order": "criado_em.asc,id.asc",
-            "offset": len(resultado), "limit": 500,
-        })
+        lote = _tabela(tabela, params={**filtros, "offset": len(resultado), "limit": 500})
         resultado.extend(lote)
         if len(lote) < 500:
             return resultado
 
 
-def salvar(item=None, titulo="", descricao="", *, atender=False):
+def abertas():
+    return consultar(TABELA + "_lista", {"order": "criado_em.asc,id.asc", "atendido_em": "is.null"})
+
+
+@st.cache_data(ttl=15, max_entries=12, show_spinner=False)
+def _historico(dia):
+    inicio = datetime.combine(dia, datetime.min.time(), tzinfo=FUSO)
+    fim = inicio + timedelta(days=1)
+    return consultar(TABELA + "_historico", {
+        "atendido_em": ["gte." + inicio.isoformat(), "lt." + fim.isoformat()],
+        "order": "atendido_em.desc,id.asc,versao.desc",
+    })
+
+
+def normalizar(texto):
+    return "".join(c for c in unicodedata.normalize("NFD", texto.casefold()) if not unicodedata.combining(c))
+
+
+def filtrar(itens, busca, criador, atendente):
+    termo = normalizar(busca.strip())
+    return [r for r in itens
+            if (not criador or r["criado_por"] == criador)
+            and (not atendente or r["atendido_por"] == atendente)
+            and termo in normalizar(r["titulo"] + " " + r["descricao"])]
+
+
+def nome(item, campo):
+    return (item.get(campo) or "").strip() or "Perfil indisponível"
+
+
+def filtro_pessoa(coluna, rotulo, itens, campo, pessoa):
+    nomes = {r[campo]: nome(r, pessoa) for r in itens}
+    opcoes = sorted(nomes, key=lambda k: normalizar(nomes[k]))
+    return coluna.selectbox(rotulo, opcoes, index=None, placeholder="Todos",
+                            format_func=nomes.get, key="m10_filtro_" + campo)
+
+
+@st.dialog("Histórico de pendências", width="large")
+def historico():
+    if not tem_acesso_modulo("10"):
+        st.error("Sem acesso ao histórico.")
+        return
+    hoje = datetime.now(FUSO).date()
+    calendario, pesquisa = st.columns([1, 2])
+    dia = calendario.date_input("Data de atendimento", value=hoje, max_value=hoje,
+                                format="DD/MM/YYYY", key="m10_data")
+    busca = pesquisa.text_input("Pesquisar", placeholder="Título ou descrição", key="m10_busca")
+    if not dia:
+        return
+    try:
+        itens = _historico(dia)
+    except ErroPRISMA:
+        logging.exception("Histórico de pendências indisponível")
+        st.error("Não foi possível consultar o histórico.")
+        return
+    if not itens:
+        st.info("Nenhum atendimento nesta data.")
+        return
+    esq, direita = st.columns(2)
+    criador = filtro_pessoa(esq, "Criada por", itens, "criado_por", "criador")
+    atendente = filtro_pessoa(direita, "Atendida por", itens, "atendido_por", "atendente")
+    registros = filtrar(itens, busca, criador, atendente)
+    if not registros:
+        st.info("Nenhum atendimento corresponde aos filtros.")
+        return
+    st.caption("1 atendimento" if len(registros) == 1 else f"{len(registros)} atendimentos")
+    editar = pode_executar_acao("10", "editar")
+    estilo_registros()
+    for item in registros:
+        with st.container(border=True):
+            if item.get("reaberto_em"):
+                st.html(registro_html(item))
+                continue
+            texto, acao = st.columns([4, 1], vertical_alignment="center")
+            texto.html(registro_html(item))
+            if acao.button("Reabrir", key=f"m10_reabrir_{item['id']}_{item['versao']}",
+                           disabled=not editar, help="Devolver à lista em aberto e preservar este atendimento"):
+                gravar("Pendência reaberta. Atendimento anterior preservado.", item, reabrir=True)
+
+
+def salvar(item=None, titulo="", descricao="", *, atender=False, reabrir=False):
     acao = "editar" if item else "criar"
     if not pode_executar_acao("10", acao):
         raise ValueError("Você não tem permissão para esta ação.")
     autor = str(st.session_state["prisma_usuario_id"])
     dados = {"atualizado_por": autor}
-    if atender:
+    if reabrir:
+        if not item or not item.get("atendido_em") or item.get("reaberto_em") or atender:
+            raise ValueError("Este atendimento não pode ser reaberto.")
+        dados.update(atendido_em=None, atendido_por=None)
+    elif atender:
         if not item:
             raise ValueError("Selecione uma pendência.")
         dados.update(atendido_por=autor, atendido_em=datetime.now(timezone.utc).isoformat())
@@ -65,7 +146,7 @@ def salvar(item=None, titulo="", descricao="", *, atender=False):
         dados.update(titulo=titulo.strip(), descricao=descricao.strip())
     filtros = {"select": "id"}
     if item:
-        filtros.update(id="eq." + item["id"], versao=f"eq.{item['versao']}", atendido_em="is.null")
+        filtros.update(id="eq." + item["id"], versao=f"eq.{item['versao']}", atendido_em="not.is.null" if reabrir else "is.null")
         dados.update(versao=item["versao"] + 1,
                      atualizado_em=dados.get("atendido_em") or datetime.now(timezone.utc).isoformat())
     else:
@@ -73,8 +154,9 @@ def salvar(item=None, titulo="", descricao="", *, atender=False):
     retorno = _tabela(TABELA, method="PATCH" if item else "POST", params=filtros,
                       payload=dados, prefer="return=representation")
     _total.clear()
+    _historico.clear()
     if not retorno:
-        raise ValueError("Outra pessoa já alterou ou atendeu esta pendência. Atualize a lista antes de continuar.")
+        raise ValueError("Outra pessoa já atualizou esta pendência. Atualize a lista antes de continuar.")
 
 
 def gravar(mensagem, *args, **kwargs):
@@ -135,14 +217,7 @@ def lista():
     if not itens:
         st.info("Nenhuma pendência em aberto.")
         return
-    st.html("""
-    <style>
-    .m10-registro {line-height:1.35; overflow-wrap:anywhere;}
-    .m10-registro .titulo {font-size:15px; font-weight:600;}
-    .m10-registro .descricao {font-size:13px; white-space:pre-wrap; margin-top:2px;}
-    .m10-registro .datas {font-size:12px; opacity:.75; margin-top:3px;}
-    </style>
-    """)
+    estilo_registros()
     for item in itens:
         chave = f"m10_{item['id']}_{item['versao']}"
         with st.container(border=True):
@@ -157,9 +232,24 @@ def lista():
                     gravar("Pendência atendida e retirada da lista.", item, atender=True)
 
 
+def estilo_registros():
+    st.html("""
+    <style>
+    .m10-registro {line-height:1.35; overflow-wrap:anywhere;}
+    .m10-registro .titulo {font-size:15px; font-weight:600;}
+    .m10-registro .descricao {font-size:13px; white-space:pre-wrap; margin-top:2px;}
+    .m10-registro .datas {font-size:12px; opacity:.75; margin-top:3px;}
+    </style>
+    """)
+
+
 def registro_html(item):
-    datas = "Criada em " + horario(item["criado_em"])
-    if item["versao"] > 1:
+    datas = f"Criada por <strong>{escape(nome(item, 'criador'))}</strong> · {horario(item['criado_em'])}"
+    if item.get("atendido_em"):
+        datas += f"<br>Atendida por <strong>{escape(nome(item, 'atendente'))}</strong> · {horario(item['atendido_em'])}"
+        if item.get("reaberto_em"):
+            datas += " · Reaberta em " + horario(item["reaberto_em"])
+    elif item["versao"] > 1:
         datas += " · Atualizada em " + horario(item["atualizado_em"])
     descricao = escape(item["descricao"])
     detalhe = f'<div class="descricao">{descricao}</div>' if descricao else ""
@@ -176,6 +266,9 @@ def exibir():
     if st.sidebar.button("Atualizar lista", icon=":material/refresh:", width="stretch"):
         _total.clear()
         st.rerun()
+    if st.sidebar.button("Histórico", icon=":material/history:", width="stretch"):
+        _historico.clear()
+        historico()
     st.caption("PRISMA COI   /   MÓDULO 10")
     st.title("Pendências")
     st.caption("Lista compartilhada · Mais antigas primeiro · Ao marcar Atendido, a pendência sai da lista.")
