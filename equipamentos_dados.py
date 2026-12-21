@@ -76,7 +76,7 @@ def _excel(conteudo):
     return abrir(copia)
 
 
-def ler(tipo, nome, conteudo, *, resumo=None, filtro="Instalados"):
+def ler(tipo, nome, conteudo, *, resumo=None):
     if nome.lower().endswith(".csv"):
         try:
             texto = conteudo.decode("utf-8-sig")
@@ -94,7 +94,7 @@ def ler(tipo, nome, conteudo, *, resumo=None, filtro="Instalados"):
     obrigatorias = set(colunas(tipo)[1:6])
     if galaxia:
         obrigatorias = {"GALAXIA ID", "NOME", "ENDEREÇO", "LOCALIDADE", "LATITUDE", "LONGITUDE",
-                        "ESTADO", "TIPO DE MEDIÇÃO", "STATUS"}
+                        "ESTADO", "TIPO DE MEDIÇÃO"}
     faltam = obrigatorias - set(cab)
     if faltam:
         raise ValueError("Colunas ausentes — " + ", ".join(sorted(faltam)))
@@ -108,10 +108,7 @@ def ler(tipo, nome, conteudo, *, resumo=None, filtro="Instalados"):
         d = dict(zip(cab, linha))
         if galaxia:
             instalado = d["ESTADO"].strip().casefold() == "1 - instalado"
-            conectado = d["STATUS"].strip().casefold() == "conectado"
-            if (d["TIPO DE MEDIÇÃO"].strip().casefold() != "pressão"
-                    or (filtro != "Todos" and not instalado)
-                    or (filtro == "Instalados e conectados" and not conectado)):
+            if not instalado or d["TIPO DE MEDIÇÃO"].strip().casefold() != "pressão":
                 ignorados += 1
                 continue
             identificador = d["GALAXIA ID"].strip().upper()
@@ -128,7 +125,7 @@ def ler(tipo, nome, conteudo, *, resumo=None, filtro="Instalados"):
     if resumo is not None and galaxia:
         resumo.update(total=len(itens) + ignorados, ignorados=ignorados)
     if not itens:
-        raise ValueError("Nenhum logger de pressão corresponde ao filtro." if galaxia else "O arquivo está vazio.")
+        raise ValueError("Nenhum logger de pressão instalado encontrado." if galaxia else "O arquivo está vazio.")
     return itens
 
 
@@ -231,16 +228,21 @@ def comparar(base, entrada):
         novo = normalizar({**(atual or {}), **item})
         if atual:
             usados.add(atual["id"])
-        igual = atual and normalizar(atual) == novo
+        reativar = item.get("_galaxia") and atual and not atual.get("operacional", True)
+        igual = atual and normalizar(atual) == novo and not reativar
         if not igual:
             erro = erro or problema(novo)
         status = "Revisar" if erro else "Inalterado" if igual else "Atualizado" if atual else "Novo"
         if not erro and not igual:
             gravar.append(dict(novo, id=atual["id"] if atual else None))
+            if item.get("_galaxia"):
+                gravar[-1]["operacional"] = True
         antes = normalizar(atual) if atual else {}
         mudancas = " · ".join(f"{nome} ({antes[c] or 'vazio'} → {novo[c] or 'vazio'})"
                               for c, nome in zip((*CAMPOS, "matricula"), ("ID", "Código", "Descrição", "Município", "Latitude", "Longitude", "Matrícula"))
                               if atual and antes[c] != novo[c])
+        if reativar:
+            mudancas = ("Volta ao uso operacional · " + mudancas).rstrip(" ·")
         previa.append({"Linha": item.get("_linha", n), "Situação": status, "Código": novo["codigo"],
                        **({"Galaxia ID": novo["id_origem"]} if item.get("_galaxia") else {}),
                        **({"Matrícula": novo["matricula"]} if novo["matricula"] else {}),

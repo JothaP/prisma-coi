@@ -65,12 +65,16 @@ class CadastroTest(unittest.TestCase):
                  "D;Outro;Rua;Teresina;0;0;Pressão;2 - Roubado;Desconectado").encode()
         itens = ler("loggers", "dados.csv", texto)
         self.assertEqual(len(itens), 2)
-        self.assertEqual(len(ler("loggers", "dados.csv", texto, filtro="Instalados e conectados")), 1)
+        self.assertEqual([i["id_origem"] for i in itens], ["A", "C"])
         gravar, _, _ = comparar([A], itens)
         self.assertEqual([r["id"] for r in gravar], ["a", None])
         gravar[1]["id"] = "novo"
         self.assertFalse(comparar(gravar, itens)[0])
         itens[0]["codigo"] = "Renomeado"
         self.assertEqual(comparar(gravar, itens)[0][0]["id"], "a")
-        todos = ler("loggers", "dados.csv", texto, filtro="Todos")
-        self.assertEqual(comparar([A], todos)[1][-1]["Situação"], "Revisar")
+        gravar[1]["operacional"] = False
+        reativado = comparar(gravar, itens[1:])[0][0]
+        self.assertTrue(reativado["operacional"])
+        self.assertEqual(reativado["id"], "novo")
+        with self.assertRaises(ValueError):
+            ler("loggers", "dados.csv", texto.replace(b"1 - Instalado", b"0 - Nao instalado"))

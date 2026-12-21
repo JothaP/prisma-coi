@@ -22,7 +22,7 @@ def _base(tipo):
 
 
 def carregar(tipo):
-    return tabela(tipo, [r for r in _base(tipo)["itens"] if localizavel(r)])
+    return tabela(tipo, [r for r in _base(tipo)["itens"] if r.get("operacional", True) and localizavel(r)])
 
 
 def _pode(acao):
@@ -68,11 +68,9 @@ def _planilha(tipo, versao, _itens):
 def _importar(tipo, versao, base):
     arquivo = st.file_uploader("Enviar CSV ou Excel", type=["csv", "xlsx", "xls"],
                                key=f"arquivo_{tipo}_{versao}")
-    filtro = "Instalados"
     if tipo == "loggers":
         st.caption("Envie a exportação original do Galaxia. O sistema usa Galaxia ID, Nome, Endereço, Localidade, Latitude e Longitude para cadastrar os medidores de pressão.")
-        filtro = st.radio("Equipamentos da exportação Galaxia", ["Instalados", "Instalados e conectados", "Todos"],
-                          horizontal=True, key="filtro_galaxia")
+        st.caption("Use a exportação completa. Somente loggers de pressão com estado 1 - Instalado entram em uso, mesmo desconectados.")
     else:
         st.caption("A matrícula é opcional. Deixe em branco para manter o valor atual. Para apagar, edite o poço individualmente. Use texto no Excel para preservar zeros à esquerda.")
     st.caption("Para arquivos no formato PRISMA, use a planilha exportada como modelo. Mantenha CHAVE_CADASTRO para editar e deixe em branco para novos códigos. Sem chave, a comparação usa o código do equipamento.")
@@ -81,9 +79,9 @@ def _importar(tipo, versao, base):
     conteudo = arquivo.getvalue()
     try:
         resumo = {}
-        entrada = ler(tipo, arquivo.name, conteudo, filtro=filtro, resumo=resumo)
+        entrada = ler(tipo, arquivo.name, conteudo, resumo=resumo)
         if resumo:
-            st.info(f"Galaxia · {resumo['total']} linhas lidas · {len(entrada)} selecionadas · {resumo['ignorados']} fora do filtro. Os registros fora do filtro continuam na base se já cadastrados.")
+            st.info(f"Galaxia · {resumo['total']} linhas lidas · {len(entrada)} com pressão e estado instalado · {resumo['ignorados']} ignoradas.")
     except ValueError as exc:
         st.error(str(exc))
         return
@@ -96,13 +94,20 @@ def _importar(tipo, versao, base):
             ["Novos", "Atualizados", "Inalterados", "Ausentes", "Revisar"],
             [contagem["Novo"], contagem["Atualizado"], contagem["Inalterado"], len(ausentes), contagem["Revisar"]]):
         coluna.metric(rotulo, valor)
-    st.caption("Os ausentes serão mantidos. Somente registros novos ou alterados serão gravados.")
+    suspender = [r for r in ausentes if resumo and r.get("operacional", True)]
+    if resumo:
+        st.caption("Ausentes da lista de instalados permanecem no cadastro do Módulo 5, fora dos mapas e relatórios.")
+    else:
+        st.caption("Os ausentes serão mantidos. Somente registros novos ou alterados serão gravados.")
     ordem = {"Revisar": 0, "Atualizado": 1, "Novo": 2, "Inalterado": 3}
     st.dataframe(pd.DataFrame(sorted(previa, key=lambda r: ordem[r["Situação"]])),
                  hide_index=True, use_container_width=True)
     if ausentes:
-        with st.expander("Ausentes do arquivo"):
+        with st.expander("Ausentes da lista de instalados" if resumo else "Ausentes do arquivo"):
             st.dataframe(tabela(tipo, ausentes), hide_index=True, use_container_width=True)
+    if suspender:
+        st.warning(f"{len(suspender)} cadastro(s) sairão do uso operacional. A próxima exportação que indicar instalação poderá reativá-los.")
+        gravar.extend({"id": r["id"], "operacional": False} for r in suspender)
     if any(r["id"] is None for r in gravar) and not _pode("criar"):
         st.warning("Importação bloqueada. A planilha contém novos registros e seu perfil não pode criar cadastros.")
         return
@@ -111,15 +116,16 @@ def _importar(tipo, versao, base):
         return
     digest = hashlib.sha256(conteudo).hexdigest()
     if contagem["Revisar"]:
-        if not resumo or not gravar:
-            st.warning("Corrija os registros marcados como Revisar antes de importar.")
-            return
-        if not st.checkbox(f"Manter sem alteração os {contagem['Revisar']} registros em revisão e importar apenas os válidos",
-                           key=f"ignorar_{versao}_{digest}_{filtro}"):
+        st.warning("Corrija os registros marcados como Revisar antes de importar.")
+        return
+    if suspender and not st.checkbox("Confirmo que a exportação do Galaxia está completa", key=f"completa_{versao}_{digest}"):
+        return
+    if tipo == "loggers" and not resumo and any(not r["id"] for r in gravar):
+        if not st.checkbox("Confirmo que os novos loggers estão instalados", key=f"instalados_{versao}_{digest}"):
             return
     if gravar:
         if st.button(f"Confirmar importação de {len(gravar)} registro(s)", type="primary",
-                     key=f"aplicar_{tipo}_{versao}_{digest}_{filtro}"):
+                     key=f"aplicar_{tipo}_{versao}_{digest}"):
             _salvar(tipo, versao, "importar", gravar)
 
 
@@ -140,7 +146,11 @@ def _formulario(tipo, versao, base, atual=None):
         a, b = st.columns(2)
         item["latitude"] = a.text_input("Latitude", dados["latitude"])
         item["longitude"] = b.text_input("Longitude", dados["longitude"])
+        instalado = tipo != "loggers" or atual is not None or st.checkbox("Confirmo que o logger está instalado")
         if st.form_submit_button("Salvar cadastro", type="primary"):
+            if not instalado:
+                st.warning("Confirme a instalação antes de cadastrar o logger.")
+                return
             novo = normalizar(item)
             if problema(novo):
                 st.error(problema(novo))
@@ -187,6 +197,8 @@ def exibir():
               termo in " ".join(r.get(c, "") for c in ("codigo", "municipio", "detalhe", "matricula", "id_origem")).casefold()]
     st.caption(f"{len(linhas)} de {len(base)} registros · Selecione uma linha para abrir o cadastro.")
     df = tabela(tipo, linhas)
+    if tipo == "loggers":
+        df.insert(0, "Uso operacional", ["Sim" if r.get("operacional", True) else "Não" for r in linhas])
     df["Observação"] = [problema(r) for r in linhas]
     filtro = hashlib.sha256(termo.encode()).hexdigest()
     evento = st.dataframe(df, hide_index=True, use_container_width=True, on_select="rerun",
