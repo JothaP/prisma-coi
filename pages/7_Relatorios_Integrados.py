@@ -1248,7 +1248,7 @@ def ri_bp_fallback_sanear(pontos, geojson, indices, largura=1280, altura=650):
 # ============================================================
 @st.cache_data(ttl=120, show_spinner=False)
 def carregar_contexto_farol():
-    """Respeita fontes do Farol: EVENTOS no Sheets; poços e loggers nos CSV do GitHub.
+    """Respeita fontes do Farol: EVENTOS no Sheets; poços e loggers no Supabase.
 
     Outras abas de acompanhamento são lidas em lote. O relatório é somente leitura.
     """
@@ -1259,18 +1259,9 @@ def carregar_contexto_farol():
             return pd.DataFrame()
 
     contexto = {"EVENTOS": opcional(ID_FAROL, "EVENTOS")}
-    raiz = Path(__file__).resolve().parent.parent
-    for aba, nome_arquivo in (("POCOS", "pocos.csv"), ("LOGGERS", "loggers.csv")):
-        caminho = raiz / "dados" / nome_arquivo
-        if caminho.is_file():
-            try:
-                contexto[aba] = pd.read_csv(caminho, dtype=str, keep_default_na=False,
-                                            encoding="utf-8-sig", sep=None, engine="python")
-            except Exception as erro:
-                raise ValueError(f"Não foi possível ler dados/{nome_arquivo}: {erro}") from erro
-        else:
-            # Compatibilidade com instalações nas quais o cadastro ainda está no Sheets.
-            contexto[aba] = opcional(ID_FAROL, aba)
+    from cadastro_equipamentos import carregar
+    contexto["POCOS"] = carregar("pocos")
+    contexto["LOGGERS"] = carregar("loggers")
     contexto.update({"vinculos_farol_producao": pd.DataFrame(),
                       "eventos_acomp": pd.DataFrame(), "movimentacoes": pd.DataFrame()})
     id_acomp = str(st.secrets.get("acompanhamento_operacional_spreadsheet_id", "")).strip()

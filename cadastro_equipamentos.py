@@ -1,0 +1,184 @@
+"""Cadastro único para Farol, Relatórios Integrados e Consulta Operacional."""
+import hashlib
+from collections import Counter
+
+import pandas as pd
+import streamlit as st
+
+from equipamentos_dados import (CAMPOS, codigo, comparar, exportar, ler, localizavel,
+                                 normalizar, problema, tabela)
+from prisma_backend import ErroPRISMA, _tabela
+
+
+@st.cache_data(ttl=60, max_entries=2, show_spinner=False)
+def _base(tipo):
+    try:
+        dados = _tabela("rpc/prisma_ler_equipamentos", method="POST", payload={"p_tipo": tipo})
+    except ErroPRISMA as exc:
+        raise ValueError(f"Cadastro de {tipo} indisponível no Supabase.") from exc
+    if not isinstance(dados, dict) or not isinstance(dados.get("itens"), list):
+        raise ValueError("Resposta inválida ao consultar o cadastro.")
+    return dados
+
+
+def carregar(tipo):
+    return tabela(tipo, [r for r in _base(tipo)["itens"] if localizavel(r)])
+
+
+def _pode(acao):
+    from auth import pode_executar_acao
+    return pode_executar_acao("5", acao)
+
+
+def _salvar(tipo, versao, acao, itens, excluir=None):
+    from auth import registrar_atividade
+    if not _pode(acao):
+        st.error("Sem permissão para esta operação.")
+        return
+    try:
+        resposta = _tabela("rpc/prisma_gravar_equipamentos", method="POST", payload={
+            "p_tipo": tipo, "p_versao": versao, "p_autor": st.session_state["prisma_usuario_id"],
+            "p_itens": itens, "p_excluir": excluir,
+        })
+    except ErroPRISMA:
+        _base.clear()
+        st.error("Não foi possível confirmar a gravação. Recarregue o cadastro antes de tentar novamente.")
+        return
+    _base.clear()
+    if resposta.get("conflito"):
+        st.session_state["equip_aviso"] = ("warning", "A base mudou. Confira os dados e refaça a operação.")
+    else:
+        total = len(itens) or 1
+        mensagem = "Cadastro excluído." if excluir else f"Registros salvos com sucesso — {total}."
+        st.session_state["equip_aviso"] = ("success", mensagem)
+        try:
+            registrar_atividade("5", "gravar" if acao == "importar" else acao,
+                                registro_id=excluir or itens[0].get("id"),
+                                detalhes=f"{acao} · {tipo} · {total} registro(s)")
+        except ErroPRISMA:
+            st.session_state["equip_aviso"] = ("warning", mensagem + " Falha ao registrar a auditoria.")
+    st.rerun()
+
+
+@st.cache_data(max_entries=4, show_spinner=False)
+def _planilha(tipo, versao, _itens):
+    return exportar(tipo, _itens)
+
+
+def _importar(tipo, versao, base):
+    arquivo = st.file_uploader("Enviar CSV ou Excel", type=["csv", "xlsx", "xls"],
+                               key=f"arquivo_{tipo}_{versao}")
+    st.caption("Use a planilha exportada como modelo. Mantenha CHAVE_CADASTRO para editar e deixe em branco para novos códigos. Sem chave, a comparação usa o código do equipamento.")
+    if arquivo is None:
+        return
+    conteudo = arquivo.getvalue()
+    try:
+        entrada = ler(tipo, arquivo.name, conteudo)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    except Exception:
+        st.error("Arquivo inválido. Confira o formato e o separador das colunas.")
+        return
+    gravar, previa, ausentes = comparar(base, entrada)
+    contagem = Counter(r["Situação"] for r in previa)
+    for coluna, rotulo, valor in zip(st.columns(5),
+            ["Novos", "Atualizados", "Inalterados", "Ausentes", "Revisar"],
+            [contagem["Novo"], contagem["Atualizado"], contagem["Inalterado"], len(ausentes), contagem["Revisar"]]):
+        coluna.metric(rotulo, valor)
+    st.caption("Os ausentes serão mantidos. Somente registros novos ou alterados serão gravados.")
+    ordem = {"Revisar": 0, "Atualizado": 1, "Novo": 2, "Inalterado": 3}
+    st.dataframe(pd.DataFrame(sorted(previa, key=lambda r: ordem[r["Situação"]])),
+                 hide_index=True, use_container_width=True)
+    if ausentes:
+        with st.expander("Ausentes do arquivo"):
+            st.dataframe(tabela(tipo, ausentes), hide_index=True, use_container_width=True)
+    if any(r["id"] is None for r in gravar) and not _pode("criar"):
+        st.warning("Importação bloqueada. A planilha contém novos registros e seu perfil não pode criar cadastros.")
+        return
+    if any(r["id"] for r in gravar) and not _pode("editar"):
+        st.warning("Importação bloqueada. Seu perfil não pode editar os registros existentes.")
+        return
+    if contagem["Revisar"]:
+        st.warning("Corrija os registros marcados como Revisar antes de importar.")
+    elif gravar:
+        digest = hashlib.sha256(conteudo).hexdigest()
+        if st.button(f"Confirmar importação de {len(gravar)} registro(s)", type="primary",
+                     key=f"aplicar_{tipo}_{versao}_{digest}"):
+            _salvar(tipo, versao, "importar", gravar)
+
+
+def _formulario(tipo, versao, base, atual=None):
+    dados = atual or dict.fromkeys(CAMPOS, "")
+    acao = "editar" if atual else "criar"
+    chave = f"{tipo}_{versao}_{dados.get('id', 'novo')}"
+    with st.form("form_" + chave):
+        a, b = st.columns(2)
+        item = {"codigo": a.text_input("Identificação do ativo", dados["codigo"]),
+                "municipio": b.text_input("Município", dados["municipio"]),
+                "id_origem": dados["id_origem"]}
+        item["detalhe"] = st.text_input("Nome do poço", dados["detalhe"]) if tipo == "pocos" else st.text_area("Endereço", dados["detalhe"])
+        a, b = st.columns(2)
+        item["latitude"] = a.text_input("Latitude", dados["latitude"])
+        item["longitude"] = b.text_input("Longitude", dados["longitude"])
+        if st.form_submit_button("Salvar cadastro", type="primary"):
+            novo = normalizar(item)
+            if problema(novo):
+                st.error(problema(novo))
+            elif atual and novo == normalizar(atual):
+                st.info("Nenhuma alteração.")
+            elif codigo(novo) != codigo(dados) and any(codigo(r) == codigo(novo) for r in base):
+                st.error("Código já cadastrado. Selecione o registro para editar.")
+            else:
+                _salvar(tipo, versao, acao, [dict(novo, id=dados.get("id"))])
+
+
+def exibir():
+    tipo = st.radio("Base", ["pocos", "loggers"], horizontal=True,
+                    format_func={"pocos": "Poços / Ativos", "loggers": "Loggers"}.get)
+    if "equip_aviso" in st.session_state:
+        nivel, mensagem = st.session_state.pop("equip_aviso")
+        getattr(st, nivel)(mensagem)
+    try:
+        snapshot = _base(tipo)
+    except ValueError as erro:
+        st.error(str(erro))
+        return
+    base, versao = snapshot["itens"], snapshot["versao"]
+    opcoes = ["Consultar"]
+    if _pode("criar"):
+        opcoes.append("Novo cadastro")
+    if _pode("importar"):
+        opcoes.append("Importar")
+    a, b = st.columns([3, 1])
+    modo = a.radio("Ação", opcoes, horizontal=True, label_visibility="collapsed")
+    if _pode("exportar"):
+        b.download_button("Baixar base atual", _planilha(tipo, versao, base),
+                          file_name=tipo + ".xlsx", on_click="ignore")
+    if modo == "Importar":
+        _importar(tipo, versao, base)
+        return
+    if modo == "Novo cadastro":
+        _formulario(tipo, versao, base)
+        return
+    termo = st.text_input("Pesquisar por código, município, nome ou endereço", key=f"busca_{tipo}").strip().casefold()
+    revisar = st.checkbox("Mostrar somente cadastros incompletos ou com coordenadas inválidas")
+    linhas = [r for r in base if (not revisar or problema(r)) and
+              termo in " ".join(r[c] for c in ("codigo", "municipio", "detalhe")).casefold()]
+    st.caption(f"{len(linhas)} de {len(base)} registros · Selecione uma linha para abrir o cadastro.")
+    df = tabela(tipo, linhas)
+    df["Observação"] = [problema(r) for r in linhas]
+    filtro = hashlib.sha256(termo.encode()).hexdigest()
+    evento = st.dataframe(df, hide_index=True, use_container_width=True, on_select="rerun",
+                          selection_mode="single-row", key=f"grade_{tipo}_{versao}_{revisar}_{filtro}")
+    if evento.selection.rows:
+        atual = linhas[evento.selection.rows[0]]
+        st.subheader(f"{atual['codigo']} · {atual['municipio']}")
+        if _pode("editar"):
+            _formulario(tipo, versao, base, atual)
+        if _pode("excluir"):
+            with st.popover("Excluir cadastro"):
+                st.write("Confirma a exclusão deste equipamento da base compartilhada?")
+                st.text(f"{atual['codigo']} · {atual['detalhe']} · {atual['latitude']} / {atual['longitude']}")
+                if st.button("Confirmar exclusão", key=f"excluir_{atual['id']}_{versao}"):
+                    _salvar(tipo, versao, "excluir", [], atual["id"])

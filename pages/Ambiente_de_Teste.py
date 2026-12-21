@@ -69,8 +69,6 @@ if str(st.session_state.get("perfil", "")).strip().lower() not in PERFIS_CONSULT
     st.stop()
 
 PASTA_DADOS = RAIZ / "dados"
-ARQUIVO_POCOS = PASTA_DADOS / "pocos.csv"
-ARQUIVO_LOGGERS = PASTA_DADOS / "loggers.csv"
 PASTA_BAIRROS = RAIZ / "geodados" / "municipios"
 PASTA_INFLUENCIAS = RAIZ / "geodados" / "areas_influencia"
 ARQUIVO_REDE_AGUA = PASTA_DADOS / "Rede_Agua_THE.kmz"
@@ -496,15 +494,11 @@ def _validar_colunas(df: pd.DataFrame, esperadas: tuple[str, ...], origem: str) 
     return resultado.fillna("")
 
 
-@st.cache_data(show_spinner=False, max_entries=6)
-def _ler_ativos_csv(assinatura: tuple[str, int, int], tipo: str) -> pd.DataFrame:
-    caminho = assinatura[0]
+def _ler_ativos(tipo: str) -> pd.DataFrame:
+    from cadastro_equipamentos import carregar
     colunas = COLUNAS_POCOS if tipo == "Poço / Ativo" else COLUNAS_LOGGERS
-    try:
-        df = pd.read_csv(caminho, dtype=str, keep_default_na=False, encoding="utf-8-sig")
-    except UnicodeDecodeError as exc:
-        raise ValueError(f"{Path(caminho).name}: salve o CSV como UTF-8.") from exc
-    dados = _validar_colunas(df, colunas, Path(caminho).name)
+    df = carregar("pocos" if tipo == "Poço / Ativo" else "loggers")
+    dados = _validar_colunas(df, colunas, tipo)
     dados["_lat"] = dados["LATITUDE"].map(lambda v: _coordenada(v, "lat"))
     dados["_lon"] = dados["LONGITUDE"].map(lambda v: _coordenada(v, "lon"))
     dados = dados.loc[dados["_lat"].notna() & dados["_lon"].notna()].copy()
@@ -2179,15 +2173,11 @@ def exibir_consulta_operacional() -> None:
     bases = {}
     if (area is not None or not validos.empty or pontos_pesquisados
             or busca_equipamento):
-        for tipo, caminho in (("Poço / Ativo", ARQUIVO_POCOS),
-                              ("Logger", ARQUIVO_LOGGERS)):
-            if not caminho.is_file():
-                st.warning(f"Cadastro ausente: {caminho.name}.")
-                continue
+        for tipo in ("Poço / Ativo", "Logger"):
             try:
-                bases[tipo] = _ler_ativos_csv(_assinatura(caminho), tipo)
-            except (OSError, ValueError, pd.errors.ParserError) as erro:
-                st.warning(f"Não foi possível carregar {caminho.name}: {erro}")
+                bases[tipo] = _ler_ativos(tipo)
+            except ValueError as erro:
+                st.warning(f"Não foi possível carregar {tipo} — {erro}")
 
     ativos_pesquisados = []
     if busca_equipamento:

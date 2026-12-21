@@ -152,9 +152,6 @@ _RESET_LOCK = threading.Lock()
 
 RAIZ_PROJETO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DIRETORIO_KMZ = os.path.join(RAIZ_PROJETO, "geodados", "municipios")
-DIRETORIO_DADOS = os.path.join(RAIZ_PROJETO, "dados")
-ARQUIVO_POCOS_CSV = os.path.join(DIRETORIO_DADOS, "pocos.csv")
-ARQUIVO_LOGGERS_CSV = os.path.join(DIRETORIO_DADOS, "loggers.csv")
 ARQUIVO_KMZ_PADRAO = os.path.join(RAIZ_PROJETO, "TERESINA.kmz")  # Compatibilidade com instalação anterior
 RAIO_OPERACIONAL_PADRAO = 750
 RAIO_CONCENTRACAO_PADRAO = 750
@@ -594,28 +591,7 @@ def carregar_aba(nome, cabecalho, spreadsheet_id=None):
     return pd.DataFrame(registros)
 
 
-@st.cache_data(show_spinner=False, max_entries=8)
-def carregar_cadastro_local(caminho, assinatura, cabecalho):
-    """Lê o CSV versionado no GitHub; a assinatura atualiza o cache após um deploy."""
-    del assinatura
-    try:
-        dados = pd.read_csv(caminho, sep=",", encoding="utf-8-sig", dtype=str, keep_default_na=False)
-    except UnicodeDecodeError as erro:
-        raise ValueError(f"Arquivo CSV precisa estar em UTF-8: {os.path.basename(caminho)}") from erro
-    faltantes = [col for col in cabecalho if col not in dados.columns]
-    if faltantes:
-        raise ValueError(f"{os.path.basename(caminho)}: colunas ausentes: {', '.join(faltantes)}")
-    return dados.reindex(columns=cabecalho).fillna("")
-
-
-def carregar_cadastro_github(caminho, cabecalho):
-    if not os.path.isfile(caminho):
-        raise FileNotFoundError(
-            f"Arquivo não encontrado: dados/{os.path.basename(caminho)}. "
-            "Envie os dois CSV à pasta dados/ na raiz do repositório."
-        )
-    info = os.stat(caminho)
-    return carregar_cadastro_local(caminho, (info.st_size, info.st_mtime_ns), tuple(cabecalho))
+from cadastro_equipamentos import carregar as carregar_equipamentos
 
 
 def invalidar_cache():
@@ -3133,7 +3109,7 @@ def identificacao_exibicao(row):
 
 
 def carregar_pocos():
-    return carregar_cadastro_github(ARQUIVO_POCOS_CSV, CABECALHO_POCOS)
+    return carregar_equipamentos("pocos")
 
 
 def preparar_pocos(df):
@@ -3148,7 +3124,7 @@ def invalidar_cache_dados():
     invalidar_cache()
 
 
-# Os cadastros de poços e loggers são arquivos fixos no GitHub.
+# Os cadastros de poços e loggers são mantidos no Módulo 5.
 # Não há rotinas de cadastro, edição ou exclusão pelo Farol.
 
 
@@ -3571,8 +3547,8 @@ def mapa_exclusivo_concentracao(concentracao, os_grupo, ativos):
         cor = "#F28C28" if re.search(r"(?<!\d)146005(?!\d)", servico) else "#1677D2"
         folium.CircleMarker([y, x], radius=4.5, color=cor, weight=1,
                             fill=True, fill_color=cor, fill_opacity=.9).add_to(mapa)
-    # A tabela de proximidades não possui coordenadas: recuperá-las dos cadastros locais.
-    cadastros = {"LOGGER": carregar_cadastro_github(ARQUIVO_LOGGERS_CSV, CABECALHO_LOGGERS), "ATIVO": carregar_pocos()}
+    # A tabela de proximidades não possui coordenadas: recuperá-las dos cadastros compartilhados.
+    cadastros = {"LOGGER": carregar_equipamentos("loggers"), "ATIVO": carregar_pocos()}
     for _, ativo in ativos.iterrows():
         tipo = str(ativo.get("Tipo", ""))
         eh_logger = "LOGGER" in tipo.upper()
@@ -5599,10 +5575,10 @@ _inicio_planilhas = tempo_execucao.perf_counter()
 with st.spinner("Carregando dados operacionais..."):
     try:
         df_pocos = carregar_pocos()
-        df_loggers = carregar_cadastro_github(ARQUIVO_LOGGERS_CSV, CABECALHO_LOGGERS)
+        df_loggers = carregar_equipamentos("loggers")
     except (FileNotFoundError, ValueError, pd.errors.ParserError, OSError) as erro:
-        st.error(f"Não foi possível carregar os cadastros locais: {erro}")
-        st.info("Confira dados/pocos.csv e dados/loggers.csv no GitHub. As abas originais do Google Sheets permanecem como backup.")
+        st.error(f"Não foi possível carregar os cadastros compartilhados: {erro}")
+        st.info("Verifique a conexão com o Supabase.")
         st.stop()
     df_pontos = carregar_aba(NOME_ABA_PONTOS, CABECALHO_PONTOS)
     df_eventos = carregar_aba(NOME_ABA_EVENTOS, CABECALHO_EVENTOS)
@@ -6905,7 +6881,7 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
 if st.session_state.get("farol_tela", "mapa") == "cadastros":
     espaco_relatorio_operacional.caption("📄 Relatório disponível na tela Mapa operacional.")
     st.subheader("Consulta de Poços / Ativos e Loggers")
-    st.caption("Cadastros fixos carregados dos arquivos dados/pocos.csv e dados/loggers.csv do GitHub. Para atualizar, substitua os arquivos no repositório.")
+    st.caption("Atualize poços e loggers pelo Módulo 5 — Cadastros e Consultas COI.")
     c_poco, c_logger = st.columns(2)
     with c_poco:
         st.markdown("### Poços / Ativos")

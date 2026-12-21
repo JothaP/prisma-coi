@@ -199,6 +199,39 @@ def conectar_google_sheets():
     return worksheets
 
 
+st.title("📋 Cadastros e Consultas COI")
+
+st.write(
+    "Cadastros operacionais e referências utilizadas pela Plataforma COI."
+)
+
+st.divider()
+
+
+# ============================================================
+# NAVEGAÇÃO
+# ============================================================
+
+opcao = st.radio(
+    "Selecione a área:",
+    [
+        "🏘️ Zona de Teresina",
+        "🗺️ Municípios, Bases e Regionais",
+        "👥 Pessoas e Funções",
+        "💧 Poços e Loggers",
+    ],
+    horizontal=True,
+    key="menu_cadastros_coi",
+)
+
+if opcao == "💧 Poços e Loggers":
+    from cadastro_equipamentos import exibir
+    exibir()
+    if st.button("↩️ Voltar ao Hub Central", use_container_width=True, key="voltar_hub_cadastros"):
+        st.switch_page("app.py")
+    st.stop()
+
+
 try:
     worksheets = conectar_google_sheets()
 except Exception as e:
@@ -465,33 +498,7 @@ df_pessoas = carregar_aba(
 )
 
 
-# ============================================================
-# CABEÇALHO
-# ============================================================
 
-st.title("📋 Cadastros e Consultas COI")
-
-st.write(
-    "Cadastros operacionais e referências utilizadas pela Plataforma COI."
-)
-
-st.divider()
-
-
-# ============================================================
-# NAVEGAÇÃO
-# ============================================================
-
-opcao = st.radio(
-    "Selecione a área:",
-    [
-        "🏘️ Zona de Teresina",
-        "🗺️ Municípios, Bases e Regionais",
-        "👥 Pessoas e Funções",
-    ],
-    horizontal=True,
-    key="menu_cadastros_coi",
-)
 
 
 # ============================================================
