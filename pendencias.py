@@ -2,6 +2,7 @@
 from datetime import datetime, timezone, timedelta
 from html import escape
 import logging
+from time import monotonic
 import unicodedata
 from zoneinfo import ZoneInfo
 
@@ -170,7 +171,7 @@ def salvar(item=None, titulo="", descricao="", *, atender=False, reabrir=False, 
         raise ValueError("Outra pessoa já atualizou esta pendência. Atualize a lista antes de continuar.")
 
 
-def gravar(mensagem, *args, **kwargs):
+def gravar(mensagem, *args, fechar_editor=False, **kwargs):
     try:
         salvar(*args, **kwargs)
     except ValueError as erro:
@@ -179,11 +180,29 @@ def gravar(mensagem, *args, **kwargs):
         logging.exception("Falha ao salvar pendência")
         st.error("Não foi possível confirmar a gravação. Atualize a lista antes de tentar novamente.")
     else:
+        if fechar_editor:
+            _fechar_editor()
+        else:
+            st.session_state.pop("m10_pausa", None)
         st.session_state["m10_mensagem"] = mensagem
         st.rerun()
 
 
-@st.dialog("Pendência")
+def _abrir_editor(itens, item=None):
+    # Remonta a página sem o fragmento periódico antes de abrir o diálogo.
+    st.session_state["m10_pausa"] = {
+        "usuario": st.session_state["prisma_usuario_id"], "itens": itens, "abrir": item,
+    }
+    st.rerun()
+
+
+def _fechar_editor():
+    pausa = st.session_state.get("m10_pausa")
+    if pausa is not None:
+        pausa["retomar"] = monotonic() + 5
+
+
+@st.dialog("Pendência", on_dismiss=_fechar_editor)
 def formulario(item=None):
     if not pode_executar_acao("10", "editar" if item else "criar"):
         st.error("Sem permissão para esta ação.")
@@ -211,7 +230,8 @@ def formulario(item=None):
                                  max_chars=4000, height=160)
         if st.form_submit_button("Salvar alterações" if item else "Criar pendência",
                                  type="primary", width="stretch"):
-            gravar("Pendência atualizada." if item else "Pendência criada.", item, titulo, descricao, direcionado_a=destino or None)
+            gravar("Pendência atualizada." if item else "Pendência criada.", item, titulo, descricao, direcionado_a=destino or None,
+                   fechar_editor=True)
 
 
 def horario(valor):
@@ -222,10 +242,6 @@ def horario(valor):
 def lista():
     if not tem_acesso_modulo("10"):
         st.rerun()
-    if aviso := st.session_state.pop("m10_mensagem", None):
-        st.success(aviso)
-    criar = pode_executar_acao("10", "criar")
-    editar = pode_executar_acao("10", "editar")
     try:
         itens = abertas()
     except ErroPRISMA:
@@ -235,10 +251,18 @@ def lista():
             _total.clear()
             st.rerun()
         return
+    _mostrar_lista(itens)
+
+
+def _mostrar_lista(itens, *, em_edicao=False):
+    if aviso := st.session_state.pop("m10_mensagem", None):
+        st.success(aviso)
+    criar = pode_executar_acao("10", "criar")
+    editar = pode_executar_acao("10", "editar")
     resumo, nova = st.columns([3, 1], vertical_alignment="center")
     resumo.subheader("1 pendência em aberto" if len(itens) == 1 else f"{len(itens)} pendências em aberto")
-    if nova.button("Nova pendência", icon=":material/add:", type="primary", width="stretch", disabled=not criar):
-        formulario()
+    if not em_edicao and nova.button("Nova pendência", icon=":material/add:", type="primary", width="stretch", disabled=not criar):
+        _abrir_editor(itens)
     if not itens:
         st.info("Nenhuma pendência em aberto.")
         return
@@ -250,9 +274,9 @@ def lista():
             with texto:
                 st.html(registro_html(item))
             with botoes, st.container(horizontal=True, horizontal_alignment="right", gap="small"):
-                if st.button("Editar", icon=":material/edit:", key=chave+"_editar", disabled=not editar):
-                    formulario(item)
-                if st.button("Atendido", icon=":material/check_circle:", key=chave+"_atender",
+                if not em_edicao and st.button("Editar", icon=":material/edit:", key=chave+"_editar", disabled=not editar):
+                    _abrir_editor(itens, item)
+                if not em_edicao and st.button("Atendido", icon=":material/check_circle:", key=chave+"_atender",
                              disabled=not editar):
                     gravar("Pendência atendida e retirada da lista.", item, atender=True)
 
@@ -287,11 +311,39 @@ def registro_html(item):
     )
 
 
+def _retomar(prazo):
+    pausa = st.session_state.get("m10_pausa", {})
+    if pausa.get("retomar") == prazo and monotonic() >= prazo:
+        st.session_state.pop("m10_pausa", None)
+        st.rerun()
+
+
+def _painel():
+    pausa = st.session_state.get("m10_pausa")
+    if pausa and pausa["usuario"] == st.session_state["prisma_usuario_id"]:
+        if "abrir" in pausa:
+            item = pausa.pop("abrir")
+            _mostrar_lista(pausa["itens"], em_edicao=True)
+            formulario(item)
+            return
+        prazo = pausa.get("retomar", 0)
+        restante = prazo - monotonic()
+        if restante > 0:
+            # Temporizador transitório, descartado ao remontar a lista de 60 s.
+            st.fragment(run_every=max(restante, 0.1))(_retomar)(prazo)
+            st.caption("Atualização da lista em instantes…")
+            _mostrar_lista(pausa["itens"])
+            return
+    st.session_state.pop("m10_pausa", None)
+    lista()
+
+
 def exibir():
     if st.sidebar.button("Voltar ao Menu Principal", icon=":material/arrow_back:", width="stretch"):
         st.switch_page("app.py")
     if st.sidebar.button("Atualizar lista", icon=":material/refresh:", width="stretch"):
         _total.clear()
+        st.session_state.pop("m10_pausa", None)
         st.rerun()
     if st.sidebar.button("Histórico", icon=":material/history:", width="stretch"):
         _historico.clear()
@@ -299,4 +351,4 @@ def exibir():
     st.caption("PRISMA COI   /   MÓDULO 10")
     st.title("Pendências")
     st.caption("Lista compartilhada · Mais antigas primeiro · Ao marcar Atendido, a pendência sai da lista.")
-    lista()
+    _painel()
