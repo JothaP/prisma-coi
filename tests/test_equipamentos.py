@@ -47,3 +47,30 @@ class CadastroTest(unittest.TestCase):
         self.assertEqual(comparar([A], r)[0][0]["detalhe"], "Rua São João")
         with self.assertRaises(ValueError):
             ler("pocos", "teste.csv", csv.encode())
+
+    def test_matricula(self):
+        base = [dict(A, matricula="000123-4")]
+        planilha = ler("pocos", "base.xlsx", exportar("pocos", base))
+        self.assertEqual(planilha[0]["matricula"], "000123-4")
+        for coluna in ("", ";Matrícula"):
+            texto = "IDENTIFICACAO_ATIVO;NOME_POCO;MUNICIPIO;LATITUDE;LONGITUDE" + coluna
+            texto += "\nA;Nome;Teresina;-5,1;-42,8" + (";" if coluna else "")
+            itens = ler("pocos", "base.csv", texto.encode())
+            self.assertEqual(comparar(base, itens)[0][0]["matricula"], "000123-4")
+
+    def test_galaxia(self):
+        texto = ("Galaxia ID;Nome;Endereço;Localidade;Latitude;Longitude;Tipo de Medição;Estado;Status\n"
+                 "A;Novo;Rua;Teresina;-5,1;-42,8;Pressão;1 - Instalado;Desconectado\n"
+                 "C;Novo;Rua;Teresina;-5,2;-42,9;Pressão;1 - Instalado;Conectado\n"
+                 "D;Outro;Rua;Teresina;0;0;Pressão;2 - Roubado;Desconectado").encode()
+        itens = ler("loggers", "dados.csv", texto)
+        self.assertEqual(len(itens), 2)
+        self.assertEqual(len(ler("loggers", "dados.csv", texto, filtro="Instalados e conectados")), 1)
+        gravar, _, _ = comparar([A], itens)
+        self.assertEqual([r["id"] for r in gravar], ["a", None])
+        gravar[1]["id"] = "novo"
+        self.assertFalse(comparar(gravar, itens)[0])
+        itens[0]["codigo"] = "Renomeado"
+        self.assertEqual(comparar(gravar, itens)[0][0]["id"], "a")
+        todos = ler("loggers", "dados.csv", texto, filtro="Todos")
+        self.assertEqual(comparar([A], todos)[1][-1]["Situação"], "Revisar")

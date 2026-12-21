@@ -68,12 +68,22 @@ def _planilha(tipo, versao, _itens):
 def _importar(tipo, versao, base):
     arquivo = st.file_uploader("Enviar CSV ou Excel", type=["csv", "xlsx", "xls"],
                                key=f"arquivo_{tipo}_{versao}")
-    st.caption("Use a planilha exportada como modelo. Mantenha CHAVE_CADASTRO para editar e deixe em branco para novos códigos. Sem chave, a comparação usa o código do equipamento.")
+    filtro = "Instalados"
+    if tipo == "loggers":
+        st.caption("Envie a exportação original do Galaxia. O sistema usa Galaxia ID, Nome, Endereço, Localidade, Latitude e Longitude para cadastrar os medidores de pressão.")
+        filtro = st.radio("Equipamentos da exportação Galaxia", ["Instalados", "Instalados e conectados", "Todos"],
+                          horizontal=True, key="filtro_galaxia")
+    else:
+        st.caption("A matrícula é opcional. Deixe em branco para manter o valor atual. Para apagar, edite o poço individualmente. Use texto no Excel para preservar zeros à esquerda.")
+    st.caption("Para arquivos no formato PRISMA, use a planilha exportada como modelo. Mantenha CHAVE_CADASTRO para editar e deixe em branco para novos códigos. Sem chave, a comparação usa o código do equipamento.")
     if arquivo is None:
         return
     conteudo = arquivo.getvalue()
     try:
-        entrada = ler(tipo, arquivo.name, conteudo)
+        resumo = {}
+        entrada = ler(tipo, arquivo.name, conteudo, filtro=filtro, resumo=resumo)
+        if resumo:
+            st.info(f"Galaxia · {resumo['total']} linhas lidas · {len(entrada)} selecionadas · {resumo['ignorados']} fora do filtro. Os registros fora do filtro continuam na base se já cadastrados.")
     except ValueError as exc:
         st.error(str(exc))
         return
@@ -99,12 +109,17 @@ def _importar(tipo, versao, base):
     if any(r["id"] for r in gravar) and not _pode("editar"):
         st.warning("Importação bloqueada. Seu perfil não pode editar os registros existentes.")
         return
+    digest = hashlib.sha256(conteudo).hexdigest()
     if contagem["Revisar"]:
-        st.warning("Corrija os registros marcados como Revisar antes de importar.")
-    elif gravar:
-        digest = hashlib.sha256(conteudo).hexdigest()
+        if not resumo or not gravar:
+            st.warning("Corrija os registros marcados como Revisar antes de importar.")
+            return
+        if not st.checkbox(f"Manter sem alteração os {contagem['Revisar']} registros em revisão e importar apenas os válidos",
+                           key=f"ignorar_{versao}_{digest}_{filtro}"):
+            return
+    if gravar:
         if st.button(f"Confirmar importação de {len(gravar)} registro(s)", type="primary",
-                     key=f"aplicar_{tipo}_{versao}_{digest}"):
+                     key=f"aplicar_{tipo}_{versao}_{digest}_{filtro}"):
             _salvar(tipo, versao, "importar", gravar)
 
 
@@ -117,6 +132,10 @@ def _formulario(tipo, versao, base, atual=None):
         item = {"codigo": a.text_input("Identificação do ativo", dados["codigo"]),
                 "municipio": b.text_input("Município", dados["municipio"]),
                 "id_origem": dados["id_origem"]}
+        if tipo == "pocos":
+            item["matricula"] = st.text_input("Matrícula", dados.get("matricula", ""))
+        elif dados["id_origem"]:
+            st.text(f"Galaxia ID · {dados['id_origem']}")
         item["detalhe"] = st.text_input("Nome do poço", dados["detalhe"]) if tipo == "pocos" else st.text_area("Endereço", dados["detalhe"])
         a, b = st.columns(2)
         item["latitude"] = a.text_input("Latitude", dados["latitude"])
@@ -161,10 +180,11 @@ def exibir():
     if modo == "Novo cadastro":
         _formulario(tipo, versao, base)
         return
-    termo = st.text_input("Pesquisar por código, município, nome ou endereço", key=f"busca_{tipo}").strip().casefold()
+    rotulo = "Pesquisar por matrícula, código, município ou nome" if tipo == "pocos" else "Pesquisar por Galaxia ID, código, município ou endereço"
+    termo = st.text_input(rotulo, key=f"busca_{tipo}").strip().casefold()
     revisar = st.checkbox("Mostrar somente cadastros incompletos ou com coordenadas inválidas")
     linhas = [r for r in base if (not revisar or problema(r)) and
-              termo in " ".join(r[c] for c in ("codigo", "municipio", "detalhe")).casefold()]
+              termo in " ".join(r.get(c, "") for c in ("codigo", "municipio", "detalhe", "matricula", "id_origem")).casefold()]
     st.caption(f"{len(linhas)} de {len(base)} registros · Selecione uma linha para abrir o cadastro.")
     df = tabela(tipo, linhas)
     df["Observação"] = [problema(r) for r in linhas]
