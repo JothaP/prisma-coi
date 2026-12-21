@@ -91,6 +91,12 @@ _ESTILO = """
 .st-key-pd_central [data-testid="stPopover"] button {
     border-radius:2rem; box-shadow:0 3px 12px #0002;
 }
+.st-key-lab10_aviso [data-testid="stButton"] {display:flex;justify-content:flex-end}
+.st-key-lab10_aviso button {
+    background:#fff1b5 !important;color:#493509 !important;border:1px solid #e9c962 !important;
+    border-radius:1.4rem;box-shadow:0 3px 10px #0002;font-weight:650;
+}
+.st-key-lab10_aviso button:hover {background:#ffe58a !important}
 .st-key-pd_pilha {
     width:min(18rem,88vw) !important; max-height:65vh; overflow:auto; gap:.35rem !important;
 }
@@ -159,6 +165,9 @@ def central():
                             else:
                                 pendentes.pop((cidade, bairro), None)
                                 st.rerun(scope="fragment")
+        if tem_acesso_modulo("teste"):
+            from pendencias_teste import aviso_no_sino
+            aviso_no_sino()
         if recentes:
             idade = max(0, agora - pendentes[recentes[0]])
             st.html(f"""<style>

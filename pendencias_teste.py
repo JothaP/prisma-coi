@@ -1,0 +1,165 @@
+"""Lista compartilhada do Módulo 10, isolada no Ambiente de Teste."""
+from datetime import datetime, timezone
+import logging
+from zoneinfo import ZoneInfo
+
+import streamlit as st
+
+from auth import pode_executar_acao, tem_acesso_modulo
+from prisma_backend import ErroPRISMA, _tabela
+
+TABELA = "prisma_teste_pendencias"
+FUSO = ZoneInfo("America/Fortaleza")
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def _total():
+    return int(_tabela(TABELA + "_total", params={"select": "total"})[0]["total"])
+
+
+def aviso_no_sino():
+    if not tem_acesso_modulo("teste"):
+        return
+    try:
+        total = _total()
+    except Exception:
+        logging.exception("Contagem de pendências de teste indisponível")
+        return
+    if total:
+        texto = "1 pendência" if total == 1 else f"{total} pendências"
+        with st.container(key="lab10_aviso"):
+            if st.button(texto, icon=":material/pending_actions:", key="lab10_abrir",
+                         help="Abrir Pendências no Ambiente de Teste"):
+                st.session_state["lab10_destino"] = True
+                st.switch_page("pages/Ambiente_de_Teste.py")
+
+
+def abertas():
+    resultado = []
+    while True:
+        lote = _tabela(TABELA, params={
+            "select": "id,titulo,descricao,criado_em,atualizado_em,versao",
+            "atendido_em": "is.null", "order": "criado_em.asc,id.asc",
+            "offset": len(resultado), "limit": 500,
+        })
+        resultado.extend(lote)
+        if len(lote) < 500:
+            return resultado
+
+
+def salvar(item=None, titulo="", descricao="", *, atender=False):
+    acao = "editar" if item else "criar"
+    if not pode_executar_acao("teste", acao):
+        raise ValueError("Você não tem permissão para esta ação.")
+    autor = str(st.session_state["prisma_usuario_id"])
+    dados = {"atualizado_por": autor}
+    if atender:
+        if not item:
+            raise ValueError("Selecione uma pendência.")
+        dados.update(atendido_por=autor, atendido_em=datetime.now(timezone.utc).isoformat())
+    else:
+        if not titulo.strip():
+            raise ValueError("Informe o título da pendência.")
+        dados.update(titulo=titulo.strip(), descricao=descricao.strip())
+    filtros = {"select": "id"}
+    if item:
+        filtros.update(id="eq." + item["id"], versao=f"eq.{item['versao']}", atendido_em="is.null")
+        dados.update(versao=item["versao"] + 1,
+                     atualizado_em=dados.get("atendido_em") or datetime.now(timezone.utc).isoformat())
+    else:
+        dados["criado_por"] = autor
+    retorno = _tabela(TABELA, method="PATCH" if item else "POST", params=filtros,
+                      payload=dados, prefer="return=representation")
+    _total.clear()
+    if not retorno:
+        raise ValueError("Outra pessoa já alterou ou atendeu esta pendência. Atualize a lista antes de continuar.")
+
+
+def gravar(mensagem, *args, **kwargs):
+    try:
+        salvar(*args, **kwargs)
+    except ValueError as erro:
+        st.warning(str(erro))
+    except ErroPRISMA:
+        logging.exception("Falha ao salvar pendência")
+        st.error("Não foi possível confirmar a gravação. Atualize a lista antes de tentar novamente.")
+    else:
+        st.session_state["lab10_mensagem"] = mensagem
+        st.rerun()
+
+
+@st.dialog("Pendência")
+def formulario(item=None):
+    atual = item or {}
+    st.subheader("Editar pendência" if item else "Nova pendência")
+    with st.form(f"lab10_form_{atual.get('id', 'nova')}_{atual.get('versao', 0)}"):
+        titulo = st.text_input("Título", value=atual.get("titulo", ""), max_chars=150,
+                               placeholder="Ex. Validar registro no Gurupi")
+        descricao = st.text_area("Descrição (opcional)", value=atual.get("descricao", ""),
+                                 max_chars=4000, height=160)
+        if st.form_submit_button("Salvar alterações" if item else "Criar pendência",
+                                 type="primary", width="stretch"):
+            gravar("Pendência atualizada." if item else "Pendência criada.", item, titulo, descricao)
+
+
+def horario(valor):
+    return datetime.fromisoformat(valor.replace("Z", "+00:00")).astimezone(FUSO).strftime("%d/%m/%Y às %H:%M")
+
+
+@st.fragment(run_every=60)
+def lista():
+    if not tem_acesso_modulo("teste"):
+        st.rerun()
+    if aviso := st.session_state.pop("lab10_mensagem", None):
+        st.success(aviso)
+    criar = pode_executar_acao("teste", "criar")
+    editar = pode_executar_acao("teste", "editar")
+    try:
+        itens = abertas()
+    except ErroPRISMA:
+        logging.exception("Falha na consulta de pendências")
+        st.error("Não foi possível consultar a lista de pendências.")
+        if st.button("Tentar novamente"):
+            _total.clear()
+            st.rerun()
+        return
+    resumo, nova = st.columns([3, 1], vertical_alignment="center")
+    resumo.subheader("1 pendência em aberto" if len(itens) == 1 else f"{len(itens)} pendências em aberto")
+    if nova.button("Nova pendência", icon=":material/add:", type="primary", width="stretch", disabled=not criar):
+        formulario()
+    if not itens:
+        st.info("Nenhuma pendência em aberto.")
+        return
+    for item in itens:
+        chave = f"lab10_{item['id']}_{item['versao']}"
+        with st.container(border=True):
+            texto, botoes = st.columns([3, 1], vertical_alignment="center")
+            with texto:
+                st.subheader(item["titulo"].translate(ESCAPES), anchor=False)
+                if item["descricao"]:
+                    st.text(item["descricao"])
+                datas = "Criada em " + horario(item["criado_em"])
+                if item["versao"] > 1:
+                    datas += " · Atualizada em " + horario(item["atualizado_em"])
+                st.caption(datas)
+            with botoes:
+                if st.button("Editar", icon=":material/edit:", key=chave+"_editar", disabled=not editar, width="stretch"):
+                    formulario(item)
+                if st.button("Atendido", icon=":material/check_circle:", key=chave+"_atender",
+                             disabled=not editar, width="stretch"):
+                    gravar("Pendência atendida e retirada da lista.", item, atender=True)
+
+
+ESCAPES = str.maketrans({c: chr(92) + c for c in r"\*_[]()~`<>$:"})
+
+
+def exibir():
+    if st.sidebar.button("Voltar ao Menu Principal", icon=":material/arrow_back:", width="stretch"):
+        st.switch_page("app.py")
+    if st.sidebar.button("Atualizar lista", icon=":material/refresh:", width="stretch"):
+        _total.clear()
+        st.rerun()
+    st.caption("PRISMA COI   /   AMBIENTE DE TESTE   /   MÓDULO 10")
+    st.title("Pendências")
+    st.caption("Lista compartilhada · Mais antigas primeiro · Ao marcar Atendido, a pendência sai da lista.")
+    lista()

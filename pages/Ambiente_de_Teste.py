@@ -1,4 +1,4 @@
-"""Ambiente de Teste • clone do Módulo 8 — Consulta Operacional (Teresina).
+"""Ambiente de Teste • Pendências e clone do Módulo 8 — Consulta Operacional (Teresina).
 
 Consulta de matrículas e seleção territorial com rede de água sob demanda.
 - Acesso aos perfis autenticados admin, usuario e operador.
@@ -45,7 +45,7 @@ from m8_consulta_ampliada import (
 from m8_links_google_maps import extrair_lista_links
 
 st.set_page_config(
-    page_title="Teste • Consulta Operacional | COI",
+    page_title="Ambiente de Teste | PRISMA",
     page_icon="🔍",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -55,6 +55,16 @@ from auth import exigir_acesso_modulo as _prisma_exigir_acesso
 _prisma_exigir_acesso("teste")
 from auth import tem_acesso_modulo
 from prisma_manutencao import verificar_manutencao
+if st.session_state.pop("lab10_destino", False):
+    st.session_state["laboratorio_modulo"] = "Pendências"
+opcoes_teste = ["Pendências"]
+if tem_acesso_modulo("8"):
+    opcoes_teste.append("Consulta Operacional")
+if st.sidebar.radio("Ambiente de Teste", opcoes_teste, key="laboratorio_modulo") == "Pendências":
+    from pendencias_teste import exibir
+    exibir()
+    st.stop()
+
 if not tem_acesso_modulo("8"):
     st.error("O clone requer acesso à Consulta Operacional.")
     st.stop()
