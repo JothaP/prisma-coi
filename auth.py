@@ -17,7 +17,7 @@ _PULSO_SESSAO="120s"
 
 def _limpar():
     for k in (
-        "prisma_tokens", "prisma_ultima_validacao", "prisma_usuario_id",
+        "prisma_tokens", "prisma_ultima_validacao", "prisma_usuario_id", "m3_avisos", "m3_destino", "m3_aba_alerta", "m3_aviso_falha",
         "prisma_permissoes", "prisma_erro_temporario", "pd_alertas", "pd_destino_alerta", "pd_foco_alerta",
     ):
         st.session_state.pop(k, None)

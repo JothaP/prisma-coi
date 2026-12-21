@@ -1469,6 +1469,26 @@ def consolidar_arquivos_importacao(arquivos, tipo, validar_janela=False):
     return combinado, pd.DataFrame(detalhes), total_linhas, repetidos
 
 
+def publicar_novas_concentracoes(antes, depois):
+    from alertas_farol import grupos, novidades, publicar
+    hoje = datetime.now(FUSO_FAROL).date()
+    correcoes = carregar_correcoes_coordenadas_os()
+
+    def retrato(base):
+        base = base.copy()
+        if historico_v2_ativo:
+            base = filtrar_pontos_historico_v2(base, hoje, hoje)
+        for col, tipo in (("Latitude", "lat"), ("Longitude", "lon")):
+            base[col] = base[col].map(lambda v: normalizar_coordenada(v, tipo))
+        base = aplicar_correcoes(base, correcoes, chave_ponto)
+        validos = base.dropna(subset=["Latitude", "Longitude"])
+        if validos.empty:
+            return []
+        return grupos(*criar_concentracoes(validos), chave_ponto)
+
+    publicar(novidades(retrato(antes), retrato(depois), hoje))
+
+
 def upsert_pontos(df_novo):
     exigir_edicao_farol()
     atual = carregar_aba(NOME_ABA_PONTOS, CABECALHO_PONTOS)
@@ -1514,6 +1534,12 @@ def upsert_pontos(df_novo):
         final["_ord"] = pd.to_datetime(final["Dt. Emissão"], dayfirst=True, errors="coerce")
         final = final.sort_values("_ord", na_position="last").drop(columns="_ord")
     substituir_aba(NOME_ABA_PONTOS, colunas, final)
+    try:
+        publicar_novas_concentracoes(atual, final)
+    except Exception:
+        import logging
+        logging.exception("Importação salva, mas falhou a publicação dos alertas do Farol")
+        st.session_state["m3_aviso_falha"] = True
     return len(novo), len(final)
 
 
@@ -5544,6 +5570,21 @@ except gspread.exceptions.APIError as erro_historico:
         st.error("Não foi possível consultar o controle de histórico do Farol no Google Sheets. Verifique o acesso à planilha e os logs do aplicativo.")
     st.stop()
 historico_v2_ativo = controle_historico_v2.get("ativo") == "SIM"
+destino_alerta = st.session_state.pop("m3_destino", None)
+if destino_alerta:
+    st.session_state["farol_tela"] = "mapa"
+    carregar_aba.clear()
+    carregar_correcoes_coordenadas_os.clear()
+    if historico_v2_ativo:
+        dia_alerta = datetime.fromisoformat(destino_alerta["dia"]).date()
+        primeiro, ultimo = janela_historico_v2()
+        if primeiro <= dia_alerta <= ultimo:
+            st.session_state["farol_v2_data_consulta"] = dia_alerta
+        else:
+            destino_alerta = None
+            st.warning("A data do alerta está fora do histórico disponível.")
+if st.session_state.pop("m3_aviso_falha", False):
+    st.warning("As O.S. foram salvas, mas não foi possível enviar os alertas de concentração.")
 if historico_v2_ativo and PODE_EDITAR_FAROL:
     try:
         removidos_historico_v2 = executar_limpeza_historico_v2(controle_historico_v2)
@@ -5854,6 +5895,12 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
             raio_m=raio_concentracao,
             minimo_os=int(minimo_os),
         )
+        if destino_alerta:
+            from alertas_farol import focar, grupos, localizar
+            alvo = localizar(destino_alerta, grupos(concentracoes, pontos_cluster, chave_ponto))
+            focar(alvo)
+            if not alvo:
+                st.warning("Não foi possível identificar a concentração do alerta na base atual.")
         proximidades = pontos_proximos_concentracoes(
             concentracoes,
             df_pocos,
@@ -6585,9 +6632,12 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                 })
 
             # Três unidades separadas, com ordenação THE / API / TIM.
-            aba_the, aba_api, aba_tim = st.tabs([
-                "📍 THE — Teresina", "🌐 API — Piauí", "📍 TIM — Timon"
-            ])
+            abas_regionais = {"THE": "📍 THE — Teresina", "API": "🌐 API — Piauí", "TIM": "📍 TIM — Timon"}
+            if destino_alerta and alvo:
+                st.session_state["m3_aba_alerta"] = destino_alerta["unidade"]
+            aba_the, aba_api, aba_tim = st.tabs(
+                list(abas_regionais.values()), default=abas_regionais.get(st.session_state.get("m3_aba_alerta"), abas_regionais["THE"])
+            )
             for aba, abrangencia in ((aba_the, "THE"), (aba_api, "API"), (aba_tim, "TIM")):
                 with aba:
                     concentracoes_abrangencia = concentracoes.loc[

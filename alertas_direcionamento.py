@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 
+import alertas_farol
 from direcionamento_dados import (
     PENDENTE, bases, cruzar, dia_base, normalizar_municipio, preparar_mapa,
 )
@@ -85,8 +86,9 @@ _ESTILO = """
 <style>
 .st-key-pd_central {
     position:fixed !important; top:3.8rem; right:1rem; width:auto !important;
-    z-index:990; align-items:flex-end; gap:.45rem !important;
+    z-index:990; align-items:flex-end; pointer-events:none; gap:.45rem !important;
 }
+.st-key-pd_central button, .st-key-pd_pilha, .st-key-m3_pilha {pointer-events:auto}
 .st-key-pd_central [data-testid="stPopover"] {display:flex; justify-content:flex-end}
 .st-key-pd_central [data-testid="stPopover"] button {
     border-radius:2rem; box-shadow:0 3px 12px #0002;
@@ -98,7 +100,7 @@ _ESTILO = """
 }
 .st-key-m10_aviso button:hover {background:#ffe58a !important}
 .st-key-pd_pilha {
-    width:min(18rem,88vw) !important; max-height:65vh; overflow:auto; gap:.35rem !important;
+    width:min(18rem,88vw) !important; max-height:45vh; overflow:auto; gap:.35rem !important;
 }
 .st-key-pd_pilha button {
     text-align:left; justify-content:flex-start; padding:.6rem .95rem;
@@ -118,7 +120,7 @@ INTERVALO_ALERTAS = 30 * 60
 
 
 # O pulso leve preserva o prazo entre trocas de página e cliques no sino.
-@st.fragment(run_every=60)
+@st.fragment(run_every=15)
 def central():
     from auth import verificar_autenticacao, tem_acesso_modulo
     if not verificar_autenticacao():
@@ -146,18 +148,29 @@ def central():
         atualizar(estado, estado["anteriores"], registros, estado["dia"], agora)
     falha = estado.get("falha", False)
 
+    fila_farol, falha_farol = {}, False
+    if tem_acesso_modulo("3"):
+        fila_farol, falha_farol = alertas_farol.receber(agora)
+    else:
+        st.session_state.pop("m3_avisos", None)
     pendentes = estado.get("pendentes", {})
     agora = time()
     recentes = [k for k in reversed(pendentes) if agora - pendentes[k] < 10]
+    novos_farol = [a for a in reversed(fila_farol.values()) if agora - a["recebido"] < 10]
+    total = len(pendentes) + len(fila_farol)
     st.html(_ESTILO)
     with st.container(key="pd_central"):
-        with st.popover(f"🔔 {len(pendentes)}", help="Alertas do Painel de Direcionamento"):
+        with st.popover(f"🔔 {total}", help="Central de notificações"):
+            if falha_farol:
+                st.caption("Alertas do Farol temporariamente indisponíveis.")
             if falha:
                 st.caption("Atualização indisponível. Nova tentativa automática.")
-            if not pendentes:
+            if not total:
                 st.caption("Nenhum alerta pendente.")
             else:
-                with st.container(height=min(340, 70 * len(pendentes) + 20), border=False):
+                with st.container(height=min(340, 70 * total + 20), border=False):
+                    for aviso in reversed(fila_farol.values()):
+                        alertas_farol.botao(aviso, fila_farol, "m3_sino_")
                     for cidade, bairro in reversed(pendentes):
                         if st.button(f"⚠️ Bairro {bairro} · {cidade}", key=f"pd_sino_{cidade}_{bairro}", width="stretch"):
                             if pode_abrir:
@@ -168,6 +181,21 @@ def central():
         if tem_acesso_modulo("10"):
             from pendencias import aviso_no_sino
             aviso_no_sino()
+        if novos_farol:
+            idade = max(0, agora - novos_farol[0]["recebido"])
+            st.html(f"""<style>
+                .st-key-m3_pilha {{width:min(18rem,88vw) !important;max-height:45vh;overflow:auto;
+                    gap:.35rem !important;animation:pd_ocultar 0s {10-idade:.3f}s forwards}}
+                .st-key-m3_pilha button {{background:#d8edff !important;color:#10395e !important;
+                    border:1px solid #8ec1ed !important;box-shadow:0 3px 10px #0002;border-radius:.75rem;
+                    padding:.6rem .95rem;justify-content:flex-start;animation:pd_aviso 10s ease -{idade:.3f}s forwards}}
+                .st-key-m3_pilha button p {{color:#10395e !important;font-weight:700}}
+                .st-key-m3_pilha button:hover {{background:#beddff !important}}
+                @media(prefers-reduced-motion:reduce){{.st-key-m3_pilha button {{animation:none}}}}
+                </style>""")
+            with st.container(key="m3_pilha"):
+                for aviso in novos_farol:
+                    alertas_farol.botao(aviso, fila_farol, "m3_popup_")
         if recentes:
             idade = max(0, agora - pendentes[recentes[0]])
             st.html(f"""<style>
