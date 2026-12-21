@@ -1626,7 +1626,7 @@ def referencias_periodo_ri7(grupo, fichas, vinculos, inicio, fim):
 
 def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True, inicio=None, fim=None):
     """Prioriza a chave do Farol. Referências parciais nunca gravam vínculos."""
-    from integracao_acompanhamento_producao import chave_concentracao
+    from integracao_acompanhamento_producao import chave_concentracao, numeros_visuais
     if "_indice_fichas_ri7" not in contexto:
         chaves, por_os, fichas = {}, {}, {}
         for nome, campos in (("vinculos_farol_producao", {"chave", "evento_id"}),
@@ -1647,6 +1647,8 @@ def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True, inicio=
                 for numero in str(item.get("os_origem", "")).split(";"):
                     if numero.strip() and cidade:
                         por_os.setdefault((cidade, numero.strip()), []).append((eid, item))
+        for eid, numero in numeros_visuais(fichas).items():
+            fichas[eid]["_numero_visual"] = numero
         contexto["_indice_fichas_ri7"] = chaves, por_os, fichas
     chaves, por_os, fichas = contexto["_indice_fichas_ri7"]
     numeros = {str(x).strip() for x in grupo["Nº da O.S"].dropna()
@@ -1666,6 +1668,8 @@ def ficha_acompanhamento(c, grupo, contexto, incluir_movimentacoes=True, inicio=
             for item, _ in referencias:
                 identificacao = " — ".join(str(item.get(k) or "").strip()
                     for k in ("data_identificacao", "titulo", "status") if item.get(k))
+                if item.get("_numero_visual"):
+                    identificacao = f"Ficha {item['_numero_visual']} — {identificacao}".rstrip(" —")
                 relatos.append((identificacao + "\n" + str(item.get("descricao") or "")).strip())
             return {"_varias": True, "descricao": "\n\n".join(relatos)}, [], None
         if inicio is not None and fim is not None:
@@ -2719,7 +2723,9 @@ def ri7_pagina_concentracao(pdf, conc, grupo, eventos, vinculadas, nao_vinculada
         ri7_tarja(pdf, "Ocorrências do período", 25, 154, 792, 29, tamanho=10)
         return registros, ri7_desenhar_descricao(pdf, acompanhamento["descricao"], x=38, largura=766)
     ri7_retangulo(pdf, 25, 65, 251, 118, '#FFFFFF', '#BDD4E9')
-    ri7_tarja(pdf, "Acompanhamento Operacional",25,154,251,29,tamanho=9.5)
+    numero = acompanhamento.get("_numero_visual")
+    titulo = "Acompanhamento Operacional" + (f" · Ficha {numero}" if numero else "")
+    ri7_tarja(pdf, titulo,25,154,251,29,tamanho=9.5)
     if acompanhamento:
         ri7_escrever(pdf,'Status:',34,134,8,RI7_AZUL,negrito=True)
         ri7_escrever(pdf,str(acompanhamento.get('status','') or 'Não informado'),100,134,7.7,largura=164)

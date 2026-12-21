@@ -15,6 +15,7 @@ import pandas as pd
 import streamlit as st
 from fpdf import FPDF
 from integracao_acompanhamento_producao import (
+    numeros_visuais, dados_acompanhamento,
     registrar_vinculo as registrar_vinculo_producao,
     invalidar_cache_acompanhamento,
 )
@@ -187,15 +188,21 @@ def obter_evento(eid):
         return sb_ficha(eid)
     return next((r for r in ler_registros("eventos") if str(r["id"]) == str(eid)), None)
 
-def obter_movimentacoes(eid):
+def numero_ficha(eid):
+    return numeros_visuais(dados_acompanhamento()).get(str(eid), "—")
+
+
+def obter_movimentacoes(eid, numeros=None):
     rows = (sb_historico(eid) if fonte_supabase()
             else [r for r in ler_registros("movimentacoes") if str(r["evento_id"]) == str(eid)])
+    if numeros is None:
+        numeros = numeros_visuais(dados_acompanhamento())
     rows.sort(key=lambda r: int(r["id"]) if str(r["id"]).isdigit() else 0)
     return [
         (
             r["data_hora"],
             (
-                f"[Ficha incorporada #{r['origem_ficha_id']}] "
+                f"[Ficha incorporada {numeros.get(str(r['origem_ficha_id']), '—')}] "
                 if str(r.get("origem_ficha_id", eid)) != str(eid) else ""
             ) + str(r["descricao"]),
             r["status_momento"],
@@ -424,7 +431,11 @@ def popup_acompanhamento_farol(contexto, pode_editar=True):
                    "A edição é exclusiva de admin e usuario.")
     else:
         st.caption(f"✏️ Edição habilitada para o perfil **{perfil}** · interface v3 (22/10/2026)")
-    st.caption("Ficha vinculada à concentração do Farol · fonte: " + ("Supabase" if modo_supabase else "Google Sheets"))
+    contexto = dict(contexto)
+    numeros = contexto.pop("numeros_fichas", {})
+    if evento and eid in numeros:
+        st.markdown(f"**Ficha {numeros[eid]}**")
+    st.caption("Concentração do Farol · " + ("Supabase" if modo_supabase else "Google Sheets"))
     if concluido:
         st.success("Acompanhamento concluído.")
         if not somente_leitura:
@@ -470,7 +481,7 @@ def popup_acompanhamento_farol(contexto, pode_editar=True):
                     f"{fontes_copia[i]['codigo']} — "
                     f"{str(fontes_copia[i].get('municipio', ''))} — "
                     f"{str(fontes_copia[i].get('bairros', ''))} "
-                    f"(Ficha #{fontes_copia[i]['id']})"
+                    f"(Ficha {numeros.get(str(fontes_copia[i]['id']), '—')})"
                 ),
                 key=f"farol_acomp_fonte_{chave_concentracao}",
             )
@@ -501,7 +512,7 @@ def popup_acompanhamento_farol(contexto, pode_editar=True):
             # status e histórico permanecem exclusivos do destino.
             dados_iniciais = dados_copiados
             st.info(
-                f"Dados da ficha #{origem_copia} carregados para este formulário. "
+                f"Dados da ficha {numeros.get(origem_copia, '—')} carregados para este formulário. "
                 "Confira os campos e clique em Salvar; a origem não será alterada."
             )
     criar_nova = not evento or separar
@@ -657,7 +668,7 @@ def popup_acompanhamento_farol(contexto, pode_editar=True):
         )
         with st.expander(nome_historico, expanded=False):
             try:
-                registros = obter_movimentacoes(eid)
+                registros = obter_movimentacoes(eid, numeros)
                 for data_mov, descricao_mov, status_mov in registros:
                     if str(descricao_mov).startswith("Registro inicial criado. Relato:"):
                         continue
@@ -707,7 +718,7 @@ def gerar_pdf(eid):
     pdf.set_xy(15,31)
     pdf.set_font("Helvetica","B",11)
     pdf.set_text_color(26,54,93)
-    pdf.cell(175,6,seguro(f"EVENTO #{eid}: {ev['titulo']}")[:92],ln=True)
+    pdf.cell(175,6,seguro(f"FICHA {numero_ficha(eid)}: {ev['titulo']}")[:92],ln=True)
     pdf.set_xy(15,40)
     pdf.set_font("Helvetica",size=9)
     pdf.cell(180,5,seguro(f"Status: {ev['status']} | Ultima atualizacao: {ev['ultima_atualizacao']}"))
@@ -830,7 +841,7 @@ def renderizar_acompanhamento_farol(pode_editar=True):
                 if contexto_farol:
                     registrar_vinculo_producao(contexto_farol, eid)
                     st.session_state["acomp_farol_contexto"]["evento_id"] = str(eid)
-                st.success(f"Evento #{eid} registrado com sucesso!")
+                st.success(f"Ficha {numero_ficha(eid)} registrada com sucesso!")
             except (ValueError, gspread.exceptions.GSpreadException) as exc:
                 st.error(str(exc))
 
@@ -847,15 +858,18 @@ def renderizar_acompanhamento_farol(pode_editar=True):
         if aplicar or "filtros_acomp" not in st.session_state:
             st.session_state.filtros_acomp = (f_status,f_mun,f_reg,f_uni,f_fin)
         df = listar(*st.session_state.filtros_acomp)
-        st.dataframe(df,hide_index=True,use_container_width=True)
+        todos = listar()
+        numeros = numeros_visuais(todos["id"])
+        exibicao = df.rename(columns={"id": "Ficha"})
+        exibicao["Ficha"] = exibicao["Ficha"].astype(str).map(numeros)
+        st.dataframe(exibicao,hide_index=True,use_container_width=True)
         st.caption(f"{len(df)} evento(s) encontrado(s)")
         st.divider()
         st.markdown("### ⚙️ Gestão de Evento Selecionado")
-        todos = listar()
         if todos.empty:
             st.info("Nenhum evento cadastrado ainda.")
         else:
-            opcoes = {f"#{int(r.id)} - {r.titulo} ({r.municipio})":int(r.id) for r in todos.itertuples()}
+            opcoes = {f"Ficha {numeros.get(str(r.id), '—')} - {r.titulo} ({r.municipio})":int(r.id) for r in todos.itertuples()}
             opcoes_lista = list(opcoes)
             id_contexto = str(contexto_farol.get("evento_id", "")) if contexto_farol else ""
             indice_contexto = next((i for i, rotulo in enumerate(opcoes_lista) if str(opcoes[rotulo]) == id_contexto), 0)
@@ -869,7 +883,7 @@ def renderizar_acompanhamento_farol(pode_editar=True):
                     try:
                         pdf_bytes = gerar_pdf(eid)
                         st.download_button("📄 Baixar ficha de acompanhamento (sem mapa)",data=pdf_bytes,
-                                           file_name=f"Relatorio_Executivo_COI_{eid}.pdf",mime="application/pdf",
+                                           file_name=f"Relatorio_Executivo_COI_{numeros[str(eid)]}.pdf",mime="application/pdf",
                                            use_container_width=True)
                     except Exception as exc:
                         st.error(f"Falha ao gerar PDF: {exc}")
@@ -930,7 +944,7 @@ def renderizar_acompanhamento_farol(pode_editar=True):
                     if gravar:
                         try:
                             atualizar(eid,novo_status,observacao,fin_atual,data_fim_atual.strip())
-                            st.success(f"Evento #{eid} atualizado com sucesso!")
+                            st.success(f"Ficha {numero_ficha(eid)} atualizada com sucesso!")
                             st.rerun()
                         except (ValueError, gspread.exceptions.GSpreadException) as exc:
                             st.error(str(exc))

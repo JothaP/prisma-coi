@@ -365,6 +365,13 @@ def registrar_vinculo(contexto, evento_id):
     aba.append_row([chave, str(evento_id), contexto["municipio"], contexto["bairros"], str(contexto["latitude"]), str(contexto["longitude"]), ";".join(contexto["os"]), datetime.now().strftime("%d/%m/%Y %H:%M")], value_input_option="RAW")
     invalidar_cache_acompanhamento()
 
+def numeros_visuais(ids):
+    """Numeração do lote completo, sem depender dos filtros ou do código C001."""
+    chaves = {str(eid).strip() for eid in ids}
+    ordenadas = sorted((k for k in chaves if k.isdecimal()), key=lambda k: (int(k), k))
+    return {k: f"{pos:03d}" for pos, k in enumerate(ordenadas, 1)}
+
+
 def dados_acompanhamento():
     if fonte_supabase():
         return {str(r["id"]): r for r in sb_listar("fichas")}
@@ -382,6 +389,8 @@ def texto_pdf(vinculo, dados, movimentos):
         return "Acompanhamento operacional: não iniciado."
     if not dados:
         return "Acompanhamento vinculado, mas ficha não localizada."
-    linhas = [f"Acompanhamento operacional #{dados['id']}", f"Título: {dados['titulo']}", f"Status: {dados['status']}", f"Última atualização: {dados['ultima_atualizacao']}", f"Descrição: {dados['descricao']}", f"ArcGIS: {dados['arcgis']} | SIA: {dados['sia']} | Loggers: {dados['loggers']} | Retorno: {dados['retorno_operacao']}", f"Finalizado: {dados['finalizado']} | Data: {dados['data_finalizacao']}"]
+    numero = numeros_visuais(dados_acompanhamento()).get(str(dados["id"]))
+    titulo = f"Acompanhamento operacional · Ficha {numero}" if numero else "Acompanhamento operacional"
+    linhas = [titulo, f"Título: {dados['titulo']}", f"Status: {dados['status']}", f"Última atualização: {dados['ultima_atualizacao']}", f"Descrição: {dados['descricao']}", f"ArcGIS: {dados['arcgis']} | SIA: {dados['sia']} | Loggers: {dados['loggers']} | Retorno: {dados['retorno_operacao']}", f"Finalizado: {dados['finalizado']} | Data: {dados['data_finalizacao']}"]
     linhas.extend(f"{m['data_hora']} [{m['status_momento']}]: {m['descricao']}" for m in movimentos)
     return "\n".join(linhas)

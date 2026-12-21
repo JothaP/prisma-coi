@@ -55,7 +55,7 @@ from farol_graficos_temporarios import (
 )
 from integracao_acompanhamento_producao import (
     chave_concentracao, localizar_vinculo, listar_vinculos,
-    dados_acompanhamento, historico_evento, texto_pdf,
+    dados_acompanhamento, historico_evento, texto_pdf, numeros_visuais,
     identificar_continuidades_automaticas, continuar_vinculo_automaticamente,
     contar_vinculos_ativos_por_ficha,
 )
@@ -3615,7 +3615,9 @@ def secao_pdf_acompanhamento(concentracao, largura=26.6*cm):
     para a descrição e para as evidências dos loggers.
     """
     vinculo = vinculo_recipiente_para_relatorio(concentracao)
-    dados = dados_acompanhamento().get(str(vinculo["evento_id"])) if vinculo else None
+    fichas = dados_acompanhamento() if vinculo else {}
+    dados = fichas.get(str(vinculo["evento_id"])) if vinculo else None
+    numero = numeros_visuais(fichas).get(str(dados["id"])) if dados else None
 
     azul = colors.HexColor("#193C65")
     azul_escuro = colors.HexColor("#25354B")
@@ -3650,14 +3652,15 @@ def secao_pdf_acompanhamento(concentracao, largura=26.6*cm):
         ]))
         return tabela
 
-    saida = [Spacer(1, 4), faixa("ACOMPANHAMENTO OPERACIONAL"), Spacer(1, 3)]
+    cabecalho = "ACOMPANHAMENTO OPERACIONAL" + (f" · FICHA {numero}" if numero else "")
+    saida = [Spacer(1, 4), faixa(cabecalho), Spacer(1, 3)]
     if not vinculo or not dados:
         saida.append(par("Nenhum acompanhamento operacional iniciado para esta concentração."
                          if not vinculo else "Ficha vinculada não localizada."))
         return saida
 
     # Apenas dados essenciais na ficha impressa: os campos administrativos
-    # (número, título, identificação e atualização) continuam no Sheets,
+    # (título, identificação e atualização) continuam na fonte ativa,
     # mas não ocupam espaço no PDF.
     campos_resumo = [
         ("Status / Finalizado", f"{dados.get('status', '')} · {dados.get('finalizado', '')}"),
@@ -6417,6 +6420,7 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                 erro_acomp_visivel = erro
                 st.warning(f"Acompanhamentos temporariamente indisponíveis: {erro}")
 
+            numeros_fichas = numeros_visuais(fichas_acomp_visiveis)
             # Concentrações mudam após cada importação. Indexar suas chaves
             # atuais permite identificar fichas cujo vínculo antigo ficou órfão,
             # sem associar automaticamente uma ficha a outra concentração.
@@ -6505,7 +6509,7 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                     except Exception as erro_continuar:
                         continuidades_pendentes[codigo_candidato] = proposta
                         st.warning(
-                            f"{codigo_candidato}: a continuidade da ficha #{id_ficha} "
+                            f"{codigo_candidato}: a continuidade da ficha {numeros_fichas.get(id_ficha, '—')} "
                             f"não foi gravada. A ficha anterior está preservada. "
                             f"Detalhe: {erro_continuar}"
                         )
@@ -6652,6 +6656,7 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                                 str(vinculo_acomp.get("evento_id", "")), 0
                             ) > 1
                         )
+                        numero_visual = numeros_fichas.get(str(ficha_acomp["id"])) if ficha_acomp else None
                         if compartilhada_antiga:
                             indicador_nota = "⚠️ Ficha antiga compartilhada — separar ao editar"
                         elif ficha_acomp and (
@@ -6660,7 +6665,7 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                         ):
                             indicador_nota = "✅ Acompanhamento concluído"
                         elif vinculo_acomp and ficha_acomp:
-                            indicador_nota = f"🔄 Em andamento — Ficha #{ficha_acomp['id']}"
+                            indicador_nota = "🔄 Em andamento"
                         elif vinculo_acomp:
                             indicador_nota = "Acompanhamento vinculado — ficha indisponível"
                         elif str(codigo) in recipientes_em_revisao:
@@ -6669,6 +6674,8 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                             indicador_nota = "🔎 Ficha anterior identificada — continuidade pendente"
                         else:
                             indicador_nota = "Sem acompanhamento nesta concentração"
+                        if numero_visual:
+                            indicador_nota += f" — Ficha {numero_visual}"
                         bairros_grupo = str(concentracao.get("BAIRROS", "") or "").strip()
                         titulo = (
                             f"{codigo} — {', '.join(cidades_grupo) or 'Município não informado'}"
@@ -6722,6 +6729,7 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                                 )
                             ]
                             contexto_popup = {
+                                "numeros_fichas": numeros_fichas,
                                 "chave": chave_acomp, "codigo": str(codigo),
                                 "municipio": municipio_acomp, "bairros": bairros_grupo,
                                 "latitude": float(concentracao["LATITUDE"]),
