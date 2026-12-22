@@ -1445,6 +1445,17 @@ def consolidar_arquivos_importacao(arquivos, tipo, validar_janela=False):
     return combinado, pd.DataFrame(detalhes), total_linhas, repetidos
 
 
+def filtrar_servicos_farol(pontos):
+    """Restringe apenas a leitura do M3. A aba PONTOS permanece completa."""
+    if "Serviço Executado" not in pontos:
+        return pontos.iloc[:0].copy()
+    # Aceita o código numérico e o formato Código/Descrição da base de atividades.
+    # Extrai o primeiro código inteiro para não aceitar referências na descrição.
+    servicos = pontos["Serviço Executado"].astype("string[python]")
+    codigos = servicos.str.extract(r"(?<!\w)(\d{6})(?!\w|[.,]\d*[1-9])", expand=False)
+    return pontos.loc[codigos.isin(("146003", "146008"))].copy()
+
+
 def publicar_novas_concentracoes(antes, depois):
     from alertas_farol import grupos, novidades, publicar
     hoje = datetime.now(FUSO_FAROL).date()
@@ -2009,7 +2020,8 @@ CABECALHO_CONCENTRACOES = [
 
 @st.cache_data(ttl=180, show_spinner=False, max_entries=12)
 def criar_concentracoes(df_pontos, raio_m=RAIO_CONCENTRACAO_PADRAO, minimo_os=MINIMO_OS_CONCENTRACAO_PADRAO):
-    df = df_pontos.copy()
+    # Também protege o cálculo de alertas, que recebe a base completa.
+    df = filtrar_servicos_farol(df_pontos)
     df["_lat"] = df["Latitude"].map(parse_float)
     df["_lon"] = df["Longitude"].map(parse_float)
     df = df.dropna(subset=["_lat", "_lon"]).reset_index(drop=True)
@@ -2808,11 +2820,8 @@ def criar_mapa_panorama_v2(concentracoes, raio_m=RAIO_CONCENTRACAO_PADRAO, bairr
             if lat is None or lon is None:
                 continue
             os_id = str(registro.get("Nº da O.S", "") or "").strip()
-            servico = str(registro.get("Serviço Executado", "") or "")
-            eh_informacao = bool(re.search(r"(?<!\d)146005(?!\d)", servico))
-            cor = "#F28C28" if eh_informacao else "#1677D2"
-            categoria = ("Informação de Falta de água (146005)" if eh_informacao
-                         else "Reclamação de Falta de água")
+            cor = "#1677D2"
+            categoria = "Reclamação de Falta de água"
             def seguro(campo):
                 return html_escape(str(registro.get(campo, "") or "—"))
             popup = (
@@ -2877,11 +2886,8 @@ def criar_mapa(bairros, df_pontos, df_pocos, df_loggers, concentracoes, proximid
             if lat is None or lon is None:
                 continue
             # Cor definida pelo serviço executado, independentemente do status da O.S.
-            servico_os = str(r.get("Serviço Executado", "") or "")
-            eh_informacao = bool(re.search(r"(?<!\d)146005(?!\d)", servico_os))
-            cor = "#F28C28" if eh_informacao else "#1677D2"
-            classificacao = ("Informação de Falta de água (146005)" if eh_informacao
-                             else "Reclamação de Falta de água")
+            cor = "#1677D2"
+            classificacao = "Reclamação de Falta de água"
             popup = folium.Popup(
                 f"O.S.: {r.get('Nº da O.S','')}<br>"
                 f"<b>Matrícula:</b> {r.get('Matrícula','')}<br>"
@@ -3543,8 +3549,7 @@ def mapa_exclusivo_concentracao(concentracao, os_grupo, ativos):
         x = normalizar_coordenada(registro.get("Longitude"), "lon")
         if y is None or x is None:
             continue
-        servico = str(registro.get("Serviço Executado", "") or "")
-        cor = "#F28C28" if re.search(r"(?<!\d)146005(?!\d)", servico) else "#1677D2"
+        cor = "#1677D2"
         folium.CircleMarker([y, x], radius=4.5, color=cor, weight=1,
                             fill=True, fill_color=cor, fill_opacity=.9).add_to(mapa)
     # A tabela de proximidades não possui coordenadas: recuperá-las dos cadastros compartilhados.
@@ -4948,8 +4953,7 @@ def mapa_relatorio_concentracoes(concentracoes, pontos_cluster, concentracao=Non
             x = normalizar_coordenada(r.get("Longitude"), "lon")
             if y is None or x is None:
                 continue
-            servico = str(r.get("Serviço Executado", "") or "")
-            cor = "#F28C28" if re.search(r"(?<!\d)146005(?!\d)", servico) else "#1677D2"
+            cor = "#1677D2"
             folium.CircleMarker([y, x], radius=4, color=cor, weight=1,
                                 fill=True, fill_color=cor, fill_opacity=.85).add_to(mapa)
     for _, c in selecionadas.iterrows():
@@ -4970,8 +4974,7 @@ def mapa_relatorio_concentracoes(concentracoes, pontos_cluster, concentracao=Non
             x = normalizar_coordenada(r.get("Longitude"), "lon")
             if y is None or x is None:
                 continue
-            servico = str(r.get("Serviço Executado", "") or "")
-            cor = "#F28C28" if re.search(r"(?<!\d)146005(?!\d)", servico) else "#1677D2"
+            cor = "#1677D2"
             folium.CircleMarker([y, x], radius=4.5, color=cor, weight=1,
                                 fill=True, fill_color=cor, fill_opacity=.92).add_to(mapa)
             coordenadas.append((y, x))
@@ -5786,6 +5789,9 @@ ativos_loggers_cidade = df_loggers.iloc[0:0].copy()
 
 
 if st.session_state.get("farol_tela", "mapa") == "mapa":
+    # Filtrar antes do resumo, da pesquisa individual e de ambos os motores de mapa.
+    df_pontos = filtrar_servicos_farol(df_pontos)
+    df_pontos_importados = filtrar_servicos_farol(df_pontos_importados)
     # O resumo é preparado só no rerun completo e fica congelado para o
     # fragmento de navegação. Clicar cidade/bairro não lê Sheets nem refaz mapa.
     _inicio_resumo_acionamentos = tempo_execucao.perf_counter()
@@ -5803,7 +5809,7 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                "As áreas destacadas representam os bairros inteiros dos arquivos geográficos, inclusive quando o evento informa impacto parcial.")
 
     if df_pontos.empty:
-        st.warning("A aba PONTOS ainda não possui dados.")
+        st.info("Nenhuma O.S. dos serviços 146003 ou 146008 no período selecionado.")
         ativos_pocos = ativos_pocos_cidade
         ativos_loggers = ativos_loggers_cidade
         col_mapa_vazio, col_acionamentos_vazio = st.columns([4.15, 1.65], gap="small")
@@ -5860,8 +5866,6 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                 _resumo_cidades, _resumo_bairros, _total_acionamentos
             )
     else:
-        # Filtros manuais removidos: o panorama utiliza todas as O.S.
-        # georreferenciadas do período selecionado no histórico.
         # Preserva o comportamento anterior de exigir coordenadas válidas.
         analise = df_pontos.dropna(subset=["Latitude", "Longitude"]).copy()
 
@@ -5900,7 +5904,7 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
         k1, k2, k3, k4 = st.columns(4)
         # Mostrar separadamente o volume recebido do Field/BI e os pontos
         # georreferenciados, para identificar importações com coordenadas vazias.
-        k1.metric("O.S. no período", len(df_pontos))
+        k1.metric("O.S. no Farol", len(df_pontos))
         k2.metric("O.S. com coordenada", len(analise))
         k3.metric("Concentrações", len(concentracoes))
         k4.metric("Pontos operacionais próximos", len(proximidades))
@@ -5945,8 +5949,7 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                     else:
                         st.warning("Mais de uma O.S. com este número. Confira o período.")
 
-        # As O.S. são exibidas no panorama independentemente de agrupamentos.
-        st.caption("Panorama: O.S. individuais (azul = reclamação; laranja = informação 146005), "
+        st.caption("Panorama de O.S. dos serviços 146003 e 146008 (azul), "
                    "concentrações e áreas de eventos. Clique em uma O.S. para analisar o raio operacional; "
                    "clique no centro de uma concentração para abrir seu detalhamento.")
         _inicio_renderizacao = tempo_execucao.perf_counter()
