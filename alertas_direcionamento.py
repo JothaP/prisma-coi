@@ -125,6 +125,12 @@ INTERVALO_ALERTAS = 30 * 60
 
 
 # O pulso leve preserva o prazo entre trocas de página e cliques no sino.
+def limpar_alertas(fila_farol, pendentes):
+    """Dispensa os avisos da sessão, preservando os controles de recorrência."""
+    fila_farol.clear()
+    pendentes.clear()
+
+
 @st.fragment(run_every=15)
 def central():
     from auth import verificar_autenticacao, tem_acesso_modulo
@@ -170,6 +176,9 @@ def central():
                 st.caption("Alertas do Farol temporariamente indisponíveis.")
             if falha:
                 st.caption("Atualização indisponível. Nova tentativa automática.")
+            st.button("Limpar", key="central_limpar_alertas", width="stretch",
+                      disabled=not total, on_click=limpar_alertas, args=(fila_farol, pendentes),
+                      help="Dispensar os alertas desta sessão sem alterar as pendências.")
             if not total:
                 st.caption("Nenhum alerta pendente.")
             else:
