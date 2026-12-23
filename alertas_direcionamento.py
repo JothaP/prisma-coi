@@ -104,6 +104,12 @@ _ESTILO = """
 .st-key-m10_aviso_pessoal button:hover {background:#991b27 !important}
 .st-key-m10_aviso_pessoal button * {color:#fff !important}
 .st-key-m10_aviso button:hover {background:#ffe58a !important}
+.st-key-central_limpar_alertas button {
+    min-height:1.65rem; padding:.125rem .4rem; border:none !important;
+    box-shadow:none !important; background:transparent !important;
+}
+.st-key-central_limpar_alertas button p {font-size:.8rem; font-weight:500}
+.st-key-central_limpar_alertas button:enabled:hover p {text-decoration:underline}
 .st-key-pd_pilha {
     width:min(18rem,88vw) !important; max-height:45vh; overflow:auto; gap:.35rem !important;
 }
@@ -176,9 +182,6 @@ def central():
                 st.caption("Alertas do Farol temporariamente indisponíveis.")
             if falha:
                 st.caption("Atualização indisponível. Nova tentativa automática.")
-            st.button("Limpar", key="central_limpar_alertas", width="stretch",
-                      disabled=not total, on_click=limpar_alertas, args=(fila_farol, pendentes),
-                      help="Dispensar os alertas desta sessão sem alterar as pendências.")
             if not total:
                 st.caption("Nenhum alerta pendente.")
             else:
@@ -192,6 +195,9 @@ def central():
                             else:
                                 pendentes.pop((cidade, bairro), None)
                                 st.rerun(scope="fragment")
+            with st.container(horizontal=True, horizontal_alignment="right", gap=None):
+                st.button("Limpar", key="central_limpar_alertas", type="tertiary", width="content",
+                          disabled=not total, on_click=limpar_alertas, args=(fila_farol, pendentes))
         if tem_acesso_modulo("10"):
             from pendencias import aviso_no_sino
             aviso_no_sino()
