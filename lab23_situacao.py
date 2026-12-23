@@ -64,23 +64,53 @@ def _consultar(permissoes, usuario, agora, ciclo):
     return valores, horas, avisos
 
 
+def _estilo_indicadores():
+    # O Streamlit envolve o botão do popover em contêineres intermediários.
+    cores = "".join(
+        f".st-key-lab23_kpi_{chave} {{ --lab-acento: {cor}; }}"
+        for chave, _, _, _, cor, _ in CARTOES
+    )
+    st.html("<style>" + cores + """
+    [class*="st-key-lab23_kpi_"] button,
+    .st-key-lab23_atualizar button {
+        background: var(--sai-surface) !important;
+        color: var(--sai-text) !important;
+        border: 1px solid var(--sai-border) !important;
+        border-radius: 12px !important;
+        transition: border-color .15s ease, box-shadow .15s ease;
+    }
+    [class*="st-key-lab23_kpi_"] button {
+        width: 100%; min-height: 76px !important; height: auto !important;
+        padding: 12px 16px !important; text-align: left;
+        justify-content: flex-start !important;
+        border-left: 4px solid var(--lab-acento) !important;
+    }
+    [class*="st-key-lab23_kpi_"] button *,
+    .st-key-lab23_atualizar button * {
+        color: var(--sai-text) !important;
+    }
+    [class*="st-key-lab23_kpi_"] button p {
+        font-size: 14px !important; font-weight: 550; line-height: 1.35;
+        white-space: normal; text-align: left;
+    }
+    [class*="st-key-lab23_kpi_"] button strong {
+        font-size: 26px !important; font-weight: 750 !important;
+        vertical-align: middle; margin-right: 8px; font-variant-numeric: tabular-nums;
+    }
+    [class*="st-key-lab23_kpi_"] button:is(:hover,:focus-visible,[aria-expanded="true"]),
+    .st-key-lab23_atualizar button:is(:hover,:focus-visible) {
+        border-color: var(--lab-acento, #5291f6) !important;
+        box-shadow: var(--sai-shadow) !important;
+    }
+    .st-key-lab23_atualizar button {min-height: 40px; font-weight: 600}
+    </style>""")
+
+
 def _cartao(config, caminho, valores, horas, avisos):
-    chave, modulo, titulo, icone, cor, legenda = config
+    chave, modulo, titulo, icone, _, legenda = config
     linhas = valores.get(chave)
     total = "—" if linhas is None else str(len(linhas))
-    alvo = ".st-key-lab23_" + chave + " [data-testid='stPopover'] > button"
-    st.html(f"""<style>
-        {alvo} {{
-          width:100%; min-height:78px; border:1px solid var(--sai-border);
-          border-left:4px solid {cor}; border-radius:14px; background:var(--sai-surface);
-          color:var(--sai-text); padding:12px 15px; justify-content:flex-start; text-align:left;
-        }}
-        {alvo}:hover {{border-color:{cor};box-shadow:var(--sai-shadow)}}
-        {alvo} p {{font-size:14px;line-height:1.35; color:var(--sai-text);font-weight:550}}
-        {alvo} strong {{font-size:26px;vertical-align:middle;margin-right:7px;font-variant-numeric:tabular-nums}}
-        {alvo} [data-testid="stIconMaterial"] {{color:{cor}}}
-    </style>""")
-    with st.container(key="lab23_" + chave):
+    with st.container(key="lab23_kpi_" + chave):
         with st.popover(f"**{total}**  {titulo}", icon=f":material/{icone}:", width="stretch"):
             st.markdown(f"**{titulo}**")
             st.caption(legenda)
@@ -114,6 +144,7 @@ def _renderizar(destinos):
         return
     permissoes = {m for m in ("1","3","9","10") if m in destinos and tem_acesso_modulo(m)}
     agora = datetime.now(dados.FUSO)
+    _estilo_indicadores()
     esq, direita = st.columns([4, 1], vertical_alignment="center")
     esq.markdown('<div class="sai-section-eyebrow">AMBIENTE DE TESTE &nbsp; / &nbsp; SOMENTE LEITURA</div>'
                  '<div class="sai-section-title">Situação operacional</div>', unsafe_allow_html=True)
