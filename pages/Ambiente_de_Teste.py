@@ -1,4 +1,4 @@
-"""Ambiente de Teste • clone do Módulo 8 — Consulta Operacional (Teresina).
+"""Ambiente de Teste • prévia administrativa do menu e clone do Módulo 8.
 
 Consulta de matrículas e seleção territorial com rede de água sob demanda.
 - Acesso aos perfis autenticados admin, usuario e operador.
@@ -55,6 +55,21 @@ from auth import exigir_acesso_modulo as _prisma_exigir_acesso
 _prisma_exigir_acesso("teste")
 from auth import tem_acesso_modulo
 from prisma_manutencao import verificar_manutencao
+# A prévia nunca é importada nas sessões dos demais perfis.
+if st.session_state.get("perfil") == "admin":
+    if st.session_state.pop("lab23_ir_consulta", False):
+        st.session_state["lab23_tela"] = "Consulta Operacional"
+    tela = st.sidebar.radio("Ambiente de Teste", ("Menu principal", "Consulta Operacional"),
+                            key="lab23_tela")
+    if tela == "Menu principal":
+        if st.sidebar.button("Voltar ao menu oficial", width="stretch"):
+            st.switch_page("app.py")
+        ativo = st.sidebar.toggle("Painel de situação", value=True, key="lab23_painel")
+        st.sidebar.caption("Esta opção altera somente a sua prévia. Os atalhos abrem os módulos oficiais.")
+        from lab23_menu import exibir
+        exibir(ativo)
+        st.stop()
+
 if not tem_acesso_modulo("8"):
     st.error("O clone requer acesso à Consulta Operacional.")
     st.stop()
