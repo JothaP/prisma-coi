@@ -17,8 +17,8 @@ FUSO = ZoneInfo("America/Fortaleza")
 
 @st.cache_data(ttl=15, show_spinner=False)
 def _total():
-    linha = _tabela(TABELA + "_total", params={"select": "total,destinatarios"})[0]
-    return int(linha["total"]), frozenset(linha["destinatarios"] or [])
+    linha = _tabela(TABELA + "_total", params={"select": "total,destinatarios,sem_confirmacao"})[0]
+    return int(linha["total"]), frozenset(linha["destinatarios"] or []), frozenset(linha.get("sem_confirmacao") or [])
 
 
 def destinatarios_ativos():
@@ -31,18 +31,25 @@ def aviso_no_sino():
     if not tem_acesso_modulo("10"):
         return
     try:
-        total, destinatarios = _total()
+        total, destinatarios, sem_confirmacao = _total()
     except Exception:
         logging.exception("Contagem de pendências indisponível")
         return
     if total:
         texto = "1 pendência" if total == 1 else f"{total} pendências"
-        pessoal = str(st.session_state.get("prisma_usuario_id")) in destinatarios
+        usuario = str(st.session_state.get("prisma_usuario_id"))
+        pessoal = usuario in destinatarios
+        piscar = usuario in sem_confirmacao
         ajuda = "Há pendências direcionadas a você" if pessoal else "Abrir Pendências"
-        with st.container(key="m10_aviso_pessoal" if pessoal else "m10_aviso"):
+        chave = "m10_aviso_pessoal" if pessoal else "m10_aviso"
+        if piscar:
+            chave = "m10_aviso_novo"
+            ajuda = "Você tem pendências para marcar como visualizadas."
+        with st.container(key=chave):
             if st.button(texto, icon=":material/pending_actions:", key="m10_abrir",
                          help=ajuda):
                 st.switch_page("pages/10_Pendencias.py")
+        return piscar
 
 
 def consultar(tabela, filtros):
@@ -136,13 +143,23 @@ def historico():
                 gravar("Pendência reaberta. Atendimento anterior preservado.", item, reabrir=True)
 
 
-def salvar(item=None, titulo="", descricao="", *, atender=False, reabrir=False, direcionado_a=None):
+def pode_confirmar(item):
+    return bool(item and item.get("direcionado_a")
+                and item["direcionado_a"] == str(st.session_state.get("prisma_usuario_id"))
+                and not item.get("atendido_em") and not item.get("visualizado_em"))
+
+
+def salvar(item=None, titulo="", descricao="", *, atender=False, reabrir=False, visualizar=False, direcionado_a=None):
     acao = "editar" if item else "criar"
     if not pode_executar_acao("10", acao):
         raise ValueError("Você não tem permissão para esta ação.")
     autor = str(st.session_state["prisma_usuario_id"])
     dados = {"atualizado_por": autor}
-    if reabrir:
+    if visualizar:
+        if atender or reabrir or not pode_confirmar(item):
+            raise ValueError("Somente o destinatário pode confirmar uma leitura pendente.")
+        dados["visualizado_em"] = datetime.now(timezone.utc).isoformat()
+    elif reabrir:
         if not item or not item.get("atendido_em") or item.get("reaberto_em") or atender:
             raise ValueError("Este atendimento não pode ser reaberto.")
         dados.update(atendido_em=None, atendido_por=None)
@@ -157,6 +174,8 @@ def salvar(item=None, titulo="", descricao="", *, atender=False, reabrir=False, 
             raise ValueError("Destinatário indisponível. Selecione outro perfil ativo.")
         dados.update(titulo=titulo.strip(), descricao=descricao.strip(), direcionado_a=direcionado_a)
     filtros = {"select": "id"}
+    if visualizar:
+        filtros.update(direcionado_a="eq." + autor, visualizado_em="is.null")
     if item:
         filtros.update(id="eq." + item["id"], versao=f"eq.{item['versao']}", atendido_em="not.is.null" if reabrir else "is.null")
         dados.update(versao=item["versao"] + 1,
@@ -270,12 +289,16 @@ def _mostrar_lista(itens, *, em_edicao=False):
     for item in itens:
         chave = f"m10_{item['id']}_{item['versao']}"
         with st.container(border=True):
-            texto, botoes = st.columns([3, 1.4], vertical_alignment="center")
+            confirmar = not em_edicao and pode_confirmar(item)
+            texto, botoes = st.columns([3, 2.2 if confirmar else 1.4], vertical_alignment="center")
             with texto:
                 st.html(registro_html(item))
             with botoes, st.container(horizontal=True, horizontal_alignment="right", gap="small"):
                 if not em_edicao and st.button("Editar", icon=":material/edit:", key=chave+"_editar", disabled=not editar):
                     _abrir_editor(itens, item)
+                if confirmar and st.button("Visualizado", icon=":material/visibility:", key=chave+"_visto",
+                                            disabled=not editar):
+                    gravar("Leitura confirmada. A pendência continua aberta.", item, visualizar=True)
                 if not em_edicao and st.button("Atendido", icon=":material/check_circle:", key=chave+"_atender",
                              disabled=not editar):
                     gravar("Pendência atendida e retirada da lista.", item, atender=True)
@@ -296,6 +319,10 @@ def registro_html(item):
     datas = f"Criada por <strong>{escape(nome(item, 'criador'))}</strong> · {horario(item['criado_em'])}"
     if item.get("direcionado_a"):
         datas += f" · Direcionado a <strong>{escape(nome(item, 'destinatario'))}</strong>"
+        if item.get("visualizado_em"):
+            datas += " · <strong>✓ Visualizado</strong> em " + horario(item["visualizado_em"])
+        elif not item.get("atendido_em"):
+            datas += " · Aguardando visualização"
     if item.get("atendido_em"):
         datas += f"<br>Atendida por <strong>{escape(nome(item, 'atendente'))}</strong> · {horario(item['atendido_em'])}"
         if item.get("reaberto_em"):

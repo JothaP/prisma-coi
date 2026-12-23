@@ -95,16 +95,16 @@ _ESTILO = """
 .st-key-pd_central [data-testid="stPopover"] button {
     border-radius:2rem; box-shadow:0 3px 12px #0002;
 }
-:is(.st-key-m10_aviso,.st-key-m10_aviso_pessoal) [data-testid="stButton"] {display:flex;justify-content:flex-end}
-:is(.st-key-m10_aviso,.st-key-m10_aviso_pessoal) button {
+:is(.st-key-m10_aviso,.st-key-m10_aviso_pessoal,.st-key-m10_aviso_novo) [data-testid="stButton"] {display:flex;justify-content:flex-end}
+:is(.st-key-m10_aviso,.st-key-m10_aviso_pessoal,.st-key-m10_aviso_novo) button {
     background:#fff1b5 !important;color:#493509 !important;border:1px solid #e9c962 !important;
     border-radius:1.4rem;box-shadow:0 3px 10px #0002;font-weight:650;
 }
-.st-key-m10_aviso_pessoal button {
+:is(.st-key-m10_aviso_pessoal,.st-key-m10_aviso_novo) button {
     background:#be1c2d !important;color:#fff !important;border-color:#9f1423 !important;
 }
-.st-key-m10_aviso_pessoal button:hover {background:#991b27 !important}
-.st-key-m10_aviso_pessoal button * {color:#fff !important}
+:is(.st-key-m10_aviso_pessoal,.st-key-m10_aviso_novo) button:hover {background:#991b27 !important}
+:is(.st-key-m10_aviso_pessoal,.st-key-m10_aviso_novo) button * {color:#fff !important}
 .st-key-m10_aviso button:hover {background:#ffe58a !important}
 .st-key-central_limpar_alertas button {
     min-height:1.65rem; padding:.125rem .4rem; border:none !important;
@@ -153,6 +153,40 @@ def _icone_guia(com_alerta):
 def _atualizar_guia(total):
     titulo = f"({total}) PRISMA COI" if total else "PRISMA COI"
     st.set_page_config(page_title=titulo, page_icon=_icone_guia(total > 0))
+
+
+def _piscar_guia(total):
+    # Somente o contador numérico da central entra no script.
+    st.html("""
+    <style>
+    @keyframes m10_pulsar {
+        0%,100% {box-shadow:0 0 0 0 #ef233c00;filter:brightness(.86)}
+        50% {box-shadow:0 0 0 6px #ef233c50;filter:brightness(1.14)}
+    }
+    @media (prefers-reduced-motion: no-preference) {
+        .st-key-m10_aviso_novo button {animation:m10_pulsar 1.8s ease-in-out infinite}
+    }
+    </style>
+    <script>
+    (() => {
+        const base = "__TOTAL__PRISMA COI";
+        const aviso = "🔴 Pendência para visualizar";
+        const reduzido = window.matchMedia("(prefers-reduced-motion: reduce)");
+        clearInterval(window.prismaM10Timer);
+        let pisca = true;
+        document.title = aviso;
+        window.prismaM10Timer = setInterval(() => {
+            if (!document.querySelector(".st-key-m10_aviso_novo")) {
+                clearInterval(window.prismaM10Timer);
+                if (document.title === aviso) document.title = base;
+                return;
+            }
+            pisca = !pisca;
+            document.title = reduzido.matches || pisca ? aviso : base;
+        }, 1300);
+    })();
+    </script>
+    """.replace("__TOTAL__", f"({int(total)}) " if total else ""), unsafe_allow_javascript=True)
 
 
 def limpar_alertas(fila_farol, pendentes):
@@ -225,7 +259,8 @@ def central():
                           disabled=not total, on_click=limpar_alertas, args=(fila_farol, pendentes))
         if tem_acesso_modulo("10"):
             from pendencias import aviso_no_sino
-            aviso_no_sino()
+            if aviso_no_sino() is True:
+                _piscar_guia(total)
         if novos_farol:
             idade = max(0, agora - novos_farol[0]["recebido"])
             st.html(f"""<style>
