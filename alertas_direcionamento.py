@@ -1,5 +1,7 @@
 """Notificações da sessão. Apenas os sinais territoriais são compartilhados."""
 from datetime import datetime
+from functools import lru_cache
+from io import BytesIO
 import logging
 from time import time
 from zoneinfo import ZoneInfo
@@ -130,7 +132,29 @@ _ESTILO = """
 INTERVALO_ALERTAS = 30 * 60
 
 
-# O pulso leve preserva o prazo entre trocas de página e cliques no sino.
+@lru_cache(maxsize=2)
+def _icone_guia(com_alerta):
+    """Gota do PRISMA em PNG, com indicador legível na escala da guia."""
+    from PIL import Image, ImageDraw
+
+    imagem = Image.new("RGBA", (128, 128))
+    desenho = ImageDraw.Draw(imagem)
+    azul = "#1587db"
+    desenho.polygon([(56, 4), (96, 58), (16, 58)], fill=azul)
+    desenho.ellipse((10, 33, 102, 125), fill=azul)
+    desenho.arc((24, 47, 88, 111), 100, 173, fill="#96e6ff", width=9)
+    if com_alerta:
+        desenho.ellipse((65, 0, 127, 62), fill="#ef233c", outline="white", width=6)
+    saida = BytesIO()
+    imagem.resize((64, 64), Image.Resampling.LANCZOS).save(saida, format="PNG")
+    return saida.getvalue()
+
+
+def _atualizar_guia(total):
+    titulo = f"({total}) PRISMA COI" if total else "PRISMA COI"
+    st.set_page_config(page_title=titulo, page_icon=_icone_guia(total > 0))
+
+
 def limpar_alertas(fila_farol, pendentes):
     """Dispensa os avisos da sessão, preservando os controles de recorrência."""
     fila_farol.clear()
@@ -175,6 +199,7 @@ def central():
     recentes = [k for k in reversed(pendentes) if agora - pendentes[k] < 10]
     novos_farol = [a for a in reversed(fila_farol.values()) if agora - a["recebido"] < 10]
     total = len(pendentes) + len(fila_farol)
+    _atualizar_guia(total)
     st.html(_ESTILO)
     with st.container(key="pd_central"):
         with st.popover(f"🔔 {total}", help="Central de notificações"):
