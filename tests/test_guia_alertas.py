@@ -52,3 +52,34 @@ class Guia(unittest.TestCase):
         self.fila.update({n: {"recebido": 1} for n in range(12)})
         self.conferir(12)
         self.conferir(12)
+
+    def test_pisca_ate_confirmar_e_preserva_contador(self):
+        aviso = sys.modules["pendencias"].aviso_no_sino
+        self.st.session_state["prisma_usuario_id"] = "ana"
+        self.fila["a"] = {"recebido": 1}
+        aviso.return_value = True
+        self.m.central()
+        def titulo():
+            return self.st.set_page_config.call_args.kwargs["page_title"]
+        self.assertEqual(titulo(), "🔴 Pendência para visualizar")
+        self.m._piscar_guia()
+        self.assertEqual(titulo(), "(1) PRISMA COI")
+        self.m._piscar_guia()
+        self.assertEqual(titulo(), "🔴 Pendência para visualizar")
+        aviso.assert_called_once()
+        aviso.return_value = False
+        self.conferir(1)
+        self.st.set_page_config.reset_mock()
+        self.m._piscar_guia()
+        self.st.set_page_config.assert_not_called()
+
+    def test_guia_sem_alertas_do_sino_e_troca_de_usuario(self):
+        self.st.session_state["prisma_usuario_id"] = "ana"
+        sys.modules["pendencias"].aviso_no_sino.return_value = True
+        self.m.central()
+        self.m._piscar_guia()
+        self.assertEqual(self.st.set_page_config.call_args.kwargs["page_title"], "PRISMA COI")
+        self.st.session_state["prisma_usuario_id"] = "bia"
+        self.st.set_page_config.reset_mock()
+        self.m._piscar_guia()
+        self.st.set_page_config.assert_not_called()

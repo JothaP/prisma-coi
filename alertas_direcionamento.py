@@ -122,6 +122,13 @@ _ESTILO = """
 }
 .st-key-pd_pilha button p {color:#44320a !important; font-weight:700}
 .st-key-pd_pilha button:hover {background:#ffe58a !important}
+    @keyframes m10_pulsar {
+        0%,100% {box-shadow:0 0 0 0 #ef233c00;filter:brightness(.86)}
+        50% {box-shadow:0 0 0 6px #ef233c50;filter:brightness(1.14)}
+    }
+    @media (prefers-reduced-motion: no-preference) {
+        .st-key-m10_aviso_novo button {animation:m10_pulsar 1.8s ease-in-out infinite}
+    }
 @keyframes pd_aviso {from {opacity:0;transform:translateX(30px)} 5%,95% {opacity:1;transform:none}
     to {opacity:0;visibility:hidden;transform:translateX(10px)}}
 @keyframes pd_ocultar {to {visibility:hidden;pointer-events:none}}
@@ -150,43 +157,23 @@ def _icone_guia(com_alerta):
     return saida.getvalue()
 
 
+def _titulo_guia(total):
+    return f"({total}) PRISMA COI" if total else "PRISMA COI"
+
+
 def _atualizar_guia(total):
-    titulo = f"({total}) PRISMA COI" if total else "PRISMA COI"
-    st.set_page_config(page_title=titulo, page_icon=_icone_guia(total > 0))
+    st.set_page_config(page_title=_titulo_guia(total), page_icon=_icone_guia(total > 0))
 
 
-def _piscar_guia(total):
-    # Somente o contador numérico da central entra no script.
-    st.html("""
-    <style>
-    @keyframes m10_pulsar {
-        0%,100% {box-shadow:0 0 0 0 #ef233c00;filter:brightness(.86)}
-        50% {box-shadow:0 0 0 6px #ef233c50;filter:brightness(1.14)}
-    }
-    @media (prefers-reduced-motion: no-preference) {
-        .st-key-m10_aviso_novo button {animation:m10_pulsar 1.8s ease-in-out infinite}
-    }
-    </style>
-    <script>
-    (() => {
-        const base = "__TOTAL__PRISMA COI";
-        const aviso = "🔴 Pendência para visualizar";
-        const reduzido = window.matchMedia("(prefers-reduced-motion: reduce)");
-        clearInterval(window.prismaM10Timer);
-        let pisca = true;
-        document.title = aviso;
-        window.prismaM10Timer = setInterval(() => {
-            if (!document.querySelector(".st-key-m10_aviso_novo")) {
-                clearInterval(window.prismaM10Timer);
-                if (document.title === aviso) document.title = base;
-                return;
-            }
-            pisca = !pisca;
-            document.title = reduzido.matches || pisca ? aviso : base;
-        }, 1300);
-    })();
-    </script>
-    """.replace("__TOTAL__", f"({int(total)}) " if total else ""), unsafe_allow_javascript=True)
+@st.fragment(run_every=1.3)
+def _piscar_guia():
+    # A central decide quando montar este fragmento. Nenhuma consulta por ciclo.
+    sinal = st.session_state.get("m10_sinal_guia")
+    if not sinal or sinal["usuario"] != st.session_state.get("prisma_usuario_id"):
+        return
+    sinal["aviso"] = not sinal["aviso"]
+    titulo = "🔴 Pendência para visualizar" if sinal["aviso"] else _titulo_guia(sinal["total"])
+    st.set_page_config(page_title=titulo, page_icon=_icone_guia(sinal["aviso"] or sinal["total"] > 0))
 
 
 def limpar_alertas(fila_farol, pendentes):
@@ -198,6 +185,7 @@ def limpar_alertas(fila_farol, pendentes):
 @st.fragment(run_every=15)
 def central():
     from auth import verificar_autenticacao, tem_acesso_modulo
+    st.session_state.pop("m10_sinal_guia", None)
     if not verificar_autenticacao():
         return
     pode_abrir = tem_acesso_modulo("9")
@@ -233,7 +221,7 @@ def central():
     recentes = [k for k in reversed(pendentes) if agora - pendentes[k] < 10]
     novos_farol = [a for a in reversed(fila_farol.values()) if agora - a["recebido"] < 10]
     total = len(pendentes) + len(fila_farol)
-    _atualizar_guia(total)
+    piscar = False
     st.html(_ESTILO)
     with st.container(key="pd_central"):
         with st.popover(f"🔔 {total}", help="Central de notificações"):
@@ -259,8 +247,14 @@ def central():
                           disabled=not total, on_click=limpar_alertas, args=(fila_farol, pendentes))
         if tem_acesso_modulo("10"):
             from pendencias import aviso_no_sino
-            if aviso_no_sino() is True:
-                _piscar_guia(total)
+            piscar = aviso_no_sino() is True
+        if piscar:
+            st.session_state["m10_sinal_guia"] = {
+                "usuario": st.session_state.get("prisma_usuario_id"), "total": total, "aviso": False,
+            }
+            _piscar_guia()
+        else:
+            _atualizar_guia(total)
         if novos_farol:
             idade = max(0, agora - novos_farol[0]["recebido"])
             st.html(f"""<style>
