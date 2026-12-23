@@ -3252,7 +3252,8 @@ def dados_relatorio_concentracao(concentracao, pontos_cluster, proximidades, eve
         proximidades[proximidades["Concentração"] == codigo].copy()
         if not proximidades.empty else pd.DataFrame()
     )
-    relacionados = []
+    # Consolidar somente dentro desta concentração, sem mudar índices da aba EVENTOS.
+    relacionados = {}
     if (eventos is not None and not eventos.empty and not os_grupo.empty
             and "Cidade" in eventos.columns and "Cidade" in os_grupo.columns):
         # Um evento de outro município jamais será associado às O.S. do grupo.
@@ -3285,7 +3286,7 @@ def dados_relatorio_concentracao(concentracao, pontos_cluster, proximidades, eve
             indice_geometrias = indexar_geometrias_evento(
                 geometrias_evento, cidade, areas_evento
             )
-            indices_compativeis, nomes_compativeis = [], set()
+            nomes_compativeis = set()
             criterios_por_os = {}
             for idx_os, os_reg in os_grupo.iterrows():
                 nome, criterio = identificar_correspondencia_territorial_evento_os(
@@ -3293,17 +3294,44 @@ def dados_relatorio_concentracao(concentracao, pontos_cluster, proximidades, eve
                     indice_geometrias=indice_geometrias,
                 )
                 if nome is not None:
-                    indices_compativeis.append(idx_os)
                     nomes_compativeis.add(nome)
                     criterios_por_os[idx_os] = criterio
-            if indices_compativeis:
-                item = evento.to_dict()
-                item["Bairros coincidentes"] = ", ".join(sorted(nomes_compativeis))
-                # Metadados temporários; não são gravados na aba EVENTOS.
-                item["_indices_os_correspondentes"] = tuple(indices_compativeis)
-                item["_criterios_os_correspondentes"] = criterios_por_os
-                relacionados.append(item)
-    return os_grupo, ativos, pd.DataFrame(relacionados)
+            if criterios_por_os:
+                protocolo = re.sub(r"[\u200b-\u200d\ufeff]", "", normalizar_texto(evento.get("Protocolo"))).strip()
+                protocolo = re.sub(r"^(\d+)[.,]0+$", r"\1", protocolo)
+                if protocolo in {"", "-", "--", "NAN", "NONE", "NAT", "<NA>"}:
+                    # Sem identificador, só descartar cópias integrais da mesma linha.
+                    chave = ("linha", tuple(str(v) for v in evento))
+                else:
+                    # Mudanças de janela ou serviço não podem ampliar o vínculo temporal.
+                    chave = ("protocolo", protocolo, cidade, *(
+                        normalizar_texto(evento.get(campo)) for campo in
+                        ("Início", "Término Real", "Status", "Serviço", "Descrição do Serviço")
+                    ))
+                if chave not in relacionados:
+                    item = evento.to_dict()
+                    if chave[0] == "protocolo" and protocolo.isdecimal():
+                        item["Protocolo"] = protocolo
+                    relacionados[chave] = (item, set(), {}, {})
+                item, nomes, criterios, ativos_evento = relacionados[chave]
+                nomes.update(nomes_compativeis)
+                ativo = str(evento.get("Código do Ativo", "") or "").strip()
+                if ativo:
+                    ativos_evento.setdefault(normalizar_texto(ativo), ativo)
+                for indice, criterio in criterios_por_os.items():
+                    criterios.setdefault(indice, {})[criterio] = None
+
+    linhas = []
+    for item, nomes, criterios, ativos_evento in relacionados.values():
+        item["Bairros coincidentes"] = ", ".join(sorted(nomes))
+        if ativos_evento:
+            item["Código do Ativo"] = ", ".join(ativos_evento.values())
+        item["_indices_os_correspondentes"] = tuple(criterios)
+        item["_criterios_os_correspondentes"] = {
+            indice: ", ".join(str(v) for v in valores if v) for indice, valores in criterios.items()
+        }
+        linhas.append(item)
+    return os_grupo, ativos, pd.DataFrame(linhas)
 
 
 def interpretar_data_operacional(valor):
