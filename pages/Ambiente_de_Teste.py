@@ -1,2611 +1,4828 @@
-"""Ambiente de Teste • prévia administrativa do menu e clone do Módulo 8.
-
-Consulta de matrículas e seleção territorial com rede de água sob demanda.
-- Acesso aos perfis autenticados admin, usuario e operador.
-- Base de matrículas XLS/XLSX ou SQLite indexado, somente leitura.
-- Índice SQLite local criado SOMENTE na primeira pesquisa caso necessário.
-- Nenhum histórico de consultas, nem escrita no Excel ou em dados de produção.
-- Seleção de área reutiliza o cadastro de matrículas, sem conexão com o Farol.
-- Regiões de influência extraídas exclusivamente dos polígonos KMZ/KML.
-"""
-from __future__ import annotations
-
-from collections import defaultdict
-from html import escape as html_escape
-import hashlib
-import math
-import os
-from pathlib import Path
-import re
-import sqlite3
-import sys
-import tempfile
-import threading
-import unicodedata
-import uuid
-import zipfile
+import io
+import base64
+import csv
 import json
+import os
+import re
+import math
+import hashlib
+import zipfile
+import sqlite3
+import threading
+import tempfile
+import time as tempo_execucao
+import shutil
+import sys
+from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
+from html import escape as html_escape
+from zoneinfo import ZoneInfo
+import unicodedata
+from datetime import datetime, date, timedelta, time as horario
 import xml.etree.ElementTree as ET
-import pydeck as pdk
+
+import gspread
 import pandas as pd
+import numpy as np
 import streamlit as st
+import folium
+import plotly.express as px
+from shapely import wkb
+from shapely.ops import transform as transformar_geometria
+from pyproj import CRS, Transformer
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.units import cm
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, KeepTogether, Image, PageBreak
+from reportlab.pdfbase import pdfmetrics
+from reportlab.graphics.shapes import Drawing, Circle, String, Rect, PolyLine
+from reportlab.pdfbase.ttfonts import TTFont
 
+from google.oauth2.service_account import Credentials
+from streamlit_folium import st_folium
+from branca.element import Element
 
-# Compatibilidade com importação de auth.py no Streamlit Cloud.
-RAIZ = Path(__file__).resolve().parent.parent
-if str(RAIZ) not in sys.path:
-    sys.path.insert(0, str(RAIZ))
-from auth import verificar_autenticacao
-from m8_consulta_ampliada import (
-    LIMITE_PONTOS_POLIGONO,
-    buscar_equipamentos,
-    interpretar_termos_equipamentos,
-    pontos_matriculas_poligono,
+# Importações de módulos auxiliares na raiz do repositório Streamlit.
+_RAIZ_IMPORT = str(Path(__file__).resolve().parent.parent)
+if _RAIZ_IMPORT not in sys.path:
+    sys.path.insert(0, _RAIZ_IMPORT)
+
+from auth import verificar_autenticacao, tem_acesso_modulo, pode_executar_acao
+from farol_graficos_temporarios import (
+    data_hoje as dia_graficos, ABA as ABA_GRAFICOS,
+    chave_logger, rotulo_logger, filtrar_loggers,
 )
-from m8_links_google_maps import extrair_lista_links
+from lab_farol_ocorrencias import Painel, montar_grupos, editar
+from prisma_backend import ErroPRISMA
+from farol_ocorrencias_persistentes import resumir_eventos_concentracoes
+from farol_vinculos_os_manuais import (
+    listar_vinculos_os_manuais, limpar_cache_vinculos_manuais,
+
+    aplicar_vinculos_manuais, normalizar_os, eventos_manuais_do_grupo,
+)
+from farol_mesclagem_operacional import chave_evento as chave_evento_persistente
+from farol_regionais_api import (
+    PLANILHA_CADASTROS_COI, ABA_MUNICIPIOS_REGIONAIS,
+    mapa_regionais_de_linhas, ordenar_concentracoes_api_por_regional,
+    unidade_operacional_os, chapadinha_sul_api,
+    REGIONAL_CHAPADINHA_SUL,
+)
+from farol_coordenadas_os import (
+    NOME_ABA as NOME_ABA_CORRECOES_OS,
+    ErroCoordenadasOS,
+    aplicar_correcoes,
+    interpretar_historico,
+    numero_coordenada,
+
+)
+
+# ============================================================
+# CONFIGURAÇÃO
+# ============================================================
 
 st.set_page_config(
-    page_title="Ambiente de Teste | PRISMA",
-    page_icon="🔍",
+    page_title="Farol Operacional · Teste",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
 from auth import exigir_acesso_modulo as _prisma_exigir_acesso
 _prisma_exigir_acesso("teste")
-from auth import tem_acesso_modulo
+if not tem_acesso_modulo("3"):
+    st.error("É necessário acesso ao Farol Operacional.")
+    st.stop()
 from prisma_manutencao import verificar_manutencao
-# A prévia nunca é importada nas sessões dos demais perfis.
-if st.session_state.get("perfil") == "admin":
-    if st.session_state.pop("lab23_ir_consulta", False):
-        st.session_state["lab23_tela"] = "Consulta Operacional"
-    tela = st.sidebar.radio("Ambiente de Teste", ("Menu principal", "Consulta Operacional"),
-                            key="lab23_tela")
-    if tela == "Menu principal":
-        if st.sidebar.button("Voltar ao menu oficial", width="stretch"):
-            st.switch_page("app.py")
-        ativo = st.sidebar.toggle("Painel de situação", value=True, key="lab23_painel")
-        st.sidebar.caption("Esta opção altera somente a sua prévia. Os atalhos abrem os módulos oficiais.")
-        from lab23_menu import exibir
-        exibir(ativo)
-        st.stop()
-
-if not tem_acesso_modulo("8"):
-    st.error("O clone requer acesso à Consulta Operacional.")
-    st.stop()
-verificar_manutencao("8")
+verificar_manutencao("3")
 if not verificar_autenticacao():
-    st.error("Sessão não autenticada. Acesse o Hub Central para entrar.")
-    st.stop()
-# Permissão da versão de produção: qualquer perfil habilitado no Hub Central.
-PERFIS_CONSULTA = {"admin", "usuario", "operador"}
-if str(st.session_state.get("perfil", "")).strip().lower() not in PERFIS_CONSULTA:
-    st.error("Seu perfil não está autorizado a acessar a Consulta Operacional.")
+    st.error("Sessão não autenticada. Entre pelo Hub Central.")
     st.stop()
 
-PASTA_DADOS = RAIZ / "dados"
-PASTA_BAIRROS = RAIZ / "geodados" / "municipios"
-PASTA_INFLUENCIAS = RAIZ / "geodados" / "areas_influencia"
-ARQUIVO_REDE_AGUA = PASTA_DADOS / "Rede_Agua_THE.kmz"
-# Não envia rede de toda a cidade ao navegador. Limites protetivos por consulta.
-LIMITE_REDE_TRECHOS = 4000
-LIMITE_REDE_VERTICES = 90000
-LIMITE_EQUIPAMENTOS_MAPA = 350
-PASTA_TOPOGRAFIA = PASTA_DADOS / "topografia"
-
-COLUNAS_MATRICULAS = (
-    "CATEGORIA", "NUM_LIGACAO", "BAIRRO",
-    "COD_LATITUDE", "COD_LONGITUDE", "END_LIGACAO",
-)
-COLUNAS_POCOS = (
-    "ID_POCO", "IDENTIFICACAO_ATIVO", "NOME_POCO", "MUNICIPIO", "LATITUDE", "LONGITUDE",
-)
-COLUNAS_LOGGERS = (
-    "ID_LOGGER", "IDENTIFICACAO_ATIVO", "ENDERECO", "MUNICIPIO", "LATITUDE", "LONGITUDE",
-)
-
-# Processo de indexação é único no processo Streamlit e não é feito no carregamento da página.
-_BLOQUEIO_INDICE = threading.Lock()
+PERFIL_FAROL = str(st.session_state.get("perfil", "")).strip().lower()
+if PERFIL_FAROL not in {"admin", "usuario", "operador"}:
+    st.error("Seu perfil não está autorizado a acessar o Farol Operacional.")
+    st.stop()
 
 
-def _normalizar_texto(valor: object) -> str:
-    texto = unicodedata.normalize("NFKD", str(valor if valor is not None else "").strip().upper())
-    return "".join(c for c in texto if not unicodedata.combining(c))
+SPREADSHEET_ID = str(st.secrets.get("farol_producao_spreadsheet_id", "")).strip()
+SPREADSHEET_ID_DEMO_CONHECIDO = "1plvaCyZ23zAIjasrFnJxZm9Q-jB85AbCtSjIizhuoKg"
+
+if not SPREADSHEET_ID or SPREADSHEET_ID == SPREADSHEET_ID_DEMO_CONHECIDO:
+    st.error("Configure farol_producao_spreadsheet_id com o ID da planilha de produção.")
+    st.stop()
+
+NOME_ABA_POCOS = "POCOS"
+NOME_ABA_LOGGERS = "LOGGERS"
+NOME_ABA_PONTOS = "PONTOS"
+NOME_ABA_EVENTOS = "EVENTOS"
+NOME_ABA_CONTROLE = "CONTROLE_FAROL"
+NOME_ABA_OBSERVACOES = "OBS_CONCENTRACOES"
+NOME_ABA_AREAS_PROTEGIDAS = "FAROL_AREAS_EDITADAS"
+NOME_ABA_ATUALIZACOES = "FAROL_ATUALIZACOES"
+CABECALHO_ATUALIZACOES = ["BASE", "ATUALIZADO_EM", "ATUALIZADO_POR"]
+NOME_ABA_HISTORICO_V2 = "FAROL_HISTORICO_V2"
+CABECALHO_HISTORICO_V2 = ["Chave", "Valor"]
+DIAS_HISTORICO_V2 = 8
+FUSO_FAROL = ZoneInfo("America/Fortaleza")  # Teresina: UTC-3
+RESET_HORARIO = horario(0, 1)
+_RESET_LOCK = threading.Lock()
+
+RAIZ_PROJETO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DIRETORIO_KMZ = os.path.join(RAIZ_PROJETO, "geodados", "municipios")
+ARQUIVO_KMZ_PADRAO = os.path.join(RAIZ_PROJETO, "TERESINA.kmz")  # Compatibilidade com instalação anterior
+RAIO_OPERACIONAL_PADRAO = 750
+RAIO_CONCENTRACAO_PADRAO = 750
+MINIMO_OS_CONCENTRACAO_PADRAO = 3
+
+CABECALHO_POCOS = [
+    "ID_POCO",
+    "IDENTIFICACAO_ATIVO",
+    "NOME_POCO",
+    "MUNICIPIO",
+    "LATITUDE",
+    "LONGITUDE",
+]
+
+CABECALHO_LOGGERS = [
+    "ID_LOGGER",
+    "IDENTIFICACAO_ATIVO",
+    "ENDERECO",
+    "MUNICIPIO",
+    "LATITUDE",
+    "LONGITUDE",
+]
+
+CABECALHO_PONTOS = [
+    "Nº da O.S",
+    "Matrícula",
+    "Cidade",
+    "Bairro",
+    "Latitude",
+    "Longitude",
+    "Status OS",
+    "Dt. Emissão",
+    "Serviço Executado",
+    "Endereço",
+]
+
+CABECALHO_EVENTOS = [
+    "Data",
+    "Controlador",
+    "Status",
+    "Unidade",
+    "Cidade",
+    "Regional",
+    "Código do Ativo",
+    "Serviço",
+    "Equipe",
+    "Supervisor",
+    "Líder",
+    "Oracle Field",
+    "SAP",
+    "Protocolo",
+    "Link de Localização",
+    "Início",
+    "Prev. Término",
+    "Término Real",
+    "Tempo de Atendimento",
+    "Prazo de Normalização",
+    "Áreas Impactadas",
+    "Economias Afetadas",
+    "% Economias",
+    "Governança",
+    "Descrição do Serviço",
+    "Data de Criação",
+]
 
 
-def _normalizar_cabecalho(valor: object) -> str:
-    return re.sub(r"[^A-Z0-9]", "", _normalizar_texto(valor))
+# ============================================================
+# NORMALIZAÇÃO / UTILITÁRIOS
+# ============================================================
 
-
-def _matricula(valor: object) -> str:
-    """Não remove zeros à esquerda que estejam armazenados como texto."""
-    valor = str(valor if valor is not None else "").strip()
-    if re.fullmatch(r"\d+\.0+", valor):
-        return valor.split(".", 1)[0]
-    return valor
-
-
-def _coordenada(valor: object, tipo: str) -> float | None:
-    if valor is None or pd.isna(valor):
-        return None
-    bruto = str(valor).strip().replace(" ", "")
-    if not bruto:
-        return None
-    if "," in bruto and "." in bruto:
-        bruto = (bruto.replace(".", "").replace(",", ".")
-                 if bruto.rfind(",") > bruto.rfind(".") else bruto.replace(",", ""))
-    else:
-        bruto = bruto.replace(",", ".")
-    try:
-        numero = float(bruto)
-    except (ValueError, TypeError, OverflowError):
-        return None
-    if not math.isfinite(numero) or numero == 0:
-        return None
-    if tipo == "lat" and not -90 <= numero <= 90:
-        return None
-    if tipo == "lon" and not -180 <= numero <= 180:
-        return None
-    return numero
-
-
-def _m8_interpretar_coordenadas(latitude: str, longitude: str) -> tuple[float, float]:
-    """Valida WGS84 em graus decimais (ponto ou vírgula), sem consultar cadastros."""
-    def converter(texto: str, nome: str, minimo: float, maximo: float) -> float:
-        valor = str(texto or "").strip()
-        if not re.fullmatch(r"[+-]?\d{1,3}(?:[.,]\d{1,12})?", valor):
-            raise ValueError(
-                f"{nome}: informe graus decimais, por exemplo -5.089 ou -5,089."
-            )
-        numero = float(valor.replace(",", "."))
-        if not math.isfinite(numero) or not minimo <= numero <= maximo:
-            raise ValueError(f"{nome} fora do intervalo válido ({minimo:g} a {maximo:g}).")
-        return numero
-
-    return (
-        converter(latitude, "Latitude", -90, 90),
-        converter(longitude, "Longitude", -180, 180),
-    )
-
-
-def _m8_interpretar_par_coordenadas(entrada: str) -> tuple[float, float]:
-    """Interpreta um único campo com latitude e longitude em graus decimais."""
-    padrao = (
-        r"\s*(?P<latitude>[+-]?\d{1,3}(?:[.,]\d{1,12})?)"
-        r"\s*(?:[,;]|\s+)\s*"
-        r"(?P<longitude>[+-]?\d{1,3}(?:[.,]\d{1,12})?)\s*;?\s*"
-    )
-    correspondencia = re.fullmatch(padrao, str(entrada or ""))
-    if correspondencia is None:
-        raise ValueError(
-            "Informe latitude e longitude no mesmo campo, separadas por vírgula "
-            "ou espaço. Ex.: -5.14474000, -42.78857000."
-        )
-    return _m8_interpretar_coordenadas(
-        correspondencia.group("latitude"), correspondencia.group("longitude")
-    )
-
-
-def _m8_interpretar_lista_coordenadas(texto: str) -> tuple[tuple[float, float], ...]:
-    """Uma coordenada por linha, numerada pela ordem; rejeita lote incompleto."""
-    linhas = [
-        (numero, linha.strip())
-        for numero, linha in enumerate(str(texto or "").splitlines(), start=1)
-        if linha.strip()
-    ]
-    if not linhas:
-        raise ValueError("Informe ao menos uma coordenada (latitude e longitude).")
-    if len(linhas) > 100:
-        raise ValueError("Consulte no máximo 100 coordenadas por pesquisa.")
-    pontos = []
-    for numero, linha in linhas:
-        try:
-            pontos.append(_m8_interpretar_par_coordenadas(linha))
-        except ValueError as erro:
-            raise ValueError(f"Linha {numero}: {erro}") from erro
-    return tuple(pontos)
-
-
-def _m8_normalizar_pontos(ponto_pesquisado) -> tuple[tuple[float, float], ...]:
-    """Compatibilidade com pesquisas antigas que guardavam um único par."""
-    if ponto_pesquisado is None:
-        return ()
-    if (len(ponto_pesquisado) == 2
-            and isinstance(ponto_pesquisado[0], (int, float))):
-        return ((float(ponto_pesquisado[0]), float(ponto_pesquisado[1])),)
-    return tuple((float(lat), float(lon)) for lat, lon in ponto_pesquisado)
-
-
-def _assinatura(caminho: Path) -> tuple[str, int, int]:
-    info = caminho.stat()
-    return str(caminho), info.st_size, info.st_mtime_ns
-
-
-def _arquivo_matriculas() -> Path | None:
-    if not PASTA_DADOS.is_dir():
-        return None
-    arquivos = {p.name.lower(): p for p in PASTA_DADOS.iterdir() if p.is_file()}
-    return arquivos.get("matriculas.xls") or arquivos.get("matriculas.xlsx")
-
-
-def _arquivo_sqlite_publicado() -> Path | None:
-    """Arquivo indexado opcional previamente produzido pelo conversor."""
-    if not PASTA_DADOS.is_dir():
-        return None
-    arquivos = {p.name.lower(): p for p in PASTA_DADOS.iterdir() if p.is_file()}
-    return arquivos.get("matriculas.sqlite") or arquivos.get("matriculas.db")
-
-
-@st.cache_data(show_spinner=False, max_entries=4)
-def _resumo_hash(assinatura: tuple[str, int, int]) -> str:
-    """Hash de leitura sequencial, sem interpretar planilha nem carregar tudo na RAM."""
-    h = hashlib.sha256()
-    with open(assinatura[0], "rb") as arquivo:
-        for bloco in iter(lambda: arquivo.read(2 * 1024 * 1024), b""):
-            h.update(bloco)
-    return h.hexdigest()
-
-
-def _conexao_leitura(db: Path):
-    """Abre o SQLite SEM permitir gravação pelo mecanismo de consulta."""
-    return sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
-
-
-def _metadados_indice(db: Path) -> dict[str, str] | None:
-    try:
-        with _conexao_leitura(db) as con:
-            meta = dict(con.execute("SELECT chave, valor FROM metadados"))
-            # Evita considerar um arquivo incompleto como base válida.
-            con.execute("SELECT NUM_LIGACAO FROM matriculas LIMIT 1").fetchone()
-            return meta if meta.get("versao") == "3" else None
-    except (sqlite3.Error, OSError, ValueError):
-        return None
-
-
-def _linhas_excel(caminho: Path):
-    """Percorre TODAS as abas com cabeçalho esperado sem montar um DataFrame gigante.
-
-    Detecta o formato real pelo cabeçalho do arquivo, inclusive arquivo XLSX
-    indevidamente nomeado .xls. Um .xls antigo suporta no máximo 65.536 linhas por aba.
-    """
-    with caminho.open("rb") as f:
-        assinatura = f.read(8)
-    if assinatura.startswith(b"PK"):
-        try:
-            from openpyxl import load_workbook
-        except ImportError as e:
-            raise RuntimeError("Adicione openpyxl ao requirements.txt.") from e
-        # Arquivo binário, não caminho: aceita conteúdo XLSX mesmo se nomeado .xls.
-        entrada = caminho.open("rb")
-        try:
-            workbook = load_workbook(entrada, read_only=True, data_only=True)
-            for aba in workbook.worksheets:
-                linhas = aba.iter_rows(values_only=True)
-                cabecalho = next(linhas, None)
-                if cabecalho is None:
-                    continue
-                campos = {_normalizar_cabecalho(v): i for i, v in enumerate(cabecalho)}
-                if any(_normalizar_cabecalho(c) not in campos for c in COLUNAS_MATRICULAS):
-                    continue
-                indices = [campos[_normalizar_cabecalho(c)] for c in COLUNAS_MATRICULAS]
-                yield aba.title, (tuple((linha[i] if i < len(linha) and linha[i] is not None else "")
-                                      for i in indices) for linha in linhas)
-        finally:
-            if "workbook" in locals():
-                workbook.close()
-            entrada.close()
-    elif assinatura.startswith(b"\xd0\xcf\x11\xe0"):
-        try:
-            import xlrd
-        except ImportError as e:
-            raise RuntimeError("Adicione xlrd>=2.0.1 ao requirements.txt para ler .xls.") from e
-        workbook = xlrd.open_workbook(str(caminho), on_demand=True)
-        try:
-            for aba in workbook.sheets():
-                if aba.nrows < 1:
-                    continue
-                campos = {_normalizar_cabecalho(v): i for i, v in enumerate(aba.row_values(0))}
-                if any(_normalizar_cabecalho(c) not in campos for c in COLUNAS_MATRICULAS):
-                    continue
-                indices = [campos[_normalizar_cabecalho(c)] for c in COLUNAS_MATRICULAS]
-                def obter(worksheet=aba, cols=indices):
-                    for r in range(1, worksheet.nrows):
-                        yield tuple(worksheet.cell_value(r, i) if i < worksheet.ncols else "" for i in cols)
-                yield aba.name, obter()
-        finally:
-            workbook.release_resources()
-    else:
-        raise ValueError("Formato Excel desconhecido. Envie uma planilha .xls ou .xlsx válida.")
-
-
-def _texto_celula(valor: object) -> str:
+def normalizar_texto(valor):
     if valor is None:
         return ""
-    if isinstance(valor, float) and valor.is_integer():
-        return str(int(valor))
-    return str(valor).strip()
+    texto = str(valor).strip().upper()
+    texto = unicodedata.normalize("NFKD", texto)
+    texto = "".join(c for c in texto if not unicodedata.combining(c))
+    texto = re.sub(r"\s+", " ", texto)
+    return texto.strip()
 
 
-def _construir_indice_excel(excel: Path, destino: Path, digest: str) -> int:
-    """Índice local descartável. Nunca grava sobre o Excel nem sobre base existente."""
-    destino.parent.mkdir(parents=True, exist_ok=True)
-    temporario = destino.with_name(destino.name + "." + uuid.uuid4().hex + ".tmp")
-    total = 0
-    abas_validas = 0
+def normalizar_cabecalho(valor):
+    texto = normalizar_texto(valor)
+    texto = texto.replace("º", "O")
+    texto = re.sub(r"[^A-Z0-9]+", "", texto)
+    return texto
+
+
+def limpar_valor(valor):
+    if pd.isna(valor):
+        return ""
+    if isinstance(valor, (pd.Timestamp, datetime, date)):
+        return valor.strftime("%d/%m/%Y %H:%M:%S") if hasattr(valor, "hour") else valor.strftime("%d/%m/%Y")
+    texto = str(valor).strip()
+    if texto.lower() in {"nan", "nat", "none"}:
+        return ""
+    return texto
+
+
+def parse_float(valor):
+    if valor is None or (isinstance(valor, float) and math.isnan(valor)):
+        return None
+    texto = str(valor).strip().replace(" ", "")
+    if not texto:
+        return None
     try:
-        os.close(os.open(temporario, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-        con = sqlite3.connect(temporario)
-        try:
-            con.execute("PRAGMA journal_mode=OFF")
-            con.execute("PRAGMA synchronous=OFF")
-            con.execute("CREATE TABLE matriculas ("
-                        "CATEGORIA TEXT, NUM_LIGACAO TEXT NOT NULL, BAIRRO TEXT, "
-                        "COD_LATITUDE TEXT, COD_LONGITUDE TEXT, END_LIGACAO TEXT)")
-            con.execute("CREATE TABLE metadados (chave TEXT PRIMARY KEY, valor TEXT)")
-            lote = []
-            for nome_aba, linhas in _linhas_excel(excel):
-                abas_validas += 1
-                for linha in linhas:
-                    valores = [_texto_celula(c) for c in linha]
-                    valores[1] = _matricula(valores[1])
-                    if not valores[1]:
-                        continue
-                    lote.append(valores)
-                    if len(lote) >= 5000:
-                        con.executemany("INSERT INTO matriculas VALUES (?,?,?,?,?,?)", lote)
-                        total += len(lote)
-                        lote.clear()
-                if lote:
-                    con.executemany("INSERT INTO matriculas VALUES (?,?,?,?,?,?)", lote)
-                    total += len(lote)
-                    lote.clear()
-            if not abas_validas:
-                raise ValueError("Nenhuma aba tem as seis colunas esperadas do cadastro de matrículas.")
-            con.execute("CREATE INDEX idx_num_ligacao ON matriculas(NUM_LIGACAO)")
-            con.executemany("INSERT INTO metadados(chave,valor) VALUES (?,?)", [
-                ("versao", "3"), ("fonte", excel.name), ("sha256", digest),
-                ("quantidade", str(total)), ("abas_validas", str(abas_validas)),
-            ])
-            con.commit()
-        finally:
-            con.close()
-        os.replace(temporario, destino)
-        os.chmod(destino, 0o600)
-        return total
-    finally:
-        if temporario.exists():
-            temporario.unlink()
+        # Trata 5,1234 e 5.1234, além de 1.234,56.
+        if "," in texto and "." in texto:
+            if texto.rfind(",") > texto.rfind("."):
+                texto = texto.replace(".", "").replace(",", ".")
+            else:
+                texto = texto.replace(",", "")
+        else:
+            texto = texto.replace(",", ".")
+        return float(texto)
+    except Exception:
+        return None
 
 
-def _indice_matriculas() -> tuple[Path, dict[str, str]]:
-    """Executada somente após o clique em Pesquisar.
-
-    Usa base SQLite publicada e verificada; senão índice local em /tmp,
-    gerado uma única vez por versão da planilha durante a vida do ambiente.
-    """
-    fonte = _arquivo_matriculas()
-    publicado = _arquivo_sqlite_publicado()
-    if fonte is None and publicado is None:
-        raise FileNotFoundError("Adicione dados/matriculas.xls, .xlsx ou matriculas.sqlite.")
-
-    if fonte is None:
-        meta = _metadados_indice(publicado)
-        if meta is None:
-            raise ValueError(f"O índice {publicado.name} é inválido. Gere-o novamente.")
-        return publicado, meta
-
-    assinatura = _assinatura(fonte)
-    digest = _resumo_hash(assinatura)
-    if publicado is not None:
-        meta = _metadados_indice(publicado)
-        if meta and meta.get("sha256") == digest:
-            return publicado, meta
-
-    codigo = hashlib.sha256((str(fonte.resolve()) + "|" + str(assinatura[1]) + "|" + digest).encode()).hexdigest()[:20]
-    destino = Path(tempfile.gettempdir()) / "coi_consulta_operacional" / f"matriculas_{codigo}.sqlite"
-    meta = _metadados_indice(destino)
-    if meta and meta.get("sha256") == digest:
-        return destino, meta
-    with _BLOQUEIO_INDICE:
-        meta = _metadados_indice(destino)
-        if not meta or meta.get("sha256") != digest:
-            _construir_indice_excel(fonte, destino, digest)
-        meta = _metadados_indice(destino)
-    if meta is None:
-        raise RuntimeError("Não foi possível gerar o índice de matrículas.")
-    return destino, meta
+def novo_id(prefixo):
+    return f"{prefixo}_{datetime.now().strftime('%Y%m%d%H%M%S%f')}"
 
 
-def _buscar_matriculas(codigos: list[str]) -> tuple[pd.DataFrame, dict[str, str]]:
-    caminho, meta = _indice_matriculas()
-    if not codigos:
-        return pd.DataFrame(columns=COLUNAS_MATRICULAS), meta
-    with _conexao_leitura(caminho) as con:
-        sql = ("SELECT CATEGORIA, NUM_LIGACAO, BAIRRO, COD_LATITUDE, COD_LONGITUDE, END_LIGACAO "
-               f"FROM matriculas WHERE NUM_LIGACAO IN ({','.join('?' for _ in codigos)})")
-        base = pd.read_sql_query(sql, con, params=codigos, dtype=str).fillna("")
-    # Converter apenas coordenadas dos registros solicitados.
-    base["_lat"] = base["COD_LATITUDE"].map(lambda v: _coordenada(v, "lat"))
-    base["_lon"] = base["COD_LONGITUDE"].map(lambda v: _coordenada(v, "lon"))
-    ordem = {codigo: i for i, codigo in enumerate(codigos)}
-    if not base.empty:
-        base["_ord"] = base["NUM_LIGACAO"].map(ordem)
-        base = base.sort_values("_ord", kind="stable").drop(columns="_ord")
-    return base, meta
+def distancia_metros(lat1, lon1, lat2, lon2):
+    if None in (lat1, lon1, lat2, lon2):
+        return None
+    try:
+        lat1, lon1, lat2, lon2 = map(float, (lat1, lon1, lat2, lon2))
+    except Exception:
+        return None
 
-
-@st.cache_data(show_spinner=False, max_entries=12)
-def _m8_matriculas_mais_proximas(
-    assinatura_indice: tuple[str, int, int],
-    pontos: tuple[tuple[float, float], ...],
-) -> tuple[tuple[str, float | None], ...]:
-    """Encontra a matrícula realmente mais próxima de cada ponto, sem raio máximo.
-
-    Lê o SQLite existente uma única vez, em lotes de tamanho fixo.
-    O índice permanece em modo somente leitura; não carrega todo o cadastro na RAM.
-    """
-    import numpy as np
-
-    if not pontos:
-        return ()
-    # Guardar a métrica haversine (monotônica com a distância) evita
-    # operações trigonométricas adicionais para cada candidato.
-    latitudes_p = np.radians([lat for lat, _ in pontos])
-    longitudes_p = np.radians([lon for _, lon in pontos])
-    cos_p = np.cos(latitudes_p)
-    melhores = [""] * len(pontos)
-    menores_h = [math.inf] * len(pontos)
-
-    with _conexao_leitura(Path(assinatura_indice[0])) as conexao:
-        cursor = conexao.execute(
-            "SELECT NUM_LIGACAO, COD_LATITUDE, COD_LONGITUDE "
-            "FROM matriculas WHERE NUM_LIGACAO IS NOT NULL AND NUM_LIGACAO != ''"
-        )
-        while True:
-            lote = cursor.fetchmany(6000)
-            if not lote:
-                break
-            candidatas = []
-            for matricula, lat_texto, lon_texto in lote:
-                lat = _coordenada(lat_texto, "lat")
-                lon = _coordenada(lon_texto, "lon")
-                if lat is not None and lon is not None:
-                    candidatas.append((str(matricula), lat, lon))
-            if not candidatas:
-                continue
-            latitudes = np.radians([lat for _, lat, _ in candidatas])
-            longitudes = np.radians([lon for _, _, lon in candidatas])
-            cos_latitudes = np.cos(latitudes)
-            for indice in range(len(pontos)):
-                diferenca_lat = latitudes - latitudes_p[indice]
-                diferenca_lon = longitudes - longitudes_p[indice]
-                h = (np.sin(diferenca_lat / 2) ** 2
-                     + cos_p[indice] * cos_latitudes * np.sin(diferenca_lon / 2) ** 2)
-                candidato = int(np.argmin(h))
-                menor_lote = float(h[candidato])
-                if menor_lote < menores_h[indice]:
-                    menores_h[indice] = menor_lote
-                    melhores[indice] = candidatas[candidato][0]
-
-    raio_terra = 6371000.0
-    return tuple(
-        (
-            matricula,
-            round(2 * raio_terra * math.asin(math.sqrt(min(1.0, h))), 1)
-            if matricula else None,
-        )
-        for matricula, h in zip(melhores, menores_h)
-    )
-
-
-def _validar_colunas(df: pd.DataFrame, esperadas: tuple[str, ...], origem: str) -> pd.DataFrame:
-    mapa = {_normalizar_cabecalho(c): c for c in df.columns}
-    faltantes = [c for c in esperadas if _normalizar_cabecalho(c) not in mapa]
-    if faltantes:
-        raise ValueError(f"{origem}: colunas não encontradas: {', '.join(faltantes)}.")
-    selecionadas = [mapa[_normalizar_cabecalho(c)] for c in esperadas]
-    resultado = df.loc[:, selecionadas].copy()
-    resultado.columns = list(esperadas)
-    return resultado.fillna("")
-
-
-def _ler_ativos(tipo: str) -> pd.DataFrame:
-    from cadastro_equipamentos import carregar
-    colunas = COLUNAS_POCOS if tipo == "Poço / Ativo" else COLUNAS_LOGGERS
-    df = carregar("pocos" if tipo == "Poço / Ativo" else "loggers")
-    dados = _validar_colunas(df, colunas, tipo)
-    dados["_lat"] = dados["LATITUDE"].map(lambda v: _coordenada(v, "lat"))
-    dados["_lon"] = dados["LONGITUDE"].map(lambda v: _coordenada(v, "lon"))
-    dados = dados.loc[dados["_lat"].notna() & dados["_lon"].notna()].copy()
-    dados["_tipo"] = tipo
-    dados["_nome"] = dados["NOME_POCO"] if tipo == "Poço / Ativo" else dados["ENDERECO"]
-    return dados
-
-
-def _distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    r = 6371000.0
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp, dl = math.radians(lat2 - lat1), math.radians(lon2 - lon1)
+    raio = 6371000.0
+    p1 = math.radians(lat1)
+    p2 = math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * r * math.asin(min(1, math.sqrt(a)))
+    return 2 * raio * math.asin(min(1, math.sqrt(a)))
 
 
-def _grade_espacial(df: pd.DataFrame, celula: float = 0.01):
-    grade: dict[tuple[int, int], list[tuple[int, float, float]]] = defaultdict(list)
-    registros = df.to_dict("records")
-    for indice, registro in enumerate(registros):
-        lat, lon = float(registro["_lat"]), float(registro["_lon"])
-        grade[math.floor(lat / celula), math.floor(lon / celula)].append((indice, lat, lon))
-    return grade, registros
+def distancia_formatada(metros):
+    if metros is None:
+        return ""
+    if metros < 1000:
+        return f"{metros:.0f} m"
+    return f"{metros / 1000:.2f} km"
 
 
-def _buscar_proximos(grade, registros, lat: float, lon: float, raio_m: float, celula: float = 0.01):
-    delta_lat = raio_m / 110000.0 + 1e-8
-    cosseno = max(0.000001, math.cos(math.radians(min(89.999, abs(lat) + delta_lat))))
-    delta_lon = raio_m / (110000.0 * cosseno) + 1e-8
-    for ix in range(math.floor((lat - delta_lat) / celula), math.floor((lat + delta_lat) / celula) + 1):
-        for iy in range(math.floor((lon - delta_lon) / celula), math.floor((lon + delta_lon) / celula) + 1):
-            for indice, alat, alon in grade.get((ix, iy), ()):
-                distancia = _distance_m(lat, lon, alat, alon)
-                if distancia <= raio_m:
-                    yield indice, registros[indice], distancia
+def slug_hash(*valores):
+    base = "|".join(normalizar_texto(v) for v in valores)
+    return hashlib.sha1(base.encode("utf-8")).hexdigest()
 
 
-def _consultar_proximidade(clientes: pd.DataFrame, bases: dict[str, pd.DataFrame], raio: int):
-    resultados = []
-    ids_mapa: set[tuple[str, str, str]] = set()
-    ativos_mapa = []
-    for tipo, base in bases.items():
-        if base.empty:
-            continue
-        grade, registros = _grade_espacial(base)
-        for _, cliente in clientes.iterrows():
-            lat, lon = float(cliente["_lat"]), float(cliente["_lon"])
-            for _, ativo, distancia in _buscar_proximos(grade, registros, lat, lon, raio):
-                identificacao = str(ativo.get("IDENTIFICACAO_ATIVO", "")).strip()
-                nome = str(ativo.get("_nome", "")).strip()
-                resultados.append({
-                    "Matrícula": cliente["NUM_LIGACAO"],
-                    "Tipo": tipo,
-                    "Identificação": identificacao,
-                    "Nome / endereço": nome,
-                    "Distância (m)": round(distancia, 1),
-                })
-                chave = (tipo, str(ativo.get("ID_POCO") or ativo.get("ID_LOGGER") or identificacao),
-                         f"{ativo['_lat']:.6f},{ativo['_lon']:.6f}")
-                if chave not in ids_mapa:
-                    ids_mapa.add(chave)
-                    ativos_mapa.append(ativo)
-    resultado_df = pd.DataFrame(resultados,
-        columns=["Matrícula", "Tipo", "Identificação", "Nome / endereço", "Distância (m)"])
-    if not resultado_df.empty:
-        resultado_df = resultado_df.sort_values(["Matrícula", "Distância (m)", "Tipo"], kind="stable")
-    return resultado_df, ativos_mapa
+def limpar_nome_bairro(valor):
+    """Chave única para O.S., eventos e feições, sem o rótulo genérico BAIRRO.
 
-
-def _interpretar_pesquisa(texto: str) -> tuple[list[str], list[str]]:
-    valores = re.split(r"[,;\s]+", texto.strip())
-    vistos = set()
-    matriculas = []
-    invalidos = []
-    for valor in valores:
-        if not valor:
-            continue
-        numero = _matricula(valor)
-        if not numero.isdecimal():
-            invalidos.append(valor)
-        elif numero not in vistos:
-            vistos.add(numero)
-            matriculas.append(numero)
-    return matriculas, invalidos
-
-
-def _arquivos_bairros_municipais() -> tuple[Path, ...]:
-    """Descobre TODOS os GeoPackages de geodados/municipios.
-
-    Não filtra pelo nome TERESINA, não escolhe apenas um arquivo por
-    município e não substitui um GPKG por outro. Cada arquivo pode conter
-    múltiplas camadas e novas feições. Se a pasta não tiver GPKG, mantém
-    a compatibilidade anterior com KMZ/KML de Teresina.
+    Preserva o nome original de exibição em `bairro["nome"]` e remove apenas
+    o prefixo isolado no começo, nunca a palavra dentro do nome do bairro.
     """
-    if PASTA_BAIRROS.is_dir():
-        gpkg = sorted(
-            (p for p in PASTA_BAIRROS.iterdir()
-             if p.is_file() and p.suffix.lower() == ".gpkg"),
-            key=lambda p: p.name.casefold(),
-        )
-        if gpkg:
-            return tuple(gpkg)
-
-        candidatos = [
-            p for p in PASTA_BAIRROS.iterdir()
-            if p.is_file() and p.suffix.lower() in {".kmz", ".kml"}
-            and "TERESINA" in _normalizar_texto(p.stem)
-            and not any(
-                t in _normalizar_texto(p.stem)
-                for t in ("INFLUENCIA", "ABRANGENCIA")
-            )
-        ]
-        prioridade = {".kmz": 0, ".kml": 1}
-        if candidatos:
-            return (min(candidatos, key=lambda p: (
-                prioridade[p.suffix.lower()], p.name.casefold(),
-            )),)
-    legado = RAIZ / "TERESINA.kmz"
-    return (legado,) if legado.is_file() else ()
+    texto = normalizar_texto(valor)
+    texto = re.sub(r"\s*\(\s*PARCIAL\s*\)\s*$", "", texto)
+    texto = re.sub(
+        r"^(?:BAIRROS?|SUB[\s-]*AREAS?|SUB[\s-]*REGIAO(?:ES)?)"
+        r"(?:\s*[-–—:]\s*|\s+)", "", texto
+    )
+    # Trata Villa Inglesa e Vila Inglesa como a mesma localidade, sem
+    # aproximar nomes de bairros diferentes nem alterar o rótulo original.
+    texto = re.sub(r"\bVILLA\b", "VILA", texto)
+    texto = re.sub(r"\s+", " ", texto).strip(" \t.,;:!?")
+    return texto
 
 
-def _assinaturas_bairros_municipais() -> tuple[tuple[str, int, int], ...]:
-    """Versão de TODOS os GPKG: novos arquivos também invalidam o mapa."""
-    assinaturas = []
-    for arquivo in _arquivos_bairros_municipais():
-        try:
-            assinaturas.append(_assinatura(arquivo))
-        except OSError:
-            # Arquivo substituído durante a publicação: será detectado
-            # na próxima leitura, sem bloquear os outros GeoPackages.
-            continue
-    return tuple(assinaturas)
+def normalizar_localidade_busca(valor):
+    """Normaliza separadores e grafia para comparar nomes completos no endereço."""
+    texto = re.sub(r"[^A-Z0-9]+", " ", normalizar_texto(valor))
+    texto = re.sub(r"\bVILLA\b", "VILA", texto)
+    return re.sub(r"\s+", " ", texto).strip()
 
 
-@st.fragment(run_every="60s")
-def _m8_monitorar_novas_feicoes_bairros():
-    """Detecta novas feições publicadas sem refazer consultas de matrículas.
+def endereco_contem_localidade(endereco, localidade):
+    """Busca nome COMPLETO em limites de palavras, evitando fragmentos e ruas homônimas.
 
-    Analisa apenas nome, tamanho e data de modificação da fonte, evitando
-    percorrer o GeoPackage na checagem periódica.
+    Não confunde 'Dom Avelar' com 'Dom Avelar II' nem 'Vila Inglesa' com
+    'Vila Inglesa Nova' quando a localidade exata é outra: para o primeiro
+    caso, a subárea adicional requer identificação explícita. O nome de uma
+    rua/avenida, sozinho, não estabelece que a O.S. pertence à localidade.
     """
-    versao = _assinaturas_bairros_municipais()
-    chave = "lab8_versao_fonte_bairros"
-    anterior = st.session_state.get(chave, "__primeira_verificacao__")
-    st.session_state[chave] = versao
-    if anterior != "__primeira_verificacao__" and anterior != versao:
-        st.session_state["lab8_integrado_versao_mapa"] = (
-            st.session_state.get("lab8_integrado_versao_mapa", 0) + 1
-        )
-        st.rerun(scope="app")
+    area = normalizar_localidade_busca(limpar_nome_bairro(localidade))
+    texto = normalizar_localidade_busca(endereco)
+    if not area or not texto or len(area) < 5:
+        return False
+    # Rejeita tokens genéricos que não individualizam uma localidade.
+    if area in {"BAIRRO", "REGIAO", "AREA", "SETOR", "TODOS", "PARCIAL"}:
+        return False
+    padrao = r"(?<![A-Z0-9])" + re.escape(area) + r"(?![A-Z0-9])"
+    for achado in re.finditer(padrao, texto):
+        anteriores = texto[:achado.start()].split()
+        posteriores = texto[achado.end():].split()
+        if anteriores and anteriores[-1] in {
+            "RUA", "R", "AV", "AVENIDA", "TRAVESSA", "TV",
+            "ESTRADA", "RODOVIA", "ALAMEDA", "PRACA", "PCA",
+        }:
+            continue
+        # Não confundir um conjunto com sua extensão explicitamente nomeada.
+        if posteriores and posteriores[0] in {
+            "I", "II", "III", "IV", "V", "1", "2", "3", "4", "5",
+            "NOVO", "NOVA",
+        }:
+            continue
+        return True
+    return False
 
 
-@st.cache_data(show_spinner=False, ttl=300, max_entries=2)
-def _bairros_geograficos(assinatura: tuple[str, int, int]) -> list[dict]:
-    """Lê todas as feições, inclusive as novas e sem nome, do arquivo municipal.
+def nomes_reconhecidos_feicao(item):
+    """Nomes exatos de um polígono: subárea, bairro e aliases cadastrais.
 
-    A assinatura do arquivo invalida o cache quando o GPKG/KML/KMZ mudar;
-    o TTL de cinco minutos segue a política de geometrias do Módulo 3.
+    Permite reconhecer o campo 'name' de feições adicionadas no PRISMA-GEO,
+    além de NM_BAIRRO, sem aproximação textual entre localidades diferentes.
     """
-    from pyproj import CRS, Transformer
-    from shapely import wkb
-    from shapely.geometry import Polygon
-    from shapely.ops import transform
-
-    caminho = Path(assinatura[0])
-    bairros = []
-    if caminho.suffix.lower() == ".gpkg":
-        with sqlite3.connect(f"file:{caminho}?mode=ro", uri=True) as banco:
-            tabelas = banco.execute(
-                "SELECT table_name, srs_id FROM gpkg_contents WHERE data_type='features'"
-            ).fetchall()
-            for tabela, srs_id in tabelas:
-                campo_geo = banco.execute(
-                    "SELECT column_name, srs_id FROM gpkg_geometry_columns WHERE table_name=?",
-                    (tabela,),
-                ).fetchone()
-                if not campo_geo:
-                    continue
-                nomes = [
-                    c[1] for c in banco.execute(
-                        'PRAGMA table_info("' + tabela.replace('"', '""') + '")'
-                    )
-                ]
-                campos = {_normalizar_cabecalho(c): c for c in nomes}
-                campo_nome = next(
-                    (campos[c] for c in ("NMBAIRRO", "NOMEBAIRRO", "BAIRRO", "NOME")
-                     if c in campos), None,
-                )
-                campo_nome_aux = next(
-                    (campos[c] for c in ("NAME", "LOCALIDADE", "NOMELOCALIDADE")
-                     if c in campos and campos[c] != campo_nome), None,
-                )
-                nome_geom, srs_geom = campo_geo
-                linha_crs = banco.execute(
-                    "SELECT organization, organization_coordsys_id, definition "
-                    "FROM gpkg_spatial_ref_sys WHERE srs_id=?",
-                    (srs_geom or srs_id,),
-                ).fetchone()
-                if not linha_crs:
-                    continue
-                org, cod, wkt_crs = linha_crs
-                try:
-                    origem = CRS.from_user_input(f"{org}:{cod}") if org and cod else CRS.from_wkt(wkt_crs)
-                except Exception:
-                    origem = CRS.from_wkt(wkt_crs)
-                conversor = None if origem.equals(CRS.from_epsg(4326)) else Transformer.from_crs(
-                    origem, 4326, always_xy=True
-                )
-                citar = lambda valor: '"' + valor.replace('"', '""') + '"'
-                colunas = [nome_geom]
-                colunas += [c for c in (campo_nome, campo_nome_aux) if c]
-                consulta = f"SELECT {', '.join(citar(c) for c in colunas)} FROM {citar(tabela)}"
-                for indice_feicao, registro in enumerate(banco.execute(consulta), start=1):
-                    atributos = dict(zip(colunas, registro))
-                    blob = atributos.get(nome_geom)
-                    if not blob:
-                        continue
-                    try:
-                        blob = bytes(blob)
-                        if blob[:2] != b"GP" or len(blob) < 8:
-                            continue
-                        envelope = (blob[3] >> 1) & 7
-                        tamanhos = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}
-                        if envelope not in tamanhos:
-                            continue
-                        geo = wkb.loads(blob[8 + tamanhos[envelope]:])
-                        if conversor:
-                            geo = transform(conversor.transform, geo)
-                        if geo.is_empty:
-                            continue
-                        partes = (
-                            [geo] if geo.geom_type == "Polygon"
-                            else list(geo.geoms) if geo.geom_type == "MultiPolygon"
-                            else []
-                        )
-                    except (ValueError, TypeError, OverflowError, AttributeError):
-                        continue
-                    def nome_valido(valor):
-                        texto = str(valor or "").strip()
-                        return "" if texto.upper() in {
-                            "", "NAN", "NONE", "NULL", "NOVO ELEMENTO", "NEW FEATURE"
-                        } else texto
-                    nome = nome_valido(atributos.get(campo_nome)) if campo_nome else ""
-                    if not nome and campo_nome_aux:
-                        nome = nome_valido(atributos.get(campo_nome_aux))
-                    rotulo = nome or f"Área sem nome ({tabela} #{indice_feicao})"
-                    for area in partes:
-                        if area.is_empty or len(area.exterior.coords) < 4:
-                            continue
-                        visual = area.simplify(0.00007, preserve_topology=True)
-                        if visual.is_empty or visual.geom_type != "Polygon":
-                            visual = area
-                        bairros.append({
-                            "nome": rotulo,
-                            "coords": [(float(y), float(x)) for x, y in visual.exterior.coords],
-                            "limites": area.bounds,
-                            "geometria": area,
-                            # GeoJSON preserva os contornos internos que seriam
-                            # perdidos ao desenhar somente o anel exterior.
-                            "geometria_mapa": visual,
-                        })
-    else:
-        if caminho.suffix.lower() == ".kmz":
-            with zipfile.ZipFile(caminho) as zipado:
-                kmls = [n for n in zipado.namelist() if n.lower().endswith(".kml")]
-                if not kmls:
-                    return []
-                xml = zipado.read(kmls[0])
-        else:
-            xml = caminho.read_bytes()
-        root = ET.fromstring(xml)
-        ns = {"k": "http://www.opengis.net/kml/2.2"}
-        for lugar in root.findall(".//k:Placemark", ns):
-            el_nome = lugar.find("k:name", ns)
-            nome = el_nome.text.strip() if el_nome is not None and el_nome.text else ""
-            if not nome:
-                continue
-            for poligono in lugar.findall(".//k:Polygon", ns):
-                ring = poligono.find("k:outerBoundaryIs/k:LinearRing/k:coordinates", ns)
-                if ring is None or not ring.text:
-                    continue
-                pontos = []
-                for termo in ring.text.split():
-                    try:
-                        longitude, latitude = (float(x) for x in termo.split(",")[:2])
-                        pontos.append((longitude, latitude))
-                    except (ValueError, TypeError):
-                        continue
-                if len(pontos) >= 3:
-                    area = Polygon(pontos)
-                    if not area.is_empty:
-                        simples = area.simplify(0.00007, preserve_topology=True)
-                        visual = simples if simples.geom_type == "Polygon" else area
-                        bairros.append({"nome": nome, "coords": [(y, x) for x, y in visual.exterior.coords],
-                                        "limites": area.bounds, "geometria": area})
-    return bairros
+    if item.get("sem_nome"):
+        return set()
+    valores = [
+        item.get("nome_normalizado") or item.get("nome"),
+        *(item.get("nomes_alternativos") or []),
+    ]
+    return {chave for valor in valores if (chave := limpar_nome_bairro(valor))}
 
 
-def _caminho_influencias() -> Path | None:
-    """Prefere diretório dedicado; evita confundir polígonos de bairros e abastecimento."""
-    candidatos = []
-    if PASTA_INFLUENCIAS.is_dir():
-        candidatos.extend(p for p in PASTA_INFLUENCIAS.iterdir()
-                          if p.is_file() and p.suffix.lower() in {".kmz", ".kml"})
-    if not candidatos and PASTA_BAIRROS.is_dir():
-        candidatos.extend(p for p in PASTA_BAIRROS.iterdir()
-                          if p.is_file() and p.suffix.lower() in {".kmz", ".kml"}
-                          and ("INFLUENCIA" in _normalizar_texto(p.stem)
-                               or "ABRANGENCIA" in _normalizar_texto(p.stem)))
-    return sorted(candidatos, key=lambda p: p.name)[0] if candidatos else None
+def indice_nomes_bairros(bairros_geograficos, municipio):
+    """Catálogo de bairros e subáreas do município, por nomes exatos."""
+    cidade = normalizar_municipio(municipio)
+    nomes = set()
+    for item in (bairros_geograficos or []):
+        if normalizar_municipio(item.get("municipio", "")) == cidade:
+            nomes.update(nomes_reconhecidos_feicao(item))
+    return nomes
 
 
-def _coordenadas_kml(texto: str | None) -> list[tuple[float, float]]:
-    pontos = []
-    for item in (texto or "").split():
-        partes = item.split(",")
-        if len(partes) < 2:
-            continue
-        try:
-            lon, lat = float(partes[0]), float(partes[1])
-        except ValueError:
-            continue
-        if math.isfinite(lon) and math.isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90:
-            pontos.append((lon, lat))
-    return pontos
+def resolver_nome_bairro(nome, nomes_disponiveis):
+    """Equivalência conservadora: nomes exatos ou prefixo genérico 'Bairro'."""
+    chave = limpar_nome_bairro(nome)
+    if chave in nomes_disponiveis:
+        return chave
+    sem_prefixo = re.sub(r"^BAIRRO\s+", "", chave).strip()
+    if sem_prefixo and sem_prefixo in nomes_disponiveis:
+        return sem_prefixo
+    return chave
 
 
-@st.cache_data(show_spinner=False, max_entries=3)
-def _ler_influencias(assinatura: tuple[str, int, int]) -> list[dict]:
-    """Carrega todos os polígonos, inclusive MultiGeometry e buracos internos.
+def evento_abrange_municipio(valor):
+    """Identifica abrangência municipal explícita, sem inferir por bairro vazio."""
+    texto = normalizar_texto(valor)
+    return bool(re.search(
+        r"\b(?:TODO\s+O\s+MUNICIPIO|MUNICIPIO\s+INTEIRO|"
+        r"TODA\s+A\s+CIDADE|CIDADE\s+INTEIRA|"
+        r"TODO\s+O\s+TERRITORIO\s+MUNICIPAL|"
+        r"TODOS\s+OS\s+BAIRROS)\b", texto
+    ))
 
-    Não insere no mapa os pontos do KML, apenas polígonos das áreas.
-    Geometria original é preservada para cruzamento exato; simplificação só visual.
+
+def extrair_bairros_evento(valor, municipio="", bairros_geograficos=None):
+    """Lê bairros informados em Áreas Impactadas e valida contra a base local.
+
+    Reconhece o rótulo 'Áreas Afetadas' mesmo precedido pelo município.
+    Desdobra 'Itararé 1 e 2' em dois bairros, independentemente da cobertura
+    geográfica: cada bairro é validado separadamente ao desenhar o mapa.
+    Preserva rótulos sem polígono no diagnóstico, sem inventar geometrias.
     """
-    from shapely.geometry import Polygon
-    caminho = Path(assinatura[0])
-    if caminho.suffix.lower() == ".kmz":
-        with zipfile.ZipFile(caminho) as compactado:
-            arquivos = [n for n in compactado.namelist() if n.lower().endswith(".kml")]
-            if not arquivos:
-                raise ValueError("O KMZ não contém arquivos KML.")
-            fontes = [compactado.read(n) for n in arquivos]
-    else:
-        fontes = [caminho.read_bytes()]
-    ns = {"k": "http://www.opengis.net/kml/2.2"}
-    saida = []
-    for xml in fontes:
-        raiz = ET.fromstring(xml)
-        for placemark in raiz.findall(".//k:Placemark", ns):
-            elemento_nome = placemark.find("k:name", ns)
-            nome = (elemento_nome.text or "").strip() if elemento_nome is not None else ""
-            if not nome:
-                continue
-            for elemento in placemark.findall(".//k:Polygon", ns):
-                externa = elemento.find("k:outerBoundaryIs/k:LinearRing/k:coordinates", ns)
-                vertices = _coordenadas_kml(externa.text if externa is not None else None)
-                if len(vertices) < 3:
-                    continue
-                furos = []
-                for anel in elemento.findall("k:innerBoundaryIs/k:LinearRing/k:coordinates", ns):
-                    coords = _coordenadas_kml(anel.text)
-                    if len(coords) >= 3:
-                        furos.append(coords)
-                poligono = Polygon(vertices, holes=furos)
-                if not poligono.is_valid:
-                    poligono = poligono.buffer(0)
-                if poligono.is_empty:
-                    continue
-                partes = ([poligono] if poligono.geom_type == "Polygon"
-                          else list(poligono.geoms) if poligono.geom_type == "MultiPolygon" else [])
-                for parte in partes:
-                    visual = parte.simplify(0.00007, preserve_topology=True)
-                    if visual.is_empty or visual.geom_type != "Polygon":
-                        visual = parte
-                    saida.append({
-                        "nome": nome,
-                        "geometria": parte,
-                        "limites": parte.bounds,
-                        "contorno": [[lat, lon] for lon, lat in visual.exterior.coords],
-                        "buracos": [[[lat, lon] for lon, lat in anel.coords] for anel in visual.interiors],
-                    })
-    return saida
-
-
-def _identificar_influencias(lat: float, lon: float, areas: list[dict]) -> list[str]:
-    from shapely.geometry import Point
-    ponto = Point(lon, lat)
-    correspondentes = []
-    vistos = set()
-    for area in areas:
-        minlon, minlat, maxlon, maxlat = area["limites"]
-        if not (minlon <= lon <= maxlon and minlat <= lat <= maxlat):
-            continue
-        if area["geometria"].covers(ponto):
-            nome = area["nome"]
-            if nome not in vistos:
-                vistos.add(nome)
-                correspondentes.append(nome)
-    return correspondentes
-
-
-# A interface integrada utiliza um único mapa Folium. A busca de matrículas,
-# o desenho de perímetros, os ativos e o recorte da rede são combinados abaixo.
-
-def _geometria_area_bairro(bairros: list[dict], nome: str):
-    """Une feições do mesmo bairro sem substituir seus contornos originais."""
-    from shapely.ops import unary_union
-
-    chave = _normalizar_texto(nome)
-    geometrias = [b["geometria"] for b in bairros if _normalizar_texto(b["nome"]) == chave]
-    return unary_union(geometrias) if geometrias else None
-
-
-def _validar_area_selecionada(geometria):
-    """Aceita apenas polígonos pequenos e válidos (coordenadas WGS84)."""
-    if geometria is None or geometria.is_empty:
-        return None, "Selecione ou desenhe um polígono válido."
-    if not geometria.is_valid:
-        geometria = geometria.buffer(0)
-    if geometria.is_empty or geometria.geom_type not in {"Polygon", "MultiPolygon"}:
-        return None, "A área selecionada precisa ser um polígono."
-    xmin, ymin, xmax, ymax = geometria.bounds
-    if not (-180 <= xmin <= xmax <= 180 and -90 <= ymin <= ymax <= 90):
-        return None, "O polígono possui coordenadas geográficas inválidas."
-    # Evita que um desenho acidental cubra toda a cidade e congestione o mapa.
-    if xmax - xmin > 0.075 or ymax - ymin > 0.075:
-        return None, "Área muito extensa. Desenhe um polígono menor para manter o mapa responsivo."
-    if geometria.area < 1e-11:
-        return None, "Polígono muito pequeno ou degenerado."
-    return geometria, None
-
-
-def _local_tag(tag) -> str:
-    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
-
-
-def _pontos_linha_kml(texto: str | None) -> list[tuple[float, float]]:
-    """KML sempre fornece longitude, latitude[,altitude] com ponto decimal."""
-    pontos = []
-    for item in (texto or "").split():
-        partes = item.split(",")
-        if len(partes) < 2:
-            continue
-        try:
-            lon, lat = float(partes[0]), float(partes[1])
-        except (ValueError, OverflowError):
-            continue
-        if math.isfinite(lon) and math.isfinite(lat) and -180 <= lon <= 180 and -90 <= lat <= 90:
-            pontos.append((lon, lat))
-    return pontos
-
-
-def _linhas_de_geometria(geom):
-    """Ignora pontos isolados resultantes do recorte; a rede é linear."""
-    if geom.is_empty:
-        return
-    if geom.geom_type == "LineString":
-        if len(geom.coords) >= 2 and geom.length > 0:
-            yield geom
-    elif geom.geom_type in {"MultiLineString", "GeometryCollection"}:
-        for parte in geom.geoms:
-            yield from _linhas_de_geometria(parte)
-
-
-# Campos do KML de rede: coletar apenas atributos operacionais necessários
-# e somente para trechos que cruzaram a área desenhada.
-REDE_ATRIBUTOS = (
-    "gid", "trecho_atual", "trecho_antigo", "diametro_nominal",
-    "material", "tipo_pavimento", "extensao", "profundidade",
-    "funcao", "situacao", "data_implantacao",
-)
-
-
-def _atributos_trecho_kml(placemark, titulo=""):
-    """Lê ExtendedData/SchemaData/SimpleData (e Data/value), sem importar toda a rede."""
-    dados = {}
-    for campo in placemark.iter():
-        etiqueta = _local_tag(campo.tag)
-        if etiqueta not in {"SimpleData", "Data"}:
-            continue
-        chave = str(campo.attrib.get("name") or "").strip().lower()
-        if chave not in REDE_ATRIBUTOS:
-            continue
-        if etiqueta == "SimpleData":
-            valor = campo.text
-        else:
-            valor = next((filho.text for filho in campo
-                          if _local_tag(filho.tag) == "value"), None)
-        if valor is not None:
-            # GeoJsonPopup monta HTML: escapar valores oriundos do KML.
-            dados[chave] = html_escape(str(valor).strip()[:180])
-
-    identificacao = (dados.get("gid") or dados.get("trecho_atual")
-                     or dados.get("trecho_antigo") or html_escape(str(titulo)[:110])
-                     or "Não informado")
-    resultado = {campo: dados.get(campo) or "Não informado" for campo in REDE_ATRIBUTOS}
-    resultado["identificacao"] = identificacao
-    return resultado
-
-
-@st.cache_data(show_spinner=False, max_entries=4)
-def _rede_recortada_kmz(assinatura: tuple[str, int, int], area_wkb: bytes,
-                         limite_trechos: int = LIMITE_REDE_TRECHOS,
-                         limite_vertices: int = LIMITE_REDE_VERTICES) -> dict:
-    """Leitura incremental do KMZ no servidor, somente após pedido explícito.
-
-    Não descompacta o arquivo inteiro no disco nem carrega a rede da cidade no
-    navegador. Cada trecho é intersectado com o polígono real; só o recorte
-    simplificado chega ao Folium. Resultados são cacheados por arquivo + área.
-    """
-    from shapely import wkb
-    from shapely.geometry import LineString, box, mapping
-    from shapely.prepared import prep
-
-    area = wkb.loads(area_wkb)
-    area_box = box(*area.bounds)
-    selecionada = prep(area)
-    feicoes = []
-    vertices = 0
-    total_trechos = 0
-    atingiu_limite = False
-    quantidade_kml = 0
-
-    with zipfile.ZipFile(assinatura[0], "r") as pacote:
-        fontes = [nome for nome in pacote.namelist() if nome.lower().endswith(".kml")]
-        if not fontes:
-            raise ValueError("O arquivo de rede não contém um KML interno.")
-        for nome_kml in fontes:
-            quantidade_kml += 1
-            with pacote.open(nome_kml) as arquivo:
-                # stack permite remover Placemarks processados de seus respectivos
-                # pais; dessa forma, a RAM não cresce com o número de feições.
-                pilha = []
-                for evento, elemento in ET.iterparse(arquivo, events=("start", "end")):
-                    if evento == "start":
-                        pilha.append(elemento)
-                        continue
-                    if _local_tag(elemento.tag) == "Placemark":
-                        titulo = ""
-                        for filho in elemento:
-                            if _local_tag(filho.tag) == "name" and filho.text:
-                                titulo = filho.text.strip()[:110]
-                                break
-                        for linha_xml in elemento.iter():
-                            if _local_tag(linha_xml.tag) != "LineString":
-                                continue
-                            coordenadas = next((e.text for e in linha_xml.iter()
-                                                if _local_tag(e.tag) == "coordinates"), None)
-                            pontos = _pontos_linha_kml(coordenadas)
-                            if len(pontos) < 2:
-                                continue
-                            x0 = min(p[0] for p in pontos)
-                            x1 = max(p[0] for p in pontos)
-                            y0 = min(p[1] for p in pontos)
-                            y1 = max(p[1] for p in pontos)
-                            if x1 < area.bounds[0] or x0 > area.bounds[2] or y1 < area.bounds[1] or y0 > area.bounds[3]:
-                                continue
-                            linha = LineString(pontos)
-                            if not selecionada.intersects(linha):
-                                continue
-                            recorte = linha.intersection(area)
-                            # Só analisa atributos quando o segmento cruza a área.
-                            atributos = _atributos_trecho_kml(elemento, titulo)
-                            for segmento in _linhas_de_geometria(recorte):
-                                # ~1 metro, apenas para renderização no navegador.
-                                simples = segmento.simplify(0.000009, preserve_topology=False)
-                                if simples.geom_type != "LineString" or len(simples.coords) < 2:
-                                    simples = segmento
-                                n = len(simples.coords)
-                                if len(feicoes) >= limite_trechos or vertices + n > limite_vertices:
-                                    atingiu_limite = True
-                                    break
-                                feicoes.append({"type": "Feature", "properties": atributos,
-                                                "geometry": mapping(simples)})
-                                vertices += n
-                                total_trechos += 1
-                            if atingiu_limite:
-                                break
-                        # Libera a memória de Placemarks já tratados, inclusive
-                        # quando todos estão aninhados em um único Folder.
-                        if len(pilha) >= 2:
-                            try:
-                                pilha[-2].remove(elemento)
-                            except ValueError:
-                                pass
-                        elemento.clear()
-                    elif _local_tag(elemento.tag) in {"Folder", "Document"}:
-                        elemento.clear()
-                    pilha.pop()
-                    if atingiu_limite:
-                        break
-            if atingiu_limite:
-                break
-
-    return {"geojson": {"type": "FeatureCollection", "features": feicoes},
-            "trechos": total_trechos, "vertices": vertices,
-            "limitado": atingiu_limite, "arquivos_kml": quantidade_kml}
-
-
-@st.cache_data(show_spinner=False, max_entries=12)
-def _consultar_cadastro_no_poligono(assinatura_indice: tuple[str, int, int], area_wkb: bytes) -> pd.DataFrame:
-    """Consulta espacial somente leitura no MESMO índice da pesquisa de matrícula.
-
-    A planilha dados/matriculas.xlsx (ou o índice SQLite dela) é a única fonte.
-    Usa envelope na consulta SQL para evitar transferir o cadastro inteiro para
-    o Python, seguido de teste geométrico exato, incluindo pontos na borda.
-    Não abre planilha do Farol, não cria O.S. e não escreve dados de produção.
-    """
-    from shapely import wkb
-    from shapely.geometry import Point
-    from shapely.prepared import prep
-
-    area = wkb.loads(area_wkb)
-    xmin, ymin, xmax, ymax = area.bounds
-    # O índice original guarda coordenadas como texto e recebe dados com
-    # ponto ou vírgula. A conversão SQL faz uma pré-seleção rápida; coordenadas
-    # de formatação mista (ambos separadores) são conferidas no Python, evitando
-    # falsos negativos por conversão simplificada no SQLite.
-    consulta_sql = """
-        SELECT CATEGORIA, NUM_LIGACAO, BAIRRO,
-               COD_LATITUDE, COD_LONGITUDE, END_LIGACAO
-        FROM matriculas
-        WHERE (
-            CAST(REPLACE(COD_LATITUDE, ',', '.') AS REAL) BETWEEN ? AND ?
-            AND CAST(REPLACE(COD_LONGITUDE, ',', '.') AS REAL) BETWEEN ? AND ?
-        ) OR (
-            (INSTR(COD_LATITUDE, ',') > 0 AND INSTR(COD_LATITUDE, '.') > 0)
-            OR (INSTR(COD_LONGITUDE, ',') > 0 AND INSTR(COD_LONGITUDE, '.') > 0)
-        )
-    """
-    registros = []
-    preparado = prep(area)
-    with _conexao_leitura(Path(assinatura_indice[0])) as conexao:
-        # Chunks evitam ocupar a memória com candidatos volumosos.
-        cursor = conexao.execute(consulta_sql, (ymin, ymax, xmin, xmax))
-        while True:
-            lote = cursor.fetchmany(6000)
-            if not lote:
-                break
-            for categoria, matricula, bairro, latitude, longitude, endereco in lote:
-                lat = _coordenada(latitude, "lat")
-                lon = _coordenada(longitude, "lon")
-                if lat is None or lon is None:
-                    continue
-                if not (ymin <= lat <= ymax and xmin <= lon <= xmax):
-                    continue
-                if not preparado.covers(Point(lon, lat)):
-                    continue
-                registros.append((str(categoria or ""), str(matricula or ""),
-                                  str(bairro or ""), str(latitude or ""),
-                                  str(longitude or ""), str(endereco or "")))
-    return pd.DataFrame(registros, columns=list(COLUNAS_MATRICULAS))
-
-
-def _matriculas_na_area(area):
-    """Reutiliza o índice e metadados já empregados na pesquisa individual."""
-    indice, metadados = _indice_matriculas()
-    return _consultar_cadastro_no_poligono(_assinatura(indice), area.wkb), metadados
-
-
-
-
-# ============================================================
-# COTAS TOPOGRÁFICAS (mesmo mecanismo do Módulo 1/2)
-# ============================================================
-
-@st.cache_data(show_spinner=False, max_entries=128)
-def _m8_limites_dem(caminho: str, versao: int, tamanho: int) -> tuple:
-    """Limites geográficos do raster, cacheados pela versão do arquivo."""
-    _ = (versao, tamanho)
-    import rasterio
-    from rasterio.warp import transform_bounds
-    with rasterio.open(caminho) as ds:
-        if ds.crs is None or ds.count < 1:
-            raise ValueError("Modelo topográfico sem referência geográfica.")
-        return tuple(float(v) for v in transform_bounds(ds.crs, "EPSG:4326", *ds.bounds, densify_pts=21))
-
-
-def _m8_catalogo_topografia():
-    if not PASTA_TOPOGRAFIA.is_dir():
-        return (), ()
-    catalogo, erros = [], []
-    for arquivo in PASTA_TOPOGRAFIA.rglob("*"):
-        if not arquivo.is_file() or arquivo.suffix.lower() not in {".tif", ".tiff"}:
-            continue
-        try:
-            info = arquivo.stat()
-            oeste, sul, leste, norte = _m8_limites_dem(str(arquivo), info.st_mtime_ns, info.st_size)
-            if (oeste < leste and sul < norte and
-                    all(math.isfinite(v) for v in (oeste, sul, leste, norte))):
-                catalogo.append((str(arquivo), info.st_mtime_ns, oeste, sul, leste, norte))
-        except (OSError, ValueError, TypeError, ImportError, RuntimeError) as erro:
-            erros.append(f"{arquivo.name}: {erro}")
-    # Prefere raster de cobertura menor, possivelmente com maior detalhamento.
-    catalogo.sort(key=lambda x: ((x[4] - x[2]) * (x[5] - x[3]), x[0]))
-    return tuple(catalogo), tuple(erros)
-
-
-@st.cache_data(show_spinner=False, max_entries=64)
-def _m8_amostrar_dem(caminho: str, versao: int, coordenadas: tuple) -> tuple:
-    """Lê em lote somente os pixels nas posições solicitadas, sem rasterizar o mapa."""
-    _ = versao
-    if not coordenadas:
-        return ()
-    import rasterio
-    import numpy as np
-    from rasterio.warp import transform
-    with rasterio.open(caminho) as ds:
-        if ds.crs is None or ds.count < 1:
-            raise ValueError("GeoTIFF sem referência geográfica.")
-        xs, ys = transform("EPSG:4326", ds.crs,
-                           [lon for lat, lon in coordenadas],
-                           [lat for lat, lon in coordenadas])
-        b = ds.bounds
-        posicoes = [i for i, (x, y) in enumerate(zip(xs, ys))
-                    if math.isfinite(x) and math.isfinite(y)
-                    and b.left <= x < b.right and b.bottom < y <= b.top]
-        resultado = [None] * len(coordenadas)
-        amostras = ds.sample(((xs[i], ys[i]) for i in posicoes), indexes=1, masked=True)
-        for indice, amostra in zip(posicoes, amostras):
-            valor = amostra[0]
-            if np.ma.is_masked(valor):
-                continue
-            cota = float(valor)
-            if not math.isfinite(cota):
-                continue
-            if ds.nodata is not None and np.isclose(cota, ds.nodata):
-                continue
-            resultado[indice] = cota
-        return tuple(resultado)
-
-
-def _m8_cotas_automaticas(coordenadas: tuple):
-    """Busca a cota DSM/MDE. Sem cobertura: None (nunca inventa altitude)."""
-    if not coordenadas:
-        return (), ()
-    catalogo, erros = _m8_catalogo_topografia()
-    resultado, alertas = [None] * len(coordenadas), list(erros)
-    for caminho, versao, oeste, sul, leste, norte in catalogo:
-        pendentes = [i for i, (lat, lon) in enumerate(coordenadas)
-                     if resultado[i] is None and sul <= lat <= norte and oeste <= lon <= leste]
-        if not pendentes:
-            continue
-        try:
-            amostras = _m8_amostrar_dem(caminho, versao, tuple(coordenadas[i] for i in pendentes))
-            for i, cota in zip(pendentes, amostras):
-                if cota is not None:
-                    resultado[i] = cota
-        except (OSError, ValueError, TypeError, ImportError, RuntimeError) as erro:
-            alertas.append(f"{Path(caminho).name}: {erro}")
-        if all(v is not None for v in resultado):
-            break
-    return tuple(resultado), tuple(alertas)
-
-
-def _m8_formatar_cota(cota):
-    return f"{float(cota):.0f} m" if cota is not None and math.isfinite(float(cota)) else ""
-
-
-def _m8_ativos_na_area(area, bases):
-    """Conserva os ativos dentro do polígono, inclusive na borda."""
-    if area is None:
+    if valor is None or str(valor).strip().lower() in ("", "nan", "none"):
         return []
-    from shapely.geometry import Point
-    from shapely.prepared import prep
-    oeste, sul, leste, norte = area.bounds
-    prepared = prep(area)
+    nomes = indice_nomes_bairros(bairros_geograficos, municipio)
+    if evento_abrange_municipio(valor):
+        return [{"bairro": nome, "parcial": False, "original": "Todo o município"}
+                for nome in sorted(nomes)]
+    texto = str(valor).replace("\r", "\n")
+    texto = re.sub(r"(?i)\bBAIRROS?\s*(?:IMPACTADOS?|AFETADOS?)?\s*:", "\n", texto)
+    texto = re.sub(
+        r"(?i)\bSUB[\s-]*[ÁA]REAS?\s*(?:IMPACTADAS?|AFETADAS?)?\s*:", "\n", texto
+    )
+    texto = re.sub(r"(?i)\b(?:ÁREAS?|AREAS?)\s+(?:IMPACTADAS?|AFETADAS?)\s*:", "\n", texto)
+    partes = re.split(r"[,;\n]+", texto)
     saida = []
-    for base in bases.values():
-        if base.empty:
+    vistos = set()
+    for parte in partes:
+        original = parte.strip(" \t-*•.,;:!?")
+        if not original:
             continue
-        candidatos = base.loc[base["_lat"].between(sul, norte) & base["_lon"].between(oeste, leste)]
-        for registro in candidatos.to_dict("records"):
-            if prepared.covers(Point(float(registro["_lon"]), float(registro["_lat"]))):
-                saida.append(registro)
+        # Cidade isolada não é automaticamente interpretada como todos os bairros.
+        if municipio and normalizar_municipio(original) == normalizar_municipio(municipio):
+            continue
+        parcial = bool(re.search(r"\(\s*PARCIAL\s*\)", original, flags=re.I))
+        chave = resolver_nome_bairro(original, nomes)
+        candidatos = [(chave, original)]
+        if chave not in nomes:
+            # A enumeração numérica explícita é inequívoca, mesmo se um ou
+            # ambos os polígonos estiverem ausentes do cadastro cartográfico.
+            # Isso permite marcar o bairro disponível e diagnosticar o ausente.
+            abreviado = re.fullmatch(r"(.+?)\s+(\d+)\s+E\s+(\d+)", chave)
+            if abreviado:
+                radical, numero_1, numero_2 = abreviado.groups()
+                candidatos = [(f"{radical} {numero_1}", f"{radical} {numero_1}"),
+                              (f"{radical} {numero_2}", f"{radical} {numero_2}")]
+            else:
+                # Separar 'Bairro São Domingos e Guabiraba' é uma intenção
+                # explícita do campo; nos demais nomes só separar se TODOS os
+                # componentes existirem no catálogo do mesmo município.
+                pedacos = [resolver_nome_bairro(p, nomes) for p in re.split(r"\s+E\s+", chave)]
+                lista_explicita = bool(re.match(r"^BAIRRO\b", normalizar_texto(original)))
+                if len(pedacos) >= 2 and (lista_explicita or
+                                          (nomes and all(p in nomes for p in pedacos))):
+                    candidatos = [(p, p) for p in pedacos]
+        for bairro, origem in candidatos:
+            if bairro and bairro not in vistos:
+                vistos.add(bairro)
+                saida.append({"bairro": bairro, "parcial": parcial, "original": origem})
     return saida
 
 
-def _m8_unir_ativos(ativos_proximos, ativos_area):
-    """União com chave coordenada e identificador; evita marcadores duplicados."""
-    saida = {}
-    for ativo in [*ativos_proximos, *ativos_area]:
-        tipo = str(ativo.get("_tipo", ""))
-        identificador = str(ativo.get("ID_POCO") or ativo.get("ID_LOGGER") or
-                            ativo.get("IDENTIFICACAO_ATIVO", ""))
-        chave = (tipo, identificador, round(float(ativo["_lat"]), 6), round(float(ativo["_lon"]), 6))
-        saida[chave] = ativo
-    return list(saida.values())
+# ============================================================
+# GOOGLE SHEETS
+# ============================================================
 
-
-# O componente usa o próprio bundle WebGL distribuído pelo PyDeck.
-# A geometria final volta ao Python apenas na conclusão do desenho.
-_PAGINA_WEBGL = r"""<!doctype html>
-<html lang="pt-BR"><meta charset="utf-8">
-<style>
-*{box-sizing:border-box}body{margin:0;font:13px system-ui;color:#14334c;background:#e9eff3}
-#mapa,canvas{position:absolute;inset:0;width:100%;height:100%}
-nav,#painel,#info,#aviso,footer{position:absolute;z-index:2}
-nav{top:10px;left:10px;right:10px;display:flex;gap:5px;flex-wrap:wrap;pointer-events:none}
-button,#painel,#info,#aviso{background:white;color:inherit;border:1px solid #cbd9df;border-radius:7px;box-shadow:0 2px 6px #1938491f}
-button{padding:8px;font:600 12px system-ui;cursor:pointer;pointer-events:auto}
-button:hover,.on{color:white;background:#066d81}button:disabled{opacity:.55}
-#painel{right:9px;top:60px;padding:10px;max-height:65%;overflow:auto}
-label{display:block;padding:5px;cursor:pointer}input{accent-color:#087d8c;vertical-align:middle}
-#info{left:10px;bottom:50px;max-width:min(360px,94%);max-height:45%;overflow:auto;padding:12px;white-space:pre-wrap;overflow-wrap:anywhere}
-#aviso{bottom:20px;left:8px;padding:6px;max-width:95%}
-footer{bottom:0;right:0;background:#ffffffdf;font-size:11px;padding:1px 5px}
-a{color:inherit}
-</style>
-<div id="mapa"></div>
-<nav><button id="poly">Polígono</button><button id="rect">Retângulo</button>
-<button id="fim" hidden>Concluir</button><button id="undo" hidden>Desfazer</button>
-<button id="cancel" hidden>Cancelar</button><button id="zoomIn" aria-label="Aproximar">＋</button>
-<button id="zoomOut" aria-label="Afastar">−</button><button id="home">Enquadrar</button>
-<button id="layers">Camadas</button><button id="full">Tela cheia</button></nav>
-<div id="painel" hidden></div><div id="info" hidden></div><div id="aviso" hidden></div>
-<footer>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></footer>
-<script src="pydeck.js"></script><script>
-const $=id=>document.getElementById(id);
-const send=(type,args={})=>parent.postMessage({isStreamlitMessage:true,type:'streamlit:'+type,...args},'*');
-let mapa, camadas=[], foco, versao, modo='', vertices=[], cursor, fixo=false, base;
-const escolhas=new Map();
-function aviso(msg){$('aviso').textContent=msg;$('aviso').hidden=!msg}
-function contorno(p){
- const a=vertices[0];
- if(modo==='rect' && a && p)return [a,[p[0],a[1]],p,[a[0],p[1]],a];
- return p?[...vertices,p]:vertices;
-}
-function atualizar(){
- if(!mapa)return;
- const layers=[base,...camadas.filter(l=>escolhas.get(l.id))];
- if(vertices.length){
-   const path=contorno(cursor);
-   if(path.length>1)layers.push(new deck.PathLayer({id:'guia',data:[{path}],getPath:d=>d.path,getColor:[6,98,160],widthUnits:'pixels',getWidth:3}));
-   layers.push(new deck.ScatterplotLayer({id:'vertices',data:[...vertices],getPosition:d=>d,getRadius:5,radiusUnits:'pixels',getFillColor:[9,70,120]}));
- }
- mapa.setProps({layers});
-}
-function iniciar(tipo){
- modo=tipo;vertices=[];cursor=null;fixo=false;$('info').hidden=true;$('painel').hidden=true;
- for(const id of ['poly','rect'])$(id).classList.toggle('on',id===tipo);
- $('fim').hidden=tipo!=='poly';$('undo').hidden=!tipo;$('cancel').hidden=!tipo;
- aviso(tipo==='poly'?'Marque pelo menos três vértices e clique em Concluir.':tipo?'Clique em dois cantos opostos.':'');
- atualizar();
-}
-function concluir(anel){
- if(anel.length<4)return aviso('Marque pelo menos três vértices.');
- iniciar('');
- send('setComponentValue',{dataType:'json',value:{id:Date.now(),anel}});
-}
-function exibir(o){
- const el=$('info');el.hidden=!o;
- if(o){
-   el.textContent=(o.properties||o).ficha||'';
-   if(fixo){
-     const fechar=document.createElement('button');fechar.textContent='Fechar';
-     fechar.onclick=()=>{fixo=false;exibir(null)};el.prepend(fechar,document.createElement('br'));
-   }
- }
-}
-function clique(i){
- if(!modo){fixo=!!i.object;exibir(i.object);return}
- if(!i.coordinate)return;
- const p=i.coordinate.slice(0,2);
- if(modo==='rect'&&vertices.length)return concluir(contorno(p));
- vertices.push(p);cursor=null;atualizar();
-}
-// A seleção em tela usa a projeção da câmera, mesmo sobre pontos clicáveis.
-let origem=null;
-$('mapa').addEventListener('pointerdown',e=>{
- origem=modo && e.isPrimary && e.button===0?[e.clientX,e.clientY]:null;
-},true);
-$('mapa').addEventListener('pointerup',e=>{
- if(modo && origem && Math.hypot(e.clientX-origem[0],e.clientY-origem[1])<6){
-   const v=mapa.getViewports()[0];
-   clique({coordinate:v.unproject([e.clientX,e.clientY])});
- }
- origem=null;
-},true);
-function focar(view){mapa.setProps({initialViewState:{...view}})}
-function zoom(n){
- const v=mapa.getViewports()[0];
- focar({longitude:v.longitude,latitude:v.latitude,zoom:Math.min(20,Math.max(2,v.zoom+n))});
-}
-$('zoomIn').onclick=()=>zoom(1);$('zoomOut').onclick=()=>zoom(-1);$('home').onclick=()=>focar(foco);
-$('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{aviso('Tela cheia indisponível neste navegador.')}};
-$('layers').onclick=()=>{$('painel').hidden=!$('painel').hidden};
-$('poly').onclick=()=>iniciar('poly');$('rect').onclick=()=>iniciar('rect');
-$('cancel').onclick=()=>iniciar('');$('undo').onclick=()=>{vertices.pop();cursor=null;atualizar()};
-$('fim').onclick=()=>concluir([...vertices,vertices[0]]);
-window.onkeydown=e=>{if(e.key==='Escape')iniciar('')};
-let ultima=null;
-function render(args){
- if(ultima && ultima.versao===args.versao && ultima.mapa===args.mapa && JSON.stringify(ultima.bounds)===JSON.stringify(args.bounds))return;
- ultima=args;
- const spec=JSON.parse(args.mapa);
- foco=spec.initialViewState;
- if(args.bounds){
-   const v=new deck.WebMercatorViewport({width:Math.max(innerWidth,250),height:innerHeight}).fitBounds(args.bounds,{padding:44,maxZoom:18});
-   foco={latitude:v.latitude,longitude:v.longitude,zoom:v.zoom};
- }
- const converter=new deck.JSONConverter({configuration:{classes:deck}});
- $('painel').replaceChildren();
- camadas=spec.layers.map(({data,...props})=>{
-    const layer=converter.convert({...props,data:[]}).clone({data,visible:true});
-    if(!escolhas.has(layer.id))escolhas.set(layer.id,props.visible!==false);
-    const label=document.createElement('label'), box=document.createElement('input');
-    box.type='checkbox';box.checked=escolhas.get(layer.id);
-    box.onchange=()=>{escolhas.set(layer.id,box.checked);fixo=false;exibir(null);atualizar()};
-    label.append(box,document.createTextNode(' '+layer.id));$('painel').append(label);
-    return layer;
- });
- if(!mapa){
-    base=new deck.TileLayer({id:'ruas',data:'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-      minZoom:0,maxZoom:19,tileSize:256,pickable:false,
-      renderSubLayers:props=>{
-        const {west,south,east,north}=props.tile.bbox;
-        return new deck.BitmapLayer(props,{data:null,image:props.data,bounds:[west,south,east,north]});
-      }});
-    mapa=new deck.Deck({parent:$('mapa'),controller:{doubleClickZoom:false,dragRotate:false,touchRotate:false},
-      initialViewState:foco,onClick:i=>{if(!modo)clique(i)},getCursor:({isDragging,isHovering})=>modo?'crosshair':isDragging?'grabbing':isHovering?'pointer':'grab',
-      onHover:i=>{
-        if(modo){if(vertices.length && i.coordinate){cursor=i.coordinate.slice(0,2);atualizar()}}
-        else if(!fixo)exibir(i.object)
-      },onError:e=>{console.error(e);aviso('Falha ao carregar o mapa. Verifique a conexão e o suporte a WebGL.')}});
- }else if(versao!==args.versao)focar(foco);
- versao=args.versao;iniciar('');
-}
-window.addEventListener('message',e=>{
- if(e.source!==parent || e.data.type!=='streamlit:render')return;
- try{render(e.data.args)}catch(err){console.error(err);aviso('Falha na inicialização do PyDeck. Verifique o suporte a WebGL.')}
- send('setFrameHeight',{height:660});
-});
-send('componentReady',{apiVersion:1});send('setFrameHeight',{height:660});
-</script></html>"""
+def credenciais_leitura():
+    dados = st.secrets["gcp_json"]
+    return Credentials.from_service_account_info(
+        json.loads(dados) if isinstance(dados, str) else dict(dados),
+        scopes=["https://www.googleapis.com/auth/spreadsheets.readonly",
+                "https://www.googleapis.com/auth/drive.readonly"],
+    )
 
 
 @st.cache_resource(show_spinner=False)
-def _componente_pydeck(versao, pagina):
-    import streamlit.components.v1 as components
-    import shutil
-    pasta = Path(tempfile.mkdtemp(prefix="prisma_lab8_"))
-    bundle = Path(pdk.__file__).parent / "nbextension" / "static" / "index.js"
-    shutil.copyfile(bundle, pasta / "pydeck.js")
-    (pasta / "index.html").write_text(pagina, encoding="utf-8")
-    return components.declare_component("prisma_lab8_pydeck", path=str(pasta))
+def obter_cliente_google():
+    """Cliente compartilhado apenas para leitura/consulta e metadados."""
+    return gspread.authorize(credenciais_leitura())
 
 
-def _m8_mapa_unificado(clientes, ativos, raio, bairros, influencias, area,
-                        rede, cotas, exibir_rotulos=True, ponto_pesquisado=None,
-                        matriculas_area=None, foco_equipamentos=None, analise=None):
-    from shapely.geometry import mapping
-    from html import unescape
-    layers = []
-    pontos = _m8_normalizar_pontos(ponto_pesquisado)
 
-    def geometrias(nome, feicoes, cor, largura, transparencia):
-        if feicoes:
-            layers.append(pdk.Layer("GeoJsonLayer", id=nome,
-                data={"type":"FeatureCollection", "features":feicoes},
-                pickable=True, stroked=True, filled=True, get_fill_color=[*cor,transparencia],
-                get_line_color=cor, line_width_min_pixels=largura))
 
-    def feicao(geo, ficha):
-        return {"type":"Feature", "geometry":geo, "properties":{"ficha":ficha}}
+@st.cache_data(ttl=300, max_entries=2, show_spinner=False)
+def carregar_regionais_api_modulo5():
+    """Uma leitura leve e em cache do cadastro do Módulo 5 (não lê O.S.).
 
-    geometrias("Limites dos bairros", [feicao(mapping(b.get("geometria_mapa") or b["geometria"]),
-                str(b["nome"])) for b in bairros], [69,112,150], 1, 12)
-    geometrias("Áreas de influência", [feicao({"type":"Polygon",
-        "coordinates":[[[lon,lat] for lat,lon in anel] for anel in [z["contorno"],*z["buracos"]]]},
-        str(z["nome"])) for z in influencias], [128,74,163], 1.5, 14)
-    if area is not None:
-        geometrias("Área selecionada",[feicao(mapping(area),"Área selecionada")],[3,129,145],3,19)
-    if rede and rede.get("trechos"):
-        geometrias("Rede de água", [feicao(f["geometry"],"\n".join(
-            f"{k.replace('_',' ').capitalize()} · {unescape(str(v))}" for k,v in f["properties"].items()))
-            for f in rede["geojson"]["features"]], [0,100,211], 3, 0)
+    Se a consulta falhar, todas as concentrações ainda aparecem, sob
+    'Regional não cadastrada', sem afetar o restante do Farol.
+    """
+    try:
+        planilha = obter_cliente_google().open_by_key(PLANILHA_CADASTROS_COI)
+        aba = planilha.worksheet(ABA_MUNICIPIOS_REGIONAIS)
+        return mapa_regionais_de_linhas(aba.get_all_values()), ""
+    except Exception:
+        return {}, (
+            "Cadastro de regionais do Módulo 5 indisponível. "
+            "As concentrações API serão exibidas em 'Regional não cadastrada' "
+            "até a consulta ser restabelecida."
+        )
 
-    def ponto(lat,lon,texto,ficha,cor):
-        cota = _m8_formatar_cota(cotas.get((lat,lon)))
-        if cota:
-            ficha += f"\nCota da superfície · {cota}"
-        return dict(pos=[float(lon),float(lat)], texto=str(texto), ficha=ficha, cor=cor)
 
-    def marcadores(nome, dados, tamanho, rotular=False, mostrar=True):
-        if not dados:
+@st.cache_resource(show_spinner=False)
+def obter_planilha(spreadsheet_id):
+    planilha = obter_cliente_google().open_by_key(spreadsheet_id)
+
+    return planilha
+
+
+
+@st.cache_resource(ttl=600, show_spinner=False)
+def obter_aba_para_leitura(nome, spreadsheet_id):
+    """Reutiliza o objeto Worksheet; não lê toda a planilha para conferir cabeçalhos."""
+    planilha = obter_planilha(SPREADSHEET_ID)
+    if planilha.id != SPREADSHEET_ID:
+        raise PermissionError("A planilha conectada não é a planilha autorizada do Farol.")
+    return planilha.worksheet(nome)
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def carregar_aba(nome, cabecalho, spreadsheet_id=None):
+    aba = obter_aba_para_leitura(nome, spreadsheet_id or SPREADSHEET_ID)
+    # Preserva as vírgulas decimais das coordenadas (ex.: -5,18817).
+    # A conversão automática do gspread interpreta a vírgula como milhar
+    # e transforma -5,18817 em -518817, invalidando os marcadores.
+    registros = aba.get_all_records(numericise_ignore=["all"])
+    if not registros:
+        return pd.DataFrame(columns=cabecalho)
+    return pd.DataFrame(registros)
+
+
+from cadastro_equipamentos import carregar as carregar_equipamentos
+
+
+def invalidar_cache():
+    carregar_aba.clear()
+    criar_concentracoes.clear()
+    resumir_acionamentos_farol.clear()
+    pontos_proximos_concentracoes.clear()
+    eventos_georreferenciados.clear()
+    filtrar_ativos_proximos.clear()
+
+
+
+def interpretar_registros_atualizacao(linhas):
+    """Lê metadados novos e legados sem atribuir autor retroativamente."""
+    if not linhas:
+        return {}
+    cabecalho = [str(c).strip().upper() for c in linhas[0]]
+    if cabecalho[:2] != CABECALHO_ATUALIZACOES[:2]:
+        return {}
+    pos_autor = (
+        cabecalho.index("ATUALIZADO_POR")
+        if "ATUALIZADO_POR" in cabecalho else None
+    )
+    registros = {}
+    for linha in linhas[1:]:
+        if len(linha) < 2:
+            continue
+        tipo = str(linha[0]).strip().upper()
+        if tipo not in {"PONTOS", "EVENTOS"}:
+            continue
+        data_hora = str(linha[1]).strip()
+        if not data_hora:
+            continue
+        autor = (
+            str(linha[pos_autor]).strip()
+            if pos_autor is not None and len(linha) > pos_autor else ""
+        )
+        registros[tipo] = {
+            "atualizado_em": data_hora,
+            "atualizado_por": autor or "Responsável não registrado",
+        }
+    return registros
+
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def carregar_datas_atualizacao():
+    """Consulta só a aba auxiliar, sem ler a base operacional de O.S./eventos."""
+    try:
+        aba = obter_planilha(SPREADSHEET_ID).worksheet(NOME_ABA_ATUALIZACOES)
+        linhas = aba.get_all_values()
+    except gspread.WorksheetNotFound:
+        return {}
+    except Exception:
+        return {}
+    return interpretar_registros_atualizacao(linhas)
+
+
+
+def exibir_atualizacoes_abaixo_mapa():
+    registros = carregar_datas_atualizacao()
+    def resumo(tipo, titulo):
+        item = registros.get(tipo) or {}
+        hora = html_escape(str(item.get("atualizado_em") or "Sem importação registrada"))
+        autor = html_escape(
+            str(item.get("atualizado_por") or "Responsável não registrado")
+        )
+        return (
+            f"<span>{titulo} — Atualizado em {hora} "
+            f"· Por: {autor}</span>"
+        )
+    st.markdown(
+        '<div style="display:flex;flex-wrap:wrap;gap:8px 26px;margin:4px 0 14px;'
+        'font-size:13px;font-weight:600;color:#1558b0;">'
+        + resumo("PONTOS", "O.S.")
+        + resumo("EVENTOS", "Eventos")
+        + '</div>',
+        unsafe_allow_html=True,
+    )
+
+
+
+def data_os_historico(valor):
+    """Lê Dt. Emissão sem descartar datas sem hora; não inventa datas ausentes."""
+    if isinstance(valor, (datetime, date, pd.Timestamp)):
+        try:
+            return pd.Timestamp(valor).date()
+        except (ValueError, TypeError):
+            return None
+    texto = str(valor or "").strip()
+    if not texto or texto.lower() in {"nan", "none", "nat", "-"}:
+        return None
+    for formato in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y",
+                    "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(texto, formato).date()
+        except ValueError:
+            continue
+    try:
+        valor_data = pd.to_datetime(texto, dayfirst=True, errors="coerce")
+        return valor_data.date() if pd.notna(valor_data) else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def janela_historico_v2(hoje=None):
+    hoje = hoje or datetime.now(FUSO_FAROL).date()
+    return hoje - timedelta(days=DIAS_HISTORICO_V2 - 1), hoje
+
+
+
+def filtrar_pontos_historico_v2(df, inicio, fim):
+    if df.empty:
+        return df.copy()
+    datas = df["Dt. Emissão"].map(data_os_historico)
+    return df.loc[datas.map(lambda d: d is not None and inicio <= d <= fim)].copy()
+
+
+
+def chave_ponto(row):
+    os_num = normalizar_texto(row.get("Nº da O.S", ""))
+    if os_num:
+        return f"OS:{os_num}"
+    return "HASH:" + slug_hash(*[row.get(c, "") for c in CABECALHO_PONTOS])
+
+
+@st.cache_data(ttl=45, show_spinner=False, max_entries=2)
+def carregar_correcoes_coordenadas_os():
+    """Correções manuais em aba independente: leitura, sem criar aba na consulta."""
+    try:
+        aba = obter_planilha(SPREADSHEET_ID).worksheet(NOME_ABA_CORRECOES_OS)
+    except gspread.WorksheetNotFound:
+        return {}
+    return interpretar_historico(aba.get_all_values())
+
+
+def preparar_visualizacao_pontos(df):
+    """Aplica correções somente em memória, preservando a aba PONTOS."""
+    return aplicar_correcoes(
+        df, carregar_correcoes_coordenadas_os(), chave_ponto
+    )
+
+
+
+def filtrar_servicos_farol(pontos):
+    """Restringe apenas a leitura do M3. A aba PONTOS permanece completa."""
+    if "Serviço Executado" not in pontos:
+        return pontos.iloc[:0].copy()
+    # Aceita o código numérico e o formato Código/Descrição da base de atividades.
+    # Extrai o primeiro código inteiro para não aceitar referências na descrição.
+    servicos = pontos["Serviço Executado"].astype("string[python]")
+    codigos = servicos.str.extract(r"(?<!\w)(\d{6})(?!\w|[.,]\d*[1-9])", expand=False)
+    return pontos.loc[codigos.isin(("146003", "146008"))].copy()
+
+
+
+@st.cache_data(show_spinner=False)
+def carregar_kmz_bytes(kmz_bytes):
+    with zipfile.ZipFile(io.BytesIO(kmz_bytes)) as z:
+        nomes_kml = [n for n in z.namelist() if n.lower().endswith(".kml")]
+        if not nomes_kml:
+            raise ValueError("O KMZ não contém arquivo KML.")
+        data = z.read(nomes_kml[0])
+    return carregar_kml_bytes(data)
+
+
+@st.cache_data(show_spinner=False)
+def carregar_kml_bytes(kml_bytes):
+    ns = {"k": "http://www.opengis.net/kml/2.2"}
+    raiz = ET.fromstring(kml_bytes)
+    bairros = []
+
+    for placemark in raiz.findall(".//k:Placemark", ns):
+        nome_el = placemark.find("k:name", ns)
+        nome = nome_el.text.strip() if nome_el is not None and nome_el.text else ""
+        if not nome:
+            continue
+
+        poligonos = []
+        for poly in placemark.findall(".//k:Polygon", ns):
+            outer = poly.find("k:outerBoundaryIs/k:LinearRing/k:coordinates", ns)
+            if outer is None or not outer.text:
+                continue
+            coords = []
+            for item in outer.text.strip().split():
+                partes = item.split(",")
+                if len(partes) >= 2:
+                    try:
+                        lon = float(partes[0])
+                        lat = float(partes[1])
+                        coords.append((lat, lon))
+                    except ValueError:
+                        pass
+            if len(coords) >= 3:
+                poligonos.append(coords)
+
+        if poligonos:
+            bairros.append({
+                "nome": nome,
+                "nome_normalizado": limpar_nome_bairro(nome),
+                "poligonos": poligonos,
+            })
+
+    return bairros
+
+
+
+def normalizar_municipio(valor):
+    """Usa a mesma chave para Cidade da planilha e nome do arquivo KMZ."""
+    return re.sub(r"[^A-Z0-9]", "", normalizar_texto(valor))
+
+
+def unidade_da_cidade_farol(valor, bairro=""):
+    """Define unidade operacional da O.S., considerando exceções rurais.
+
+    O município geográfico permanece inalterado (Teresina); Chapadinha Sul
+    responde à API / regional Meio Norte, não à unidade urbana THE.
+    """
+    return unidade_operacional_os(valor, bairro)
+
+
+def carregar_gpkg(caminho):
+    """Lê TODAS as geometrias poligonais do GPKG, sem exigir nome de bairro.
+
+    As coordenadas são a fonte de verdade. Os atributos são opcionais e
+    servem para nomear a feição e relacioná-la a eventos quando disponíveis.
+    Preserva anéis internos (furos) e converte o SRC original para WGS84.
+    """
+    registros = []
+    with sqlite3.connect(f"file:{caminho}?mode=ro", uri=True) as conexao:
+        camadas = conexao.execute(
+            "SELECT table_name, srs_id FROM gpkg_contents WHERE data_type='features'"
+        ).fetchall()
+        for tabela, srs_id in camadas:
+            info = conexao.execute(
+                "SELECT column_name, srs_id FROM gpkg_geometry_columns WHERE table_name=?",
+                (tabela,),
+            ).fetchone()
+            if not info:
+                continue
+            campo_geometria, srs_geom = info
+            quoted = lambda x: '"' + x.replace('"', '""') + '"'
+            nomes = [
+                r[1] for r in conexao.execute(f"PRAGMA table_info({quoted(tabela)})")
+            ]
+            campos = {normalizar_cabecalho(c): c for c in nomes}
+            campo_bairro = next(
+                (campos[k] for k in ("NMBAIRRO", "NOMEBAIRRO", "BAIRRO", "NOME")
+                 if k in campos), None,
+            )
+            # No GPKG, NM_BAIRRO pode identificar o bairro principal,
+            # enquanto name/NM_SUBAREA descrevem uma subárea desenhada
+            # posteriormente. Priorizar só NM_BAIRRO torna a subárea invisível.
+            campo_subarea = next(
+                (campos[k] for k in (
+                    "NMSUBAREA", "NOMESUBAREA", "SUBAREA",
+                    "NOMESUBREGIAO", "SUBREGIAO",
+                    "NAME", "NOMELOCALIDADE", "LOCALIDADE",
+                ) if k in campos and campos[k] != campo_bairro), None,
+            )
+            campo_nome_aux = next(
+                (campos[k] for k in ("NAME", "LOCALIDADE", "NOMELOCALIDADE")
+                 if k in campos and campos[k] not in (campo_bairro, campo_subarea)), None,
+            )
+            campo_mun = next(
+                (campos[k] for k in ("NMMUN", "MUNICIPIO", "NOMEMUNICIPIO", "CIDADE", "NMRGI")
+                 if k in campos), None,
+            )
+            src_id = srs_geom or srs_id
+            linha_srs = conexao.execute(
+                "SELECT organization, organization_coordsys_id, definition "
+                "FROM gpkg_spatial_ref_sys WHERE srs_id=?", (src_id,),
+            ).fetchone()
+            if not linha_srs:
+                continue
+            org, cod, definicao = linha_srs
+            try:
+                origem = CRS.from_user_input(f"{org}:{cod}") if org and cod else CRS.from_wkt(definicao)
+            except Exception:
+                origem = CRS.from_wkt(definicao)
+            conversor = None if origem.equals(CRS.from_epsg(4326)) else Transformer.from_crs(
+                origem, 4326, always_xy=True
+            )
+            # Não descartar a camada quando não há campo de nome:
+            # a geometria pode ser desenhada normalmente.
+            colunas = [campo_geometria]
+            for campo in (campo_bairro, campo_subarea, campo_nome_aux, campo_mun):
+                if campo and campo not in colunas:
+                    colunas.append(campo)
+            consulta = f"SELECT {', '.join(quoted(c) for c in colunas)} FROM {quoted(tabela)}"
+            for numero_feicao, row in enumerate(conexao.execute(consulta), start=1):
+                atributos = dict(zip(colunas, row))
+                bruto = atributos.get(campo_geometria)
+                if not bruto:
+                    continue
+                try:
+                    bruto = bytes(bruto)
+                    if len(bruto) < 8 or bruto[:2] != b"GP":
+                        continue
+                    envelope = (bruto[3] >> 1) & 7
+                    tamanhos = {0: 0, 1: 32, 2: 48, 3: 48, 4: 64}
+                    if envelope not in tamanhos:
+                        continue
+                    geometria = wkb.loads(bruto[8 + tamanhos[envelope]:])
+                    if conversor:
+                        geometria = transformar_geometria(conversor.transform, geometria)
+                    if geometria.is_empty:
+                        continue
+                    if geometria.geom_type == "Polygon":
+                        partes = [geometria]
+                    elif geometria.geom_type == "MultiPolygon":
+                        partes = list(geometria.geoms)
+                    else:
+                        continue
+                    poligonos, aneis_por_poligono = [], []
+                    for parte in partes:
+                        exterior = [(float(y), float(x)) for x, y in parte.exterior.coords]
+                        if len(exterior) < 4 or not all(
+                            math.isfinite(lat) and math.isfinite(lon)
+                            and -90 <= lat <= 90 and -180 <= lon <= 180
+                            for lat, lon in exterior
+                        ):
+                            continue
+                        aneis = [exterior]
+                        for interno in parte.interiors:
+                            furo = [(float(y), float(x)) for x, y in interno.coords]
+                            if len(furo) >= 4:
+                                aneis.append(furo)
+                        poligonos.append(exterior)
+                        aneis_por_poligono.append(aneis)
+                except (ValueError, TypeError, OverflowError, AttributeError):
+                    # Uma feição malformada não impede a leitura das demais.
+                    continue
+                if not poligonos:
+                    continue
+
+                def nome_valido(valor):
+                    texto = str(valor or "").strip()
+                    return "" if texto.upper() in {
+                        "", "NAN", "NONE", "NULL", "NOVO ELEMENTO", "NEW FEATURE"
+                    } else texto
+
+                nome_bairro = nome_valido(atributos.get(campo_bairro)) if campo_bairro else ""
+                nome_subarea = nome_valido(atributos.get(campo_subarea)) if campo_subarea else ""
+                nome_auxiliar = nome_valido(atributos.get(campo_nome_aux)) if campo_nome_aux else ""
+                # O nome específico prevalece sobre o bairro de origem; ambos
+                # continuam pesquisáveis, inclusive em eventos já cadastrados.
+                nome_real = nome_subarea or nome_bairro or nome_auxiliar
+                nomes_alternativos = list(dict.fromkeys(
+                    nome for nome in (nome_bairro, nome_subarea, nome_auxiliar)
+                    if nome and limpar_nome_bairro(nome)
+                ))
+                subarea_explicita = bool(
+                    nome_subarea
+                    and (
+                        campo_subarea and normalizar_cabecalho(campo_subarea) in {
+                            "NMSUBAREA", "NOMESUBAREA", "SUBAREA",
+                            "NOMESUBREGIAO", "SUBREGIAO"
+                        }
+                        or nome_bairro and
+                        limpar_nome_bairro(nome_subarea) != limpar_nome_bairro(nome_bairro)
+                    )
+                )
+                rotulo = nome_real or f"Área sem nome ({tabela} #{numero_feicao})"
+                municipio_atributo = atributos.get(campo_mun) if campo_mun else ""
+                municipio = municipio_atributo or nome_municipio_arquivo(caminho)
+                registros.append({
+                    "nome": rotulo,
+                    "nome_normalizado": limpar_nome_bairro(nome_real) if nome_real else "",
+                    "nomes_alternativos": nomes_alternativos,
+                    "tipo_area": (
+                        "Povoado / Localidade rural"
+                        if chapadinha_sul_api(municipio, nome_real)
+                        else "Subárea" if subarea_explicita else "Bairro"
+                    ),
+                    "sem_nome": not bool(nome_real),
+                    "municipio": normalizar_municipio(municipio),
+                    "poligonos": poligonos,
+                    "aneis_por_poligono": aneis_por_poligono,
+                })
+    return registros
+
+def nome_municipio_arquivo(caminho):
+    nome = os.path.splitext(os.path.basename(caminho))[0]
+    nome = re.sub(r"^(?:NM_MUN|NM_RGI)[_\s-]*", "", nome, flags=re.I)
+    # Também permite "SUBAREAS_Teresina.gpkg" e nomes equivalentes.
+    # Se o arquivo possuir NM_MUN, o atributo específico prevalece.
+    if re.search(r"(?i)(?:^|[_\s-])TERESINA(?:$|[_\s-])", nome):
+        return "TERESINA"
+    if re.search(r"(?i)(?:^|[_\s-])TIMON(?:$|[_\s-])", nome):
+        return "TIMON"
+    return nome
+
+
+def preparar_poligonos_para_mapa(registros, tolerancia=0.00007):
+    """Simplifica as geometrias apenas para desenhar, preservando todos os anéis.
+
+    Os polígonos e furos ORIGINAIS permanecem disponíveis para os cruzamentos
+    espaciais. A geometria não depende da presença de atributos cadastrais.
+    """
+    from shapely.geometry import Polygon
+
+    for bairro in registros:
+        visuais, aneis_visuais = [], []
+        origem = bairro.get("aneis_por_poligono") or [
+            [coords] for coords in bairro.get("poligonos", [])
+        ]
+        for aneis in origem:
+            if not aneis or len(aneis[0]) < 4:
+                continue
+            atual = aneis
+            if len(aneis[0]) >= 25:
+                try:
+                    geom = Polygon(
+                        [(lon, lat) for lat, lon in aneis[0]],
+                        holes=[
+                            [(lon, lat) for lat, lon in furo]
+                            for furo in aneis[1:]
+                        ],
+                    )
+                    simplificado = geom.simplify(tolerancia, preserve_topology=True)
+                    if not simplificado.is_empty and simplificado.geom_type == "Polygon":
+                        novos = [
+                            [(float(lat), float(lon)) for lon, lat in simplificado.exterior.coords]
+                        ]
+                        novos.extend(
+                            [(float(lat), float(lon)) for lon, lat in ring.coords]
+                            for ring in simplificado.interiors
+                        )
+                        if len(novos[0]) >= 4:
+                            atual = novos
+                except (ValueError, TypeError):
+                    pass
+            visuais.append(atual[0])
+            aneis_visuais.append(atual)
+        bairro["poligonos_mapa"] = visuais
+        bairro["aneis_mapa"] = aneis_visuais
+    return registros
+
+@st.cache_data(show_spinner=False, ttl=300)
+def carregar_geometrias_municipais(arquivos_assinados):
+    """Carrega GeoPackage, KMZ e KML por município, sem impedir uso do mapa em caso de erro."""
+    todos = []
+    for caminho, _tamanho, _mtime in arquivos_assinados:
+        extensao = os.path.splitext(caminho)[1].lower()
+        municipio = normalizar_municipio(nome_municipio_arquivo(caminho))
+        try:
+            if extensao == ".gpkg":
+                registros = carregar_gpkg(caminho)
+            elif extensao in (".kmz", ".kml"):
+                with open(caminho, "rb") as arquivo:
+                    dados = arquivo.read()
+                registros = carregar_kmz_bytes(dados) if extensao == ".kmz" else carregar_kml_bytes(dados)
+                registros = [{**bairro, "municipio": municipio} for bairro in registros]
+            else:
+                continue
+            todos.extend(preparar_poligonos_para_mapa(registros))
+        except Exception:
+            # Não exibe avisos de arquivos sem cobertura, mantendo os eventos na planilha.
+            continue
+    return todos
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def descobrir_kmz():
+    """Compatibilidade com nome antigo; descobre KMZ, KML e GPKG da pasta."""
+    arquivos = []
+    if os.path.isdir(DIRETORIO_KMZ):
+        for nome in sorted(os.listdir(DIRETORIO_KMZ)):
+            if nome.lower().endswith((".gpkg", ".kmz", ".kml")):
+                caminho = os.path.join(DIRETORIO_KMZ, nome)
+                if os.path.isfile(caminho):
+                    arquivos.append(caminho)
+    # Carrega TODOS os GPKG, inclusive complementos de subáreas, e não
+    # apenas o primeiro GPKG de cada município. Evita duplicar o KMZ/KML
+    # antigo quando o município já dispõe de GPKG.
+    geopackages = [a for a in arquivos if a.lower().endswith(".gpkg")]
+    municipios_gpkg = {
+        normalizar_municipio(nome_municipio_arquivo(a)) for a in geopackages
+    }
+    escolhidos = list(geopackages)
+    legados = {}
+    for caminho in arquivos:
+        if caminho.lower().endswith(".gpkg"):
+            continue
+        municipio = normalizar_municipio(nome_municipio_arquivo(caminho))
+        if not municipio or municipio in municipios_gpkg:
+            continue
+        if municipio not in legados or caminho.lower().endswith(".kmz"):
+            legados[municipio] = caminho
+    escolhidos.extend(legados.values())
+    if (os.path.isfile(ARQUIVO_KMZ_PADRAO)
+            and "TERESINA" not in municipios_gpkg
+            and "TERESINA" not in legados):
+        escolhidos.append(ARQUIVO_KMZ_PADRAO)
+    assinaturas = []
+    for caminho in escolhidos:
+        try:
+            info = os.stat(caminho)
+            assinaturas.append((caminho, info.st_size, info.st_mtime_ns))
+        except OSError:
+            continue
+    # Recalcula a chave de cada feição inclusive se o GeoPackage/KMZ tiver
+    # sido recuperado de um cache criado antes da normalização do prefixo.
+    # `nome` permanece intacto para rótulos e pop-ups do mapa.
+    geometrias = carregar_geometrias_municipais(tuple(assinaturas))
+    for bairro in geometrias:
+        bairro["nome_normalizado"] = limpar_nome_bairro(
+            bairro.get("nome") or bairro.get("nome_normalizado", "")
+        )
+    return geometrias
+
+
+def ponto_em_poligono(lat, lon, poligono):
+    # Ray casting. poligono: [(lat, lon), ...]
+    dentro = False
+    x = lon
+    y = lat
+    n = len(poligono)
+    j = n - 1
+    for i in range(n):
+        yi, xi = poligono[i]
+        yj, xj = poligono[j]
+        cruza = ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-15) + xi)
+        if cruza:
+            dentro = not dentro
+        j = i
+    return dentro
+
+
+def ponto_em_bairro(lat, lon, bairro):
+    aneis_por_poligono = bairro.get("aneis_por_poligono") or [
+        [p] for p in bairro["poligonos"]
+    ]
+    for aneis in aneis_por_poligono:
+        if (ponto_em_poligono(lat, lon, aneis[0])
+                and not any(ponto_em_poligono(lat, lon, furo) for furo in aneis[1:])):
+            return True
+    return False
+
+
+def identificar_bairro_por_ponto(lat, lon, bairros):
+    if lat is None or lon is None:
+        return ""
+    for bairro in bairros:
+        if not bairro.get("sem_nome") and ponto_em_bairro(lat, lon, bairro):
+            return bairro["nome_normalizado"]
+    return ""
+
+
+# ============================================================
+# CONCENTRAÇÕES / ANÁLISE ESPACIAL
+# ============================================================
+
+# Contrato da tabela de concentrações, inclusive quando nenhum grupo atende
+# ao mínimo de O.S. Evita KeyError em mapas, seleção e relatórios.
+CABECALHO_CONCENTRACOES = [
+    "ID_CONCENTRACAO", "GRUPO", "LATITUDE", "LONGITUDE",
+    "QTD_OS", "QTD_MATRICULAS", "BAIRROS",
+]
+
+@st.cache_data(ttl=180, show_spinner=False, max_entries=12)
+def criar_concentracoes(df_pontos, raio_m=RAIO_CONCENTRACAO_PADRAO, minimo_os=MINIMO_OS_CONCENTRACAO_PADRAO):
+    # Também protege o cálculo de alertas, que recebe a base completa.
+    df = filtrar_servicos_farol(df_pontos)
+    df["_lat"] = df["Latitude"].map(parse_float)
+    df["_lon"] = df["Longitude"].map(parse_float)
+    df = df.dropna(subset=["_lat", "_lon"]).reset_index(drop=True)
+    if df.empty:
+        # Há O.S. no período, mas nenhuma coordenada utilizável.
+        # Mesmo sem registros, ambas as tabelas precisam manter seu esquema.
+        df["_grupo"] = pd.Series(dtype="int64")
+        return pd.DataFrame(columns=CABECALHO_CONCENTRACOES), df
+    # Não agrupa pontos de unidades diferentes (THE / API / TIM).
+    # Preserva a lógica de proximidade entre municípios da mesma unidade.
+    unidades_os = [
+        unidade_da_cidade_farol(cidade, bairro)
+        for cidade, bairro in zip(df["Cidade"], df["Bairro"])
+    ]
+
+    # Grade geográfica para evitar comparação de todos contra todos.
+    lat_step = raio_m / 111320.0
+    lon_step = raio_m / (111320.0 * max(0.2, math.cos(math.radians(float(df["_lat"].mean())))))
+
+    buckets = {}
+    for idx, r in df.iterrows():
+        cell = (int(math.floor(r["_lat"] / lat_step)), int(math.floor(r["_lon"] / lon_step)))
+        buckets.setdefault(cell, []).append(idx)
+
+    parent = list(range(len(df)))
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    for cell, indices in buckets.items():
+        cx, cy = cell
+        candidatos = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                candidatos.extend(buckets.get((cx + dx, cy + dy), []))
+        for i in indices:
+            for j in candidatos:
+                if j <= i or unidades_os[i] != unidades_os[j]:
+                    continue
+                d = distancia_metros(df.at[i, "_lat"], df.at[i, "_lon"], df.at[j, "_lat"], df.at[j, "_lon"])
+                if d is not None and d <= raio_m:
+                    union(i, j)
+
+    df["_grupo"] = [find(i) for i in range(len(df))]
+    contagens = df.groupby("_grupo").size()
+    grupos_validos = contagens[contagens >= minimo_os].index.tolist()
+    df = df[df["_grupo"].isin(grupos_validos)].copy()
+
+    if df.empty:
+        # Coordenadas válidas, mas nenhum grupo atingiu minimo_os.
+        # Retornar colunas conhecidas para que a interface não falhe.
+        return pd.DataFrame(columns=CABECALHO_CONCENTRACOES), df
+
+    concentracoes = []
+    for grupo, bloco in df.groupby("_grupo"):
+        lat = bloco["_lat"].mean()
+        lon = bloco["_lon"].mean()
+        os_count = len(bloco)
+        matriculas = bloco["Matrícula"].replace("", pd.NA).dropna().nunique()
+        bairros = sorted({limpar_nome_bairro(x) for x in bloco["Bairro"] if str(x).strip()})
+        concentracoes.append({
+            "ID_CONCENTRACAO": f"C{len(concentracoes) + 1:03d}",
+            "GRUPO": grupo,
+            "LATITUDE": lat,
+            "LONGITUDE": lon,
+            "QTD_OS": os_count,
+            "QTD_MATRICULAS": matriculas,
+            "BAIRROS": ", ".join(bairros),
+        })
+
+    cdf = (pd.DataFrame(concentracoes, columns=CABECALHO_CONCENTRACOES)
+           .sort_values(["QTD_OS", "QTD_MATRICULAS"], ascending=False)
+           .reset_index(drop=True))
+    # Numeração independente THE / API / TIM. O GRUPO é preservado para
+    # vínculos das O.S., eventos, ativos e acompanhamentos já existentes.
+    contador = {"THE": 0, "API": 0, "TIM": 0}
+    novos_ids = []
+    for _, concentracao in cdf.iterrows():
+        grupo = df[df["_grupo"] == concentracao["GRUPO"]]
+        cidade = str(grupo.iloc[0].get("Cidade", "")) if not grupo.empty else ""
+        bairro = str(grupo.iloc[0].get("Bairro", "")) if not grupo.empty else ""
+        abrangencia = unidade_da_cidade_farol(cidade, bairro)
+        contador[abrangencia] += 1
+        novos_ids.append(f"{abrangencia} C{contador[abrangencia]:03d}")
+    cdf["ID_CONCENTRACAO"] = novos_ids
+    return cdf, df
+
+
+def _indice_espacial_ativos(df, tamanho_celula=0.01):
+    """Grade espacial simples, sem dependências adicionais.
+
+    Retém posições por índice posicional para preservar a ordem e índices repetidos.
+    """
+    grade = {}
+    registros = list(df.to_dict("records"))
+    for pos, r in enumerate(registros):
+        lat = normalizar_coordenada(r.get("LATITUDE"), "lat")
+        lon = normalizar_coordenada(r.get("LONGITUDE"), "lon")
+        if lat is None or lon is None:
+            continue
+        celula = (math.floor(lat / tamanho_celula), math.floor(lon / tamanho_celula))
+        grade.setdefault(celula, []).append((pos, lat, lon))
+    return grade, registros
+
+
+def _candidatos_no_raio(grade, lat, lon, raio_m, tamanho_celula=0.01):
+    """Busca por caixa conservadora; a decisão final usa Haversine original."""
+    if lat is None or lon is None or raio_m < 0:
+        return []
+    # A margem é deliberadamente conservadora para evitar falsos negativos.
+    delta_lat = raio_m / 110000.0 + 1e-9
+    limite_lat = min(89.999999, abs(lat) + delta_lat)
+    cos_min = max(0.000001, math.cos(math.radians(limite_lat)))
+    delta_lon = raio_m / (110000.0 * cos_min) + 1e-9
+    x0 = math.floor((lat - delta_lat) / tamanho_celula)
+    x1 = math.floor((lat + delta_lat) / tamanho_celula)
+    y0 = math.floor((lon - delta_lon) / tamanho_celula)
+    y1 = math.floor((lon + delta_lon) / tamanho_celula)
+    candidatos = []
+    for x in range(x0, x1 + 1):
+        for y in range(y0, y1 + 1):
+            for pos, alat, alon in grade.get((x, y), ()):
+                d = distancia_metros(lat, lon, alat, alon)
+                if d is not None and d <= raio_m:
+                    candidatos.append((pos, d))
+    candidatos.sort(key=lambda item: item[0])
+    return candidatos
+
+
+def ativos_proximos_os(df_ativos, latitude, longitude, raio_m):
+    """Seleciona equipamentos pela distância REAL à O.S. (independente de concentrações)."""
+    vazios = df_ativos.iloc[0:0].copy()
+    vazios["_DISTANCIA_M"] = pd.Series(dtype="float64")
+    if df_ativos.empty or latitude is None or longitude is None:
+        return vazios
+    grade, _ = _indice_espacial_ativos(df_ativos)
+    encontrados = _candidatos_no_raio(grade, latitude, longitude, float(raio_m))
+    if not encontrados:
+        return vazios
+    selecionados = df_ativos.iloc[[pos for pos, _ in encontrados]].copy()
+    selecionados["_DISTANCIA_M"] = [round(dist, 1) for _, dist in encontrados]
+    return selecionados.sort_values("_DISTANCIA_M", kind="stable")
+
+
+def ordens_proximas_os(df_pontos, latitude, longitude, raio_m):
+    """O.S. exibidas no detalhe; NÃO cria concentração nem altera seus critérios."""
+    if df_pontos.empty:
+        return df_pontos.iloc[0:0].copy()
+    lat = pd.to_numeric(df_pontos["Latitude"], errors="coerce").to_numpy(dtype=float)
+    lon = pd.to_numeric(df_pontos["Longitude"], errors="coerce").to_numpy(dtype=float)
+    lat_ref, lon_ref = math.radians(latitude), math.radians(longitude)
+    delta_lat = np.radians(lat) - lat_ref
+    delta_lon = np.radians(lon) - lon_ref
+    h = (np.sin(delta_lat / 2) ** 2
+         + math.cos(lat_ref) * np.cos(np.radians(lat)) * np.sin(delta_lon / 2) ** 2)
+    distancia = 2 * 6371000.0 * np.arcsin(np.sqrt(np.clip(h, 0, 1)))
+    mascara = np.isfinite(distancia) & (distancia <= float(raio_m))
+    return df_pontos.iloc[np.flatnonzero(mascara)].copy()
+
+
+def localizar_os_por_chave(df_pontos, chave):
+    """Resolve a seleção na data consultada, evitando usar O.S. de outra data."""
+    if not chave or df_pontos.empty:
+        return None
+    for registro in df_pontos.to_dict("records"):
+        if chave_ponto(registro) == chave:
+            return registro
+    return None
+
+
+
+def localizar_os_clicada_panorama(estado, df_pontos, tolerancia_m=8):
+    """Identifica um marcador de O.S. clicado, sem confundir pontos distantes.
+
+    Usa o tooltip quando disponível no streamlit-folium; mantém fallback espacial
+    porque instalações antigas podem devolver somente last_object_clicked.
+    """
+    clique = (estado or {}).get("last_object_clicked")
+    if not isinstance(clique, dict) or df_pontos.empty:
+        return None
+    latitude = parse_float(clique.get("lat"))
+    longitude = parse_float(clique.get("lng"))
+    if latitude is None or longitude is None:
+        return None
+    tooltip = str((estado or {}).get("last_object_clicked_tooltip") or "")
+    melhor = None
+    melhor_criterio = (2, float("inf"))
+    for registro in df_pontos.to_dict("records"):
+        lat = normalizar_coordenada(registro.get("Latitude"), "lat")
+        lon = normalizar_coordenada(registro.get("Longitude"), "lon")
+        if lat is None or lon is None:
+            continue
+        distancia = distancia_metros(latitude, longitude, lat, lon)
+        if distancia is None or distancia > tolerancia_m:
+            continue
+        etiqueta = f"O.S. {str(registro.get('Nº da O.S', '')).strip()} — selecionar"
+        criterio = (0 if tooltip == etiqueta else 1, distancia)
+        if criterio < melhor_criterio:
+            melhor, melhor_criterio = registro, criterio
+    return melhor
+
+
+@st.cache_data(ttl=180, show_spinner=False, max_entries=12)
+def pontos_proximos_concentracoes(concentracoes, df_pocos, df_loggers, raio=RAIO_OPERACIONAL_PADRAO):
+    registros = []
+    grade_pocos, pocos = _indice_espacial_ativos(df_pocos)
+    grade_loggers, loggers = _indice_espacial_ativos(df_loggers)
+    for _, c in concentracoes.iterrows():
+        lat = normalizar_coordenada(c.get("LATITUDE"), "lat")
+        lon = normalizar_coordenada(c.get("LONGITUDE"), "lon")
+        for grade, ativos, tipo, nome_coluna in (
+            (grade_pocos, pocos, "Poço / Ativo", "NOME_POCO"),
+            (grade_loggers, loggers, "Logger", "ENDERECO"),
+        ):
+            for pos, d in _candidatos_no_raio(grade, lat, lon, raio):
+                p = ativos[pos]
+                registros.append({
+                    "Concentração": c["ID_CONCENTRACAO"],
+                    "Tipo": tipo,
+                    "Identificação": p.get("IDENTIFICACAO_ATIVO", ""),
+                    "ID Logger": p.get("ID_LOGGER", "") if tipo == "Logger" else "",
+                    "Nome": p.get(nome_coluna, ""),
+                    "Município": p.get("MUNICIPIO", ""),
+                    "Distância (m)": round(d, 1),
+                    "Distância": distancia_formatada(d),
+                })
+    return pd.DataFrame(registros)
+
+
+def relacionar_eventos_pontos(df_eventos, df_pontos, bairros):
+    """Contabiliza cada O.S. uma vez por evento, respeitando polígonos sobrepostos.
+
+    Primeiro usa geometria da área informada; se ela NÃO tiver polígono,
+    tenta bairro cadastrado e nome completo da localidade no Endereço.
+    Esta tela conserva a contagem territorial (sem filtro temporal), como antes.
+    """
+    if df_eventos.empty or df_pontos.empty:
+        return pd.DataFrame()
+
+    pontos = df_pontos.copy()
+    pontos["_cidade_cruzamento"] = pontos["Cidade"].map(normalizar_municipio)
+    # Índices construídos uma única vez; evita pesquisar todas as O.S. e
+    # feições do município novamente para cada evento da tabela.
+    pontos_por_cidade = {
+        chave: grupo for chave, grupo in pontos.groupby("_cidade_cruzamento")
+        if chave
+    }
+    geometria_por_localidade = {}
+    for poligono in (bairros or []):
+        cidade_poligono = normalizar_municipio(poligono.get("municipio", ""))
+        for nome in nomes_reconhecidos_feicao(poligono):
+            geometria_por_localidade.setdefault((cidade_poligono, nome), []).append(poligono)
+    registros = []
+    for indice_evento, evento in df_eventos.reset_index(drop=True).iterrows():
+        cidade = normalizar_municipio(evento.get("Cidade", ""))
+        if not cidade:
+            continue
+        bloco = pontos_por_cidade.get(cidade)
+        if bloco is None or bloco.empty:
+            continue
+        areas_texto = evento.get("Áreas Impactadas", "")
+        municipal = evento_abrange_municipio(areas_texto)
+        comum = {
+            "_indice_evento": indice_evento,
+            "Cidade": evento.get("Cidade", ""),
+            "Evento": evento.get("Descrição do Serviço", "") or evento.get("Serviço", ""),
+            "Protocolo": evento.get("Protocolo", ""),
+            "Status": evento.get("Status", ""),
+            "Data": evento.get("Data", ""),
+        }
+        if municipal:
+            registros.append({
+                **comum, "Bairro": "Todo o município", "Parcial": "Não",
+                "O.S. encontradas": len(bloco),
+                "Matrículas": bloco["Matrícula"].replace("", pd.NA).dropna().nunique(),
+                "Critérios de associação": f"Município: {len(bloco)}",
+            })
+            continue
+
+        areas = extrair_bairros_evento(areas_texto, evento.get("Cidade", ""), bairros)
+        if not areas:
+            continue
+        indice_geometrias = {
+            area["bairro"]: geometria_por_localidade.get((cidade, area["bairro"]), [])
+            for area in areas
+        }
+        por_area = {}
+        # Avaliação por O.S., não por polígono, para evitar dupla contagem de
+        # uma mesma ordem nas áreas oficiais e subáreas que se sobrepõem.
+        for _, os_reg in bloco.iterrows():
+            area, metodo = identificar_correspondencia_territorial_evento_os(
+                os_reg, cidade, areas, indice_geometrias=indice_geometrias
+            )
+            if area is None:
+                continue
+            resumo = por_area.setdefault(
+                area, {"total": 0, "matriculas": set(), "metodos": {}}
+            )
+            resumo["total"] += 1
+            matricula = limpar_valor(os_reg.get("Matrícula", ""))
+            if matricula:
+                resumo["matriculas"].add(matricula)
+            resumo["metodos"][metodo] = resumo["metodos"].get(metodo, 0) + 1
+
+        for area in areas:
+            dados = por_area.get(area["bairro"])
+            if not dados:
+                continue
+            ordem_metodos = ("Polígono", "Bairro cadastrado", "Endereço")
+            criterios = ", ".join(
+                f"{nome}: {dados['metodos'][nome]}"
+                for nome in ordem_metodos if dados["metodos"].get(nome)
+            )
+            registros.append({
+                **comum,
+                "Bairro": area["bairro"],
+                "Parcial": "Sim" if area["parcial"] else "Não",
+                "O.S. encontradas": dados["total"],
+                "Matrículas": len(dados["matriculas"]),
+                "Critérios de associação": criterios,
+            })
+    return pd.DataFrame(registros)
+
+# ============================================================
+# EVENTOS GEORREFERENCIADOS — SOMENTE ONDE HÁ POLÍGONOS
+# ============================================================
+
+def classificar_status_evento(valor):
+    status = normalizar_texto(valor)
+    if any(p in status for p in ("FINALIZ", "ENCERR", "CONCLUI", "CONCLUID", "NORMALIZ", "RESOLVID", "CANCELAD")):
+        return "Finalizado", "#2eaa59"
+    if "PENDENTE" in status:
+        return "Pendente", "#FDE68A"  # Amarelo claro para eventos pendentes.
+    if any(p in status for p in ("PROGRAM", "AGEND", "PREVIST", "PLANEJ")):
+        return "Programado", "#f2b233"
+    if any(p in status for p in ("ANDAMENTO", "EXECU", "INICIAD", "ATIVO", "ABERTO", "OCORRENCIA", "EM CURSO")):
+        return "Em andamento", "#e04747"
+    return "Status não classificado", "#8b95a7"
+
+
+@st.cache_data(ttl=180, show_spinner=False, max_entries=12)
+def eventos_georreferenciados(eventos, bairros_kmz):
+    """Relaciona polígonos por município + bairro, sem misturar cidades."""
+    saida = []
+    sem_geometria = 0
+    if eventos is None or eventos.empty:
+        return saida, 0
+    indice = {}
+    for bairro in bairros_kmz:
+        cidade_bairro = normalizar_municipio(bairro.get("municipio", ""))
+        for nome in nomes_reconhecidos_feicao(bairro):
+            indice.setdefault((cidade_bairro, nome), []).append(bairro)
+    for indice_evento, (_, evento) in enumerate(eventos.iterrows()):
+        # Eventos encerrados permanecem na base, mas não geram feições no mapa.
+        categoria_status, _ = classificar_status_evento(evento.get("Status", ""))
+        if categoria_status == "Finalizado":
+            continue
+        cidade = normalizar_municipio(evento.get("Cidade", ""))
+        areas = extrair_bairros_evento(evento.get("Áreas Impactadas", ""), evento.get("Cidade", ""), bairros_kmz)
+        if not cidade or not areas:
+            sem_geometria += 1
+            continue
+        identificados = set()
+        geometrias_desenhadas = set()
+        encontrou = False
+        faltou = False
+        for area in areas:
+            nome = area["bairro"]
+            if nome in identificados:
+                continue
+            identificados.add(nome)
+            correspondencias = indice.get((cidade, nome), [])
+            if not correspondencias:
+                faltou = True
+                continue
+            encontrou = True
+            categoria, cor = classificar_status_evento(evento.get("Status", ""))
+            for bairro in correspondencias:
+                # Uma feição pode possuir nome de subárea e bairro pai:
+                # desenhá-la uma única vez por evento evita sobreposição.
+                if id(bairro) in geometrias_desenhadas:
+                    continue
+                geometrias_desenhadas.add(id(bairro))
+                saida.append({
+                    "bairro": bairro,
+                    "nome_area_evento": nome,
+                    # Chave interna consumida pelo PyDeck para dissolver áreas
+                    # da mesma linha de EVENTOS; o desenho Folium não a utiliza.
+                    "chave_evento_mapa": indice_evento,
+                    "evento": evento.to_dict(),
+                    "parcial": area["parcial"],
+                    "categoria": categoria,
+                    "cor": cor,
+                })
+        if not encontrou or faltou:
+            sem_geometria += 1
+    return saida, sem_geometria
+
+
+def adicionar_camada_eventos(mapa, eventos_mapeados):
+    fg = folium.FeatureGroup(name="Eventos de desabastecimento", show=True)
+    for item in eventos_mapeados:
+        evento = item["evento"]
+        # Proteção adicional contra feições finalizadas vindas de outra origem.
+        if classificar_status_evento(evento.get("Status", ""))[0] == "Finalizado":
+            continue
+        bairro = item["bairro"]
+        categoria = item["categoria"]
+        parcial = item["parcial"]
+        def esc(campo):
+            return html_escape(str(evento.get(campo, "") or "—"))
+        tipo_localidade = bairro.get("tipo_area", "Bairro")
+        abrangencia = (
+            f"Parcial (polígono da {tipo_localidade.lower()} como referência)"
+            if parcial else
+            "Todo o município"
+            if evento_abrange_municipio(evento.get("Áreas Impactadas", "")) else
+            f"{tipo_localidade} informada como impactada"
+            if tipo_localidade == "Subárea" else
+            "Bairro informado como impactado"
+        )
+        html = (
+            f"<div style='min-width:250px;max-width:400px'>"
+            f"<b>Evento — {html_escape(bairro['nome'])}</b><br>"
+            f"<b>Situação no mapa:</b> {html_escape(categoria)}<br>"
+            f"<b>Status original:</b> {esc('Status')}<br>"
+            f"<b>Protocolo:</b> {esc('Protocolo')}<br>"
+            f"<b>Serviço:</b> {esc('Serviço')}<br>"
+            f"<b>Início:</b> {esc('Início')}<br>"
+            f"<b>Previsão de término:</b> {esc('Prev. Término')}<br>"
+            f"<b>Término real:</b> {esc('Término Real')}<br>"
+            f"<b>Código do Ativo:</b> {esc('Código do Ativo')}<br>"
+            f"<b>Abrangência:</b> {html_escape(abrangencia)}"
+            f"</div>"
+        )
+        geometrias = bairro.get("aneis_mapa") or [
+            [pol] for pol in bairro.get("poligonos_mapa", bairro["poligonos"])
+        ]
+        for aneis in geometrias:
+            folium.Polygon(
+                locations=aneis[0] if len(aneis) == 1 else aneis,
+                color=item["cor"], weight=2.5, opacity=0.9,
+                fill=True, fill_color=item["cor"], fill_opacity=0.23,
+                tooltip=f"Evento: {bairro['nome']} — {categoria}",
+                popup=folium.Popup(html, max_width=430),
+            ).add_to(fg)
+    fg.add_to(mapa)
+
+
+# ============================================================
+# MAPA
+# ============================================================
+
+@st.cache_data(ttl=180, show_spinner=False, max_entries=12)
+def filtrar_ativos_proximos(concentracoes, df_pocos, df_loggers, raio_m):
+    """Exibe ativos perto de qualquer concentração, sem duplicatas, na ordem original."""
+    if concentracoes.empty:
+        return df_pocos.iloc[0:0].copy(), df_loggers.iloc[0:0].copy()
+    centros = [
+        (normalizar_coordenada(r.get("LATITUDE"), "lat"), normalizar_coordenada(r.get("LONGITUDE"), "lon"))
+        for _, r in concentracoes.iterrows()
+    ]
+    centros = [(lat, lon) for lat, lon in centros if lat is not None and lon is not None]
+    if not centros:
+        return df_pocos.iloc[0:0].copy(), df_loggers.iloc[0:0].copy()
+
+    def filtrar(df):
+        grade, _ = _indice_espacial_ativos(df)
+        posicoes = set()
+        for lat, lon in centros:
+            posicoes.update(pos for pos, _ in _candidatos_no_raio(grade, lat, lon, raio_m))
+        return df.iloc[sorted(posicoes)].copy()
+
+    return filtrar(df_pocos), filtrar(df_loggers)
+
+
+def icone_bandeira_concentracao():
+    """Bandeira central da concentração, distinta dos pontos de O.S."""
+    return folium.DivIcon(
+        html=("<div style=\"font-size:25px;line-height:29px;"
+              "width:30px;height:30px;text-align:center;"
+              "filter:drop-shadow(0 1px 2px rgba(0,0,0,.35));\">🚩</div>"),
+        icon_size=(30, 30),
+        icon_anchor=(15, 25),
+        class_name="farol-bandeira-concentracao",
+    )
+
+
+def icone_alvo_concentracao_panorama():
+    """Marcador circular vermelho compacto, exclusivo do mapa panorâmico."""
+    return folium.DivIcon(
+        html=(
+            '<div style="width:28px;height:28px;display:flex;align-items:center;'
+            'justify-content:center;border-radius:50%;border:3px solid #DC2626;'
+            'background:transparent;box-sizing:border-box;'
+            'filter:drop-shadow(0 1px 2px rgba(0,0,0,.25));">'
+            '<div style="width:16px;height:16px;border-radius:50%;'
+            'background:#DC2626;"></div></div>'
+        ),
+        icon_size=(28, 28),
+        icon_anchor=(14, 14),
+        class_name="farol-alvo-concentracao-panorama",
+    )
+
+
+def municipios_das_concentracoes(concentracoes, pontos_cluster):
+    """Municípios reais por grupo; o cadastro de concentrações não possui cidade."""
+    resultado = {}
+    if pontos_cluster is None or pontos_cluster.empty or "Cidade" not in pontos_cluster.columns:
+        return resultado
+    por_grupo = pontos_cluster.groupby("_grupo")["Cidade"].agg(
+        lambda valores: {normalizar_municipio(v) for v in valores if str(v).strip()}
+    ).to_dict()
+    for _, c in concentracoes.iterrows():
+        resultado[str(c["ID_CONCENTRACAO"])] = por_grupo.get(c["GRUPO"], set())
+    return resultado
+
+
+def bairros_dos_municipios(bairros, municipios):
+    """Todos os bairros cadastrados dos municípios solicitados, sem recorte por raio."""
+    if not municipios:
+        return []
+    return [b for b in bairros if normalizar_municipio(b.get("municipio", "")) in municipios]
+
+
+def adicionar_limites_bairros(mapa, bairros):
+    """Camada única GeoJSON: mais leve que criar um Polygon Leaflet por bairro."""
+    features = []
+    for b in bairros:
+        geometrias = b.get("aneis_mapa") or [
+            [pol] for pol in b.get("poligonos_mapa", b["poligonos"])
+        ]
+        for aneis in geometrias:
+            if not aneis or len(aneis[0]) < 4:
+                continue
+            features.append({
+                "type": "Feature",
+                "properties": {
+                    "bairro": str(b.get("nome", "")),
+                    "tipo": str(b.get("tipo_area", "Bairro")),
+                    "municipio": str(b.get("municipio", "")),
+                },
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [
+                        [[float(lon), float(lat)] for lat, lon in ring]
+                        for ring in aneis
+                    ],
+                },
+            })
+    if not features:
+        return
+    fg = folium.FeatureGroup(name="Limites dos bairros", show=True)
+    folium.GeoJson(
+        {"type": "FeatureCollection", "features": features},
+        name="Bairros", smooth_factor=1.0,
+        style_function=lambda _feature: {"color": "#65758b", "weight": 1.15, "opacity": 0.75, "fillOpacity": 0},
+        highlight_function=lambda _feature: {"color": "#334155", "weight": 2, "fillOpacity": 0.06},
+        tooltip=folium.GeoJsonTooltip(
+            fields=["bairro", "tipo", "municipio"],
+            aliases=["Localidade:", "Tipo:", "Município:"],
+            sticky=True,
+        ),
+    ).add_to(fg)
+    fg.add_to(mapa)
+
+
+def criar_mapa_panorama_v2(concentracoes, raio_m=RAIO_CONCENTRACAO_PADRAO, bairros=None,
+                           eventos_mapeados=None, pontos_os=None):
+    """Panorama: todas as O.S. georreferenciadas, com ou sem concentrações."""
+    mapa = folium.Map(location=[-5.09, -42.80], zoom_start=12,
+                      control_scale=True, tiles="OpenStreetMap", prefer_canvas=True)
+    adicionar_limites_bairros(mapa, bairros or [])
+    adicionar_camada_eventos(mapa, eventos_mapeados or [])
+    limites = []
+
+    # O.S. independentes: nunca dependem de pontos_cluster, que contém apenas
+    # os grupos que atingiram o mínimo de três O.S.
+    fg_os = folium.FeatureGroup(name="O.S. individuais", show=True)
+    if pontos_os is not None and not pontos_os.empty:
+        for registro in pontos_os.to_dict("records"):
+            lat = normalizar_coordenada(registro.get("Latitude"), "lat")
+            lon = normalizar_coordenada(registro.get("Longitude"), "lon")
+            if lat is None or lon is None:
+                continue
+            os_id = str(registro.get("Nº da O.S", "") or "").strip()
+            cor = "#1677D2"
+            categoria = "Reclamação de Falta de água"
+            def seguro(campo):
+                return html_escape(str(registro.get(campo, "") or "—"))
+            popup = (
+                "<div style='min-width:230px;max-width:340px'>"
+                f"<b>O.S.: {html_escape(os_id or 'Sem número')}</b><br>"
+                f"<b>Matrícula:</b> {seguro('Matrícula')}<br>"
+                f"<b>Cidade:</b> {seguro('Cidade')}<br>"
+                f"<b>Bairro:</b> {seguro('Bairro')}<br>"
+                f"<b>Status:</b> {seguro('Status OS')}<br>"
+                f"<b>Serviço:</b> {seguro('Serviço Executado')}<br>"
+                f"<b>Classificação:</b> {html_escape(categoria)}<br>"
+                "<small style='display:block;margin-top:8px'>"
+                "Selecione o ponto para abrir a opção de análise do raio operacional abaixo do mapa."
+                "</small></div>"
+            )
+            folium.CircleMarker(
+                [lat, lon], radius=5, color=cor, weight=1.5,
+                fill=True, fill_color=cor, fill_opacity=.88,
+                tooltip=f"O.S. {os_id} — selecionar",
+                popup=folium.Popup(popup, max_width=380),
+            ).add_to(fg_os)
+            limites.append([lat, lon])
+    fg_os.add_to(mapa)
+
+    for _, c in concentracoes.iterrows():
+        lat, lon = float(c["LATITUDE"]), float(c["LONGITUDE"])
+        codigo = html_escape(str(c["ID_CONCENTRACAO"]))
+        bairros_txt = html_escape(str(c.get("BAIRROS", "") or "Não informado"))
+        resumo = (f"<b>{codigo}</b><br>{bairros_txt}<br>"
+                  f"{int(c['QTD_OS'])} O.S. · {int(c['QTD_MATRICULAS'])} matrículas<br>"
+                  "<small>Clique no ponto central para abrir a análise detalhada.</small>")
+        folium.Circle([lat, lon], radius=float(raio_m), color="#7c3aed",
+                      weight=2, fill=True, fill_opacity=.07,
+                      interactive=False).add_to(mapa)
+        folium.Marker([lat, lon], icon=icone_alvo_concentracao_panorama(),
+                      popup=folium.Popup(resumo, max_width=320),
+                      tooltip=f"{codigo} — Abrir concentração").add_to(mapa)
+        limites.append([lat, lon])
+    if len(limites) > 1:
+        mapa.fit_bounds(limites, padding=(35, 35), max_zoom=15)
+    elif len(limites) == 1:
+        mapa.location = limites[0]
+        mapa.options["zoom"] = 15
+    folium.LayerControl(collapsed=True).add_to(mapa)
+    return mapa
+
+
+def criar_mapa(bairros, df_pontos, df_pocos, df_loggers, concentracoes, proximidades, mostrar_bairros=True, eventos_mapeados=None, raio_circulo=None, outras_concentracoes=None, rotulos_equipamentos=False, ponto_foco_operacional=None, raio_foco_operacional=None):
+    mapa = folium.Map(location=[-5.09, -42.80], zoom_start=12, control_scale=True, tiles=None, zoom_snap=0.5, zoom_delta=0.5, wheel_px_per_zoom_level=120, prefer_canvas=True)
+    folium.TileLayer(tiles="OpenStreetMap", name="OpenStreetMap", control=False).add_to(mapa)
+
+    if mostrar_bairros:
+        adicionar_limites_bairros(mapa, bairros)
+
+    adicionar_camada_eventos(mapa, eventos_mapeados or [])
+
+    fg_os = folium.FeatureGroup(name="O.S.", show=True)
+    if not df_pontos.empty:
+        for r in df_pontos.to_dict("records"):
+            lat = normalizar_coordenada(r.get("Latitude"), "lat")
+            lon = normalizar_coordenada(r.get("Longitude"), "lon")
+            if lat is None or lon is None:
+                continue
+            # Cor definida pelo serviço executado, independentemente do status da O.S.
+            cor = "#1677D2"
+            classificacao = "Reclamação de Falta de água"
+            popup = folium.Popup(
+                f"O.S.: {r.get('Nº da O.S','')}<br>"
+                f"<b>Matrícula:</b> {r.get('Matrícula','')}<br>"
+                f"<b>Bairro:</b> {r.get('Bairro','')}<br>"
+                f"<b>Endereço:</b> {html_escape(str(r.get('Endereço', '') or ''))}<br>"
+                f"<b>Status:</b> {r.get('Status OS','')}<br>"
+                f"<b>Serviço:</b> {r.get('Serviço Executado','')}<br>"
+                f"<b>Classificação:</b> {classificacao}",
+                max_width=350,
+            )
+            folium.CircleMarker(
+                [lat, lon], radius=4, color=cor, fill=True, fill_opacity=0.75, popup=popup
+            ).add_to(fg_os)
+    fg_os.add_to(mapa)
+
+    # Rótulos independentes, controlados manualmente no menu de camadas.
+    # Esta camada só existe no detalhamento operacional e inicia desmarcada.
+    fg_rotulos = (folium.FeatureGroup(name="Rótulos de ativos e loggers", show=False)
+                  if rotulos_equipamentos else None)
+    if fg_rotulos is not None:
+        mapa.get_root().header.add_child(Element("""
+        <style>
+          .farol-etiqueta-equipamento {
+            display: inline-block; width: max-content;
+            padding: 2px 5px; border-radius: 4px;
+            background: rgba(255,255,255,.95); color: #1e293b;
+            border: 1px solid #cbd5e1; font: 600 11px/1.25 Arial,sans-serif;
+            box-shadow: 0 1px 3px rgba(0,0,0,.18);
+            white-space: nowrap; pointer-events: none;
+          }
+        </style>
+        """))
+
+    def adicionar_rotulo_equipamento(lat, lon, nome):
+        if fg_rotulos is None:
             return
-        layers.append(pdk.Layer("ScatterplotLayer", id=nome,data=dados,
-            get_position="pos",get_fill_color="cor",radius_units='"pixels"',get_radius=tamanho,
-            stroked=True,get_line_color=[255,255,255],line_width_min_pixels=1.5,
-            pickable=True,visible=mostrar))
-        if rotular:
-            layers.append(pdk.Layer("TextLayer", id="Rótulos · "+nome, data=dados,
-                get_position="pos", get_text="texto", get_size=13, get_color=[255,255,255],
-                get_pixel_offset=[0,-21],background=True,get_background_color="cor",
-                background_padding=[5,3],font_weight=700,character_set='"auto"',pickable=False))
+        folium.Marker(
+            [lat, lon],
+            icon=folium.DivIcon(
+                html=f'<span class="farol-etiqueta-equipamento">{html_escape(str(nome))}</span>',
+                icon_size=(0, 0), icon_anchor=(-12, 24),
+            ),
+        ).add_to(fg_rotulos)
 
-    matriculas = set(clientes.NUM_LIGACAO.astype(str))
-    if matriculas_area is not None and not matriculas_area.empty:
-        marcadores("Matrículas dentro do polígono", [
-            ponto(r["_lat"],r["_lon"],m,f"Matrícula {m}\n{r.get('BAIRRO','')}",[43,137,186])
-            for r in matriculas_area.to_dict("records") if (m:=str(r["NUM_LIGACAO"])) not in matriculas],
-            4,mostrar=analise is None)
-    consultados = [ponto(r["_lat"],r["_lon"],r["NUM_LIGACAO"],
-        f"Matrícula {r['NUM_LIGACAO']}\n{r.get('END_LIGACAO','')}\nÁrea de influência · {r.get('_influencia','')}",
-        [11,121,84]) for r in clientes.to_dict("records")]
-    if consultados:
-        layers.append(pdk.Layer("ScatterplotLayer",id="Raio de consulta",data=consultados,
-            get_position="pos",get_radius=int(raio),filled=False,stroked=True,
-            get_line_color=[38,112,172,180],line_width_min_pixels=2))
-    marcadores("Matrículas consultadas",consultados,8,exibir_rotulos)
-    if analise is not None:
-        df, _, resumo, modo, *_ = analise
-        freq = modo.startswith("Frequência")
-        historicos = df.iloc[::-1].groupby("Ponto",sort=False)
-        medicoes = []
-        for chave,r in resumo.iterrows():
-            valor = r.Frequencia if freq else r.Media if modo.startswith("Média") else r.Pressao
-            texto = f"{valor:.1%}" if freq else f"{valor:.1f} mca"
-            cor = list(bytes.fromhex(_cor(valor,freq)[1:]))
-            ficha = [f"{chave} · {texto}",f"Medições · {r.Medicoes} | Média · {r.Media:.1f} mca",
-                     f"Abaixo de 10 mca em {r.Frequencia:.1%}"]
-            for med in historicos.get_group(chave).head(8).itertuples():
-                ref = f"O.S. {med.OS}" if med.OS else f"Atividade {med.Atividade}" if med.Atividade else f"Protocolo {med.Protocolo}" if med.Protocolo else ""
-                ficha.append(f"{med.Data:%d/%m/%Y} {med.Hora} · {med.Pressao:g} mca {ref}")
-            medicoes.append(ponto(r.Lat,r.Lon,texto,"\n".join(ficha),cor))
-        marcadores("Pressões · "+modo,medicoes,7)
-    for tipo,cor in (("Poço / Ativo",[11,90,182]),("Logger",[195,85,8])):
-        itens = [a for a in ativos if a["_tipo"]==tipo][:LIMITE_EQUIPAMENTOS_MAPA]
-        marcadores(tipo,[ponto(a["_lat"],a["_lon"],a.get("IDENTIFICACAO_ATIVO") or a.get("_nome"),
-            f"{tipo} · {a.get('IDENTIFICACAO_ATIVO','')}\n{a.get('_nome','')}",cor) for a in itens],
-            9,exibir_rotulos)
-    marcadores("Coordenadas",[ponto(lat,lon,f"P{i}",f"P{i} · {lat:.8f}, {lon:.8f}",[185,28,28])
-                              for i,(lat,lon) in enumerate(pontos,1)],7,True)
-    foco = pontos or [(float(a["_lat"]),float(a["_lon"])) for a in (foco_equipamentos or [])]
-    foco = foco or [(c["pos"][1],c["pos"][0]) for c in consultados]
-    bounds = None
-    if area is not None:
-        x,y,X,Y = area.bounds
-        bounds = [[x,y],[X,Y]]
-    elif len(set(foco))>1:
-        ys,xs = zip(*foco)
-        bounds = [[min(xs),min(ys)],[max(xs),max(ys)]]
-    lat,lon = foco[0] if foco else (-5.089,-42.801)
-    camera = pdk.ViewState(latitude=lat,longitude=lon,zoom=17 if foco else 12)
-    mapa = pdk.Deck(layers=layers,initial_view_state=camera,map_style=None,map_provider=None)
-    return mapa.to_json(), bounds
+    fg_loggers = folium.FeatureGroup(name="Loggers", show=True)
+    for _, r in df_loggers.iterrows():
+        lat = normalizar_coordenada(r.get("LATITUDE"), "lat")
+        lon = normalizar_coordenada(r.get("LONGITUDE"), "lon")
+        if lat is None or lon is None:
+            continue
+        adicionar_rotulo_equipamento(lat, lon, r.get("IDENTIFICACAO_ATIVO", "") or "Logger")
+        folium.Marker(
+            [lat, lon],
+            popup=folium.Popup(
+                f"<b>Logger:</b> {r.get('IDENTIFICACAO_ATIVO','')}<br>"
+                f"<b>Endereço:</b> {r.get('ENDERECO','')}", max_width=300
+            ),
+            icon=folium.Icon(icon="signal", prefix="fa", color="orange"),
+        ).add_to(fg_loggers)
+    fg_loggers.add_to(mapa)
 
+    fg_pocos = folium.FeatureGroup(name="Poços / Ativos", show=True)
+    for _, r in df_pocos.iterrows():
+        lat = normalizar_coordenada(r.get("LATITUDE"), "lat")
+        lon = normalizar_coordenada(r.get("LONGITUDE"), "lon")
+        if lat is None or lon is None:
+            continue
+        adicionar_rotulo_equipamento(lat, lon, r.get("IDENTIFICACAO_ATIVO", "") or r.get("NOME_POCO", "") or "Ativo")
+        folium.Marker(
+            [lat, lon],
+            popup=folium.Popup(
+                f"<b>Poço / Ativo:</b> {r.get('IDENTIFICACAO_ATIVO','')}<br>"
+                f"<b>Nome:</b> {r.get('NOME_POCO','')}<br>"
+                f"Município: {r.get('MUNICIPIO','')}", max_width=300
+            ),
+            icon=folium.Icon(icon="tint", prefix="fa", color="blue"),
+            z_index_offset=1000,  # Mantém ativos acima dos loggers coincidentes.
+        ).add_to(fg_pocos)
+    fg_pocos.add_to(mapa)
+    if fg_rotulos is not None:
+        fg_rotulos.add_to(mapa)
+
+    # Consulta individual: círculo real centrado na O.S., não em uma concentração.
+    if ponto_foco_operacional is not None:
+        lat_foco = normalizar_coordenada(ponto_foco_operacional.get("Latitude"), "lat")
+        lon_foco = normalizar_coordenada(ponto_foco_operacional.get("Longitude"), "lon")
+        if lat_foco is not None and lon_foco is not None:
+            raio_foco = float(raio_foco_operacional or RAIO_OPERACIONAL_PADRAO)
+            numero = html_escape(str(ponto_foco_operacional.get("Nº da O.S", "") or "—"))
+            camada_raio = folium.FeatureGroup(name="Raio operacional da O.S.", show=True)
+            folium.Circle(
+                [lat_foco, lon_foco], radius=raio_foco,
+                color="#0F766E", weight=2.5, fill=True,
+                fill_color="#14B8A6", fill_opacity=.10,
+                interactive=False,  # Não intercepta cliques nos equipamentos dentro do círculo.
+                tooltip=f"Raio operacional: {raio_foco:.0f} m",
+            ).add_to(camada_raio)
+            folium.CircleMarker(
+                [lat_foco, lon_foco], radius=9,
+                color="#065F46", weight=3, fill=True,
+                fill_color="#34D399", fill_opacity=1,
+                tooltip=f"O.S. {numero} — ponto analisado",
+                popup=folium.Popup(f"<b>O.S. analisada:</b> {numero}<br>"
+                                   f"<b>Raio operacional:</b> {raio_foco:.0f} m", max_width=280),
+            ).add_to(camada_raio)
+            camada_raio.add_to(mapa)
+
+    fg_conc = folium.FeatureGroup(name="Concentrações", show=True)
+    for _, c in concentracoes.iterrows():
+        lat, lon = float(c["LATITUDE"]), float(c["LONGITUDE"])
+        codigo = html_escape(str(c["ID_CONCENTRACAO"]))
+        bairros_html = html_escape(str(c.get("BAIRROS", "") or "Não informados"))
+        # Sem rótulos permanentes: os dados aparecem somente ao clicar na concentração.
+        conteudo_popup = (
+            "<div style='min-width:230px;max-width:340px;font-size:13px'>"
+            f"<b>Concentração {codigo}</b>"
+            "<details open style='margin-top:7px'>"
+            "<summary style='cursor:pointer;font-weight:600'>Informações da concentração</summary>"
+            f"<div style='padding-top:7px'>O.S.: {int(c['QTD_OS'])}<br>"
+            f"<b>Matrículas:</b> {int(c['QTD_MATRICULAS'])}<br>"
+            f"Bairros: {bairros_html}</div>"
+            "</details>"
+            "<small style='display:block;margin-top:8px'>O painel completo da concentração também será expandido abaixo do mapa.</small>"
+            "</div>"
+        )
+        popup_concentracao = folium.Popup(conteudo_popup, max_width=370)
+        folium.Circle(
+            [lat, lon], radius=(raio_circulo if raio_circulo is not None else RAIO_CONCENTRACAO_PADRAO),
+            color="purple", fill=True, fill_opacity=0.08,
+            popup=popup_concentracao,
+        ).add_to(fg_conc)
+        # Ponto central discreto e clicável; sem código, contagens ou texto sobre o mapa.
+        folium.Marker(
+            [lat, lon], icon=icone_bandeira_concentracao(),
+            tooltip="🚩 Clique para consultar a concentração",
+            popup=folium.Popup(conteudo_popup, max_width=370),
+        ).add_to(fg_conc)
+    fg_conc.add_to(mapa)
+
+    # As outras concentrações do mesmo município ficam sinalizadas, mesmo
+    # quando estão distantes da concentração aberta. Sem carregar suas O.S.
+    if outras_concentracoes is not None and not outras_concentracoes.empty:
+        fg_outras = folium.FeatureGroup(name="Outras concentrações do município", show=True)
+        for _, c in outras_concentracoes.iterrows():
+            codigo = html_escape(str(c["ID_CONCENTRACAO"]))
+            lat, lon = float(c["LATITUDE"]), float(c["LONGITUDE"])
+            resumo = (f"<b>{codigo}</b><br>"
+                      f"{html_escape(str(c.get('BAIRROS', '')))}<br>"
+                      f"{int(c['QTD_OS'])} O.S. · {int(c['QTD_MATRICULAS'])} matrículas")
+            folium.Marker([lat, lon], icon=icone_bandeira_concentracao(),
+                          tooltip=f"🚩 {codigo} — outra concentração",
+                          popup=folium.Popup(resumo, max_width=320)).add_to(fg_outras)
+        fg_outras.add_to(mapa)
+
+    # Centraliza o mapa nos registros efetivamente desenhados, como no Módulo 1.
+    coordenadas_visiveis = []
+    for quadro, lat_col, lon_col in (
+        (df_pontos, "Latitude", "Longitude"),
+        (df_pocos, "LATITUDE", "LONGITUDE"),
+        (df_loggers, "LATITUDE", "LONGITUDE"),
+    ):
+        if quadro is not None and not quadro.empty:
+            for _, registro in quadro.iterrows():
+                lat = normalizar_coordenada(registro.get(lat_col), "lat")
+                lon = normalizar_coordenada(registro.get(lon_col), "lon")
+                if lat is not None and lon is not None:
+                    coordenadas_visiveis.append([lat, lon])
+    if coordenadas_visiveis:
+        if len(coordenadas_visiveis) == 1:
+            mapa.location = coordenadas_visiveis[0]
+            mapa.options["zoom"] = 15
+        else:
+            mapa.fit_bounds(coordenadas_visiveis, padding=(25, 25), max_zoom=15)
+    # Menu de camadas compacto: mantém todas as opções acessíveis sem
+    # cobrir permanentemente parte do mapa no detalhamento operacional.
+    # O controle se expande ao clicar ou passar o mouse sobre o ícone.
+    mapa.get_root().header.add_child(Element("""
+    <style>
+      .leaflet-control-layers-expanded {
+        padding: 5px 8px !important;
+        max-width: 245px !important;
+        max-height: 52vh !important;
+        overflow-y: auto !important;
+        box-sizing: border-box;
+      }
+      .leaflet-control-layers-list {
+        font-size: 12px !important;
+        line-height: 1.25 !important;
+      }
+      .leaflet-control-layers label {
+        margin-bottom: 2px !important;
+      }
+      .leaflet-control-layers label span {
+        white-space: normal;
+      }
+    </style>
+    """))
+    folium.LayerControl(collapsed=True).add_to(mapa)
+    return mapa
+
+
+def normalizar_texto_series(serie):
+    return serie.fillna("").astype(str).map(normalizar_texto)
+
+
+
+# ============================================================
+# CADASTRO DE POÇOS — OPERAÇÕES PRESERVADAS DO MÓDULO ORIGINAL
+# ============================================================
+def normalizar_coordenada(valor, tipo="lat"):
+    n = parse_float(valor)
+    if n is None or not math.isfinite(n) or n == 0:
+        return None
+    if tipo == "lat" and not (-90 <= n <= 90):
+        return None
+    if tipo == "lon" and not (-180 <= n <= 180):
+        return None
+    return round(float(n), 6)
+
+
+def identificacao_exibicao(row):
+    nome = str(row.get("NOME_POCO", "")).strip()
+    ativo = str(row.get("IDENTIFICACAO_ATIVO", "")).strip()
+    return f"{nome} — {ativo}" if nome and ativo else nome or ativo or str(row.get("ID_POCO", ""))
+
+
+def carregar_pocos():
+    return carregar_equipamentos("pocos")
+
+
+def preparar_pocos(df):
+    df = df.copy()
+    for col in ("LATITUDE", "LONGITUDE"):
+        if col in df:
+            df[col] = df[col].map(lambda v: normalizar_coordenada(v, "lat" if col == "LATITUDE" else "lon"))
+    return df
+
+
+def invalidar_cache_dados():
+    invalidar_cache()
+
+
+# Os cadastros de poços e loggers são mantidos no Módulo 5.
+# Não há rotinas de cadastro, edição ou exclusão pelo Farol.
+
+
+# ============================================================
+# RELATÓRIOS INDIVIDUAIS DAS CONCENTRAÇÕES
+# ============================================================
+
+def evento_pertinente_data_analise(evento):
+    """Seleciona eventos cuja janela operacional cruza o dia consultado.
+
+    Inclui a tolerância de 1h antes do início e 3h após o término real.
+    A previsão de término NÃO é confundida com o término efetivo.
+    """
+    hoje = datetime.now(FUSO_FAROL).date()
+    referencia = st.session_state.get("lab24_farol_v2_data_consulta", hoje)
+    if isinstance(referencia, datetime):
+        referencia = referencia.date()
+    if not isinstance(referencia, date):
+        referencia = hoje
+
+    inicio = interpretar_data_operacional(evento.get("Início", ""))
+    termino = interpretar_data_operacional(evento.get("Término Real", ""))
+    encerrado = classificar_status_evento(evento.get("Status", ""))[0] == "Finalizado"
+    if encerrado and pd.isna(termino):
+        # Um encerramento sem horário real não define uma janela confiável.
+        return False
+
+    dia_inicio = pd.Timestamp(referencia)
+    dia_fim_exclusivo = dia_inicio + pd.Timedelta(days=1)
+    if pd.notna(inicio) and inicio - pd.Timedelta(hours=1) >= dia_fim_exclusivo:
+        return False
+    if pd.notna(termino) and termino + pd.Timedelta(hours=3) < dia_inicio:
+        return False
+    # Não descarta territorialmente um evento ativo com início impreciso;
+    # a classificação de O.S. exige, de qualquer modo, início com data e hora.
+    return True
+
+
+def indexar_geometrias_evento(bairros_geograficos, cidade_evento, areas_evento):
+    """Relaciona bairros e subáreas pelo nome exato e município."""
+    nomes = {area["bairro"] for area in areas_evento}
+    indice = {nome: [] for nome in nomes}
+    for bairro in (bairros_geograficos or []):
+        if bairro.get("sem_nome") or normalizar_municipio(bairro.get("municipio", "")) != cidade_evento:
+            continue
+        for nome in nomes_reconhecidos_feicao(bairro) & nomes:
+            indice[nome].append(bairro)
+    return indice
+
+
+def identificar_correspondencia_territorial_evento_os(
+        os_reg, cidade_evento, areas_evento, bairros_geograficos=None,
+        municipal=False, indice_geometrias=None):
+    """Retorna (área, critério), sem aproximar localidades distintas.
+
+    Se a área afetada tem polígono e a O.S. possui coordenadas, a geometria
+    é decisiva: estar FORA impede vínculo pelo texto do bairro/endereço.
+    Sem polígono cadastrado, usa bairro exato ou, em última instância,
+    localidade completa no Endereço. Nunca cruza municípios diferentes.
+    """
+    if normalizar_municipio(os_reg.get("Cidade", "")) != cidade_evento:
+        return None, None
+    if municipal:
+        return "Todo o município", "Município"
+    if not areas_evento:
+        return None, None
+
+    indice = (
+        indice_geometrias if indice_geometrias is not None
+        else indexar_geometrias_evento(bairros_geograficos, cidade_evento, areas_evento)
+    )
+    lat = normalizar_coordenada(os_reg.get("Latitude", ""), "lat")
+    lon = normalizar_coordenada(os_reg.get("Longitude", ""), "lon")
+    tem_coordenadas = lat is not None and lon is not None
+
+    # Prioridade global: todas as áreas deste evento com polígonos,
+    # inclusive subáreas sobrepostas a bairros maiores.
+    if tem_coordenadas:
+        for area in areas_evento:
+            nome = area["bairro"]
+            if any(ponto_em_bairro(lat, lon, poligono) for poligono in indice.get(nome, [])):
+                return nome, "Polígono"
+
+    bairro_textual = limpar_nome_bairro(os_reg.get("Bairro", ""))
+    if bairro_textual:
+        for area in areas_evento:
+            nome = area["bairro"]
+            # Não usar texto para contrariar o polígono quando a posição
+            # geográfica permite verificar que a O.S. está fora da área.
+            if bairro_textual == nome and (not indice.get(nome) or not tem_coordenadas):
+                return nome, "Bairro cadastrado"
+
+    endereco = os_reg.get("Endereço", "")
+    for area in areas_evento:
+        nome = area["bairro"]
+        if not indice.get(nome) and endereco_contem_localidade(endereco, nome):
+            return nome, "Endereço"
+    return None, None
+
+
+def correspondencia_territorial_evento_os(os_reg, cidade_evento, areas_evento,
+                                          bairros_geograficos=None, municipal=False):
+    """Compatibilidade: retorna apenas o nome da área territorialmente reconhecida."""
+    nome, _ = identificar_correspondencia_territorial_evento_os(
+        os_reg, cidade_evento, areas_evento, bairros_geograficos, municipal
+    )
+    return nome
+
+def dados_relatorio_concentracao(concentracao, pontos_cluster, proximidades, eventos, bairros_geograficos=None):
+    """Associa eventos às O.S. individualmente, por município, território e data.
+
+    Preserva o índice de cada O.S. associada para a classificação temporal
+    posterior, evitando atribuir um evento a todo o grupo indevidamente.
+    """
+    grupo = concentracao["GRUPO"]
+    os_grupo = pontos_cluster[pontos_cluster["_grupo"] == grupo].copy()
+    codigo = concentracao["ID_CONCENTRACAO"]
+    ativos = (
+        proximidades[proximidades["Concentração"] == codigo].copy()
+        if not proximidades.empty else pd.DataFrame()
+    )
+    # Consolidar somente dentro desta concentração, sem mudar índices da aba EVENTOS.
+    relacionados = {}
+    if (eventos is not None and not eventos.empty and not os_grupo.empty
+            and "Cidade" in eventos.columns and "Cidade" in os_grupo.columns):
+        # Um evento de outro município jamais será associado às O.S. do grupo.
+        # Filtrar primeiro evita reprocessar todas as áreas e geometrias dos
+        # eventos de API/THE/TIM para cada concentração, especialmente em reruns.
+        cidades_do_grupo = {
+            normalizar_municipio(valor) for valor in os_grupo["Cidade"]
+        } - {""}
+        eventos_candidatos = eventos.loc[
+            eventos["Cidade"].map(normalizar_municipio).isin(cidades_do_grupo)
+        ]
+        for _, evento in eventos_candidatos.iterrows():
+            if not evento_pertinente_data_analise(evento):
+                continue
+            cidade = normalizar_municipio(evento.get("Cidade", ""))
+            if not cidade:
+                continue
+            area_texto = evento.get("Áreas Impactadas", "")
+            municipal = evento_abrange_municipio(area_texto)
+            areas_evento = extrair_bairros_evento(
+                area_texto, evento.get("Cidade", ""), bairros_geograficos
+            )
+            # Restringe a busca geométrica aos polígonos deste evento.
+            # Evita percorrer todos os bairros do município para cada O.S.
+            chaves_areas = {a["bairro"] for a in areas_evento}
+            geometrias_evento = [b for b in (bairros_geograficos or [])
+                if (normalizar_municipio(b.get("municipio", "")) == cidade
+                    and not nomes_reconhecidos_feicao(b).isdisjoint(chaves_areas))
+                ] if not municipal else []
+            indice_geometrias = indexar_geometrias_evento(
+                geometrias_evento, cidade, areas_evento
+            )
+            nomes_compativeis = set()
+            criterios_por_os = {}
+            for idx_os, os_reg in os_grupo.iterrows():
+                nome, criterio = identificar_correspondencia_territorial_evento_os(
+                    os_reg, cidade, areas_evento, municipal=municipal,
+                    indice_geometrias=indice_geometrias,
+                )
+                if nome is not None:
+                    nomes_compativeis.add(nome)
+                    criterios_por_os[idx_os] = criterio
+            if criterios_por_os:
+                protocolo = re.sub(r"[\u200b-\u200d\ufeff]", "", normalizar_texto(evento.get("Protocolo"))).strip()
+                protocolo = re.sub(r"^(\d+)[.,]0+$", r"\1", protocolo)
+                if protocolo in {"", "-", "--", "NAN", "NONE", "NAT", "<NA>"}:
+                    # Sem identificador, só descartar cópias integrais da mesma linha.
+                    chave = ("linha", tuple(str(v) for v in evento))
+                else:
+                    # Mudanças de janela ou serviço não podem ampliar o vínculo temporal.
+                    chave = ("protocolo", protocolo, cidade, *(
+                        normalizar_texto(evento.get(campo)) for campo in
+                        ("Início", "Término Real", "Status", "Serviço", "Descrição do Serviço")
+                    ))
+                if chave not in relacionados:
+                    item = evento.to_dict()
+                    if chave[0] == "protocolo" and protocolo.isdecimal():
+                        item["Protocolo"] = protocolo
+                    relacionados[chave] = (item, set(), {}, {})
+                item, nomes, criterios, ativos_evento = relacionados[chave]
+                nomes.update(nomes_compativeis)
+                ativo = str(evento.get("Código do Ativo", "") or "").strip()
+                if ativo:
+                    ativos_evento.setdefault(normalizar_texto(ativo), ativo)
+                for indice, criterio in criterios_por_os.items():
+                    criterios.setdefault(indice, {})[criterio] = None
+
+    linhas = []
+    for item, nomes, criterios, ativos_evento in relacionados.values():
+        item["Bairros coincidentes"] = ", ".join(sorted(nomes))
+        if ativos_evento:
+            item["Código do Ativo"] = ", ".join(ativos_evento.values())
+        item["_indices_os_correspondentes"] = tuple(criterios)
+        item["_criterios_os_correspondentes"] = {
+            indice: ", ".join(str(v) for v in valores if v) for indice, valores in criterios.items()
+        }
+        linhas.append(item)
+    return os_grupo, ativos, pd.DataFrame(linhas)
+
+
+def interpretar_data_operacional(valor):
+    """Converte horários de eventos, inclusive '24/10/2026 09:30h'.
+
+    Uma data sem hora não é tratada como meia-noite: sem horário não se pode
+    confirmar vínculo temporal com O.S. Nenhuma data é deslocada entre fusos.
+    """
+    if valor is None or str(valor).strip().lower() in ("", "nan", "none", "nat", "-", "--"):
+        return pd.NaT
+    if isinstance(valor, (datetime, pd.Timestamp)):
+        t = pd.Timestamp(valor)
+        return t.tz_localize(None) if t.tzinfo is not None else t
+    texto = str(valor).strip()
+    # Exportação de eventos: hh:mmh ou hh:mm:ssh.
+    texto = re.sub(r"(?i)(?<=\d)\s*h\.?\s*$", "", texto).strip()
+    if re.fullmatch(r"\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{1,2}-\d{1,2}", texto):
+        return pd.NaT
+    try:
+        resultado = pd.to_datetime(texto, dayfirst=True, errors="coerce")
+        if pd.isna(resultado):
+            return pd.NaT
+        t = pd.Timestamp(resultado)
+        return t.tz_localize(None) if t.tzinfo is not None else t
+    except (ValueError, TypeError, OverflowError):
+        return pd.NaT
+
+
+def classificar_os_por_evento(os_grupo, eventos_relacionados):
+    """Associa cada O.S. a TODOS os eventos elegíveis separadamente.
+
+    Intervalo por evento: [início - 1h, término real + 3h].
+    Na falta de término, apenas eventos ainda abertos vão até o momento atual.
+    Correspondência territorial calculada individualmente com geometrias
+    no momento de montar os dados da concentração.
+    """
+    vinculadas, nao_vinculadas = [], []
+    agora = pd.Timestamp.now(tz=FUSO_FAROL).tz_localize(None)
+    for indice_os, os_reg in os_grupo.iterrows():
+        data_os = interpretar_data_operacional(os_reg.get("Dt. Emissão", ""))
+        cidade_os = normalizar_municipio(os_reg.get("Cidade", ""))
+        bairro_os = limpar_nome_bairro(os_reg.get("Bairro", ""))
+        protocolos = []
+        criterios_vinculo = []
+        if pd.notna(data_os) and eventos_relacionados is not None and not eventos_relacionados.empty:
+            for _, evento in eventos_relacionados.iterrows():
+                if cidade_os != normalizar_municipio(evento.get("Cidade", "")):
+                    continue
+                # Quando há resultado territorial georreferenciado, ele é
+                # específico da O.S.: não generalizar para toda a concentração.
+                if "_indices_os_correspondentes" in evento.index:
+                    ids_territoriais = evento.get("_indices_os_correspondentes")
+                    if indice_os not in (ids_territoriais or ()):
+                        continue
+                else:
+                    # Compatibilidade com chamadas sem os metadados de geometria.
+                    bairros = [limpar_nome_bairro(b) for b in
+                               str(evento.get("Bairros coincidentes", "")).split(",")]
+                    if ("Todo o município" not in str(evento.get("Bairros coincidentes", ""))
+                            and bairro_os not in bairros):
+                        continue
+                inicio = interpretar_data_operacional(evento.get("Início", ""))
+                fim = interpretar_data_operacional(evento.get("Término Real", ""))
+                encerrado = classificar_status_evento(evento.get("Status", ""))[0] == "Finalizado"
+                if pd.isna(inicio):
+                    continue
+                if pd.isna(fim):
+                    if encerrado:
+                        continue
+                    # Evento ainda aberto: não estender a janela para o futuro.
+                    limite_superior = agora
+                else:
+                    if fim < inicio:
+                        continue
+                    limite_superior = fim + pd.Timedelta(hours=3)
+                if inicio - pd.Timedelta(hours=1) <= data_os <= limite_superior:
+                    protocolo = str(evento.get("Protocolo", "") or "").strip()
+                    if protocolo.lower() in {"", "nan", "none", "-", "--"}:
+                        # Mantém eventos sem protocolo distinguíveis por ativo.
+                        protocolo = str(evento.get("Código do Ativo", "") or evento.get("Serviço", "") or "Evento").strip()
+                    protocolos.append(protocolo)
+                    if "_criterios_os_correspondentes" in evento.index:
+                        criterio = evento.get("_criterios_os_correspondentes")
+                        if isinstance(criterio, dict) and criterio.get(indice_os):
+                            criterios_vinculo.append(criterio[indice_os])
+        linha = os_reg.copy()
+        linha["Evento(s) vinculado(s)"] = ", ".join(dict.fromkeys(protocolos))
+        linha["Critério do vínculo"] = ", ".join(dict.fromkeys(criterios_vinculo))
+        if protocolos:
+            vinculadas.append(linha)
+        else:
+            nao_vinculadas.append(linha)
+    cols = list(os_grupo.columns) + ["Evento(s) vinculado(s)", "Critério do vínculo"]
+    def dataframe(linhas):
+        return pd.DataFrame(linhas).reindex(columns=cols) if linhas else pd.DataFrame(columns=cols)
+    return dataframe(vinculadas), dataframe(nao_vinculadas)
+
+
+
+def diagnosticar_os_nao_vinculadas(nao_vinculadas, eventos, bairros_geograficos=None):
+    """Explica por que cada O.S. não foi vinculada a evento automaticamente.
+
+    Respeita os mesmos critérios exatos de município, área e horário usados
+    para classificar: início -1h, término real +3h. Nunca cria vínculos.
+    A ausência de polígonos é explicitada, mas não amplia a abrangência.
+    """
+    resultado = nao_vinculadas.copy()
+    coluna = "Motivo da não vinculação"
+    if resultado.empty:
+        resultado[coluna] = pd.Series(dtype=str)
+        return resultado
+    if eventos is None or eventos.empty:
+        resultado[coluna] = "Nenhum evento disponível para análise"
+        return resultado
+
+    contextos_por_cidade = {}
+    for _, evento in eventos.iterrows():
+        cidade = normalizar_municipio(evento.get("Cidade", ""))
+        if not cidade or not evento_pertinente_data_analise(evento):
+            continue
+        areas_texto = evento.get("Áreas Impactadas", "")
+        municipal = evento_abrange_municipio(areas_texto)
+        areas = extrair_bairros_evento(
+            areas_texto, evento.get("Cidade", ""), bairros_geograficos
+        )
+        contextos_por_cidade.setdefault(cidade, []).append({
+            "municipal": municipal,
+            "areas": areas,
+            "geometrias": (
+                indexar_geometrias_evento(bairros_geograficos, cidade, areas)
+                if not municipal else {}
+            ),
+            "inicio": interpretar_data_operacional(evento.get("Início", "")),
+            "fim": interpretar_data_operacional(evento.get("Término Real", "")),
+            "encerrado": (
+                classificar_status_evento(evento.get("Status", ""))[0] == "Finalizado"
+            ),
+        })
+
+    agora = pd.Timestamp.now(tz=FUSO_FAROL).tz_localize(None)
+    def motivo(os_reg):
+        cidade = normalizar_municipio(os_reg.get("Cidade", ""))
+        if not cidade:
+            return "Município da O.S. não informado"
+        candidatos = contextos_por_cidade.get(cidade, [])
+        if not candidatos:
+            return "Nenhum evento elegível no município e dia analisado"
+        emissao = interpretar_data_operacional(os_reg.get("Dt. Emissão", ""))
+        if pd.isna(emissao):
+            return "Data/hora de emissão da O.S. ausente ou inválida"
+
+        motivos = []
+        for contexto in candidatos:
+            if not contexto["municipal"] and not contexto["areas"]:
+                motivos.append("Áreas Impactadas não informadas no evento")
+                continue
+            localidade, _ = identificar_correspondencia_territorial_evento_os(
+                os_reg, cidade, contexto["areas"],
+                municipal=contexto["municipal"],
+                indice_geometrias=contexto["geometrias"],
+            )
+            if localidade is None:
+                com_geometria = any(contexto["geometrias"].values())
+                lat = normalizar_coordenada(os_reg.get("Latitude", ""), "lat")
+                lon = normalizar_coordenada(os_reg.get("Longitude", ""), "lon")
+                if com_geometria and lat is not None and lon is not None:
+                    motivos.append("O.S. fora dos polígonos das áreas impactadas")
+                elif not com_geometria:
+                    motivos.append(
+                        "Sem polígono da área: bairro/endereço não coincide com o evento"
+                    )
+                else:
+                    motivos.append("Bairro/localidade não corresponde às áreas impactadas")
+                continue
+            inicio, fim = contexto["inicio"], contexto["fim"]
+            if pd.isna(inicio):
+                motivos.append("Evento sem data e horário de início válidos")
+            elif pd.isna(fim) and contexto["encerrado"]:
+                motivos.append("Evento finalizado sem horário de término real")
+            elif pd.notna(fim) and fim < inicio:
+                motivos.append("Horários de início e término do evento inconsistentes")
+            else:
+                limite = fim + pd.Timedelta(hours=3) if pd.notna(fim) else agora
+                if inicio - pd.Timedelta(hours=1) <= emissao <= limite:
+                    motivos.append("Vínculo automático não refletido; atualizar análise")
+                else:
+                    motivos.append("O.S. fora da janela temporal do evento")
+
+        # Diagnóstico mais específico/acionável quando existem eventos múltiplos.
+        preferencias = (
+            "Vínculo automático não refletido; atualizar análise",
+            "O.S. fora da janela temporal do evento",
+            "Evento finalizado sem horário de término real",
+            "Horários de início e término do evento inconsistentes",
+            "Evento sem data e horário de início válidos",
+            "Áreas Impactadas não informadas no evento",
+            "O.S. fora dos polígonos das áreas impactadas",
+            "Sem polígono da área: bairro/endereço não coincide com o evento",
+            "Bairro/localidade não corresponde às áreas impactadas",
+        )
+        return next((item for item in preferencias if item in motivos),
+                    "Não foi identificada correspondência territorial ou temporal")
+
+    resultado[coluna] = resultado.apply(motivo, axis=1)
+    return resultado
+
+
+def descricao_eventos_pdf(eventos_relacionados):
+    """Resumo Serviço / Código do Ativo dos eventos efetivamente relacionados à concentração."""
+    if eventos_relacionados is None or eventos_relacionados.empty:
+        return "Nenhum evento relacionado"
+    descricoes = []
+    for _, evento in eventos_relacionados.iterrows():
+        servico = str(evento.get("Serviço", "") or "").strip()
+        ativo = str(evento.get("Código do Ativo", "") or "").strip()
+        if servico.lower() in ("nan", "none", "nat"):
+            servico = ""
+        if ativo.lower() in ("nan", "none", "nat"):
+            ativo = ""
+        descricao = " / ".join(parte for parte in (servico, ativo) if parte)
+        if descricao and descricao not in descricoes:
+            descricoes.append(descricao)
+    return "; ".join(descricoes) if descricoes else "Evento sem serviço/ativo informado"
+
+
+def texto_relatorio(valor):
+    if valor is None or pd.isna(valor):
+        return "—"
+    return str(valor).strip() or "—"
+
+
+def mapa_exclusivo_concentracao(concentracao, os_grupo, ativos):
+    """Mapa compacto do agrupamento; não depende do enquadramento do mapa principal."""
+    lat, lon = float(concentracao["LATITUDE"]), float(concentracao["LONGITUDE"])
+    mapa = folium.Map(location=[lat, lon], zoom_start=16, tiles="OpenStreetMap",
+                      control_scale=True, zoom_control=False, attribution_control=True)
+    raio_grupo = RAIO_CONCENTRACAO_PADRAO
+    folium.Circle([lat, lon], radius=raio_grupo, color="#8522a5", weight=3,
+                  fill=True, fill_color="#8522a5", fill_opacity=0.07).add_to(mapa)
+    folium.Marker([lat, lon], icon=icone_alvo_concentracao_panorama()).add_to(mapa)
+    for _, registro in os_grupo.iterrows():
+        y = normalizar_coordenada(registro.get("Latitude"), "lat")
+        x = normalizar_coordenada(registro.get("Longitude"), "lon")
+        if y is None or x is None:
+            continue
+        cor = "#1677D2"
+        folium.CircleMarker([y, x], radius=4.5, color=cor, weight=1,
+                            fill=True, fill_color=cor, fill_opacity=.9).add_to(mapa)
+    # A tabela de proximidades não possui coordenadas: recuperá-las dos cadastros compartilhados.
+    cadastros = {"LOGGER": carregar_equipamentos("loggers"), "ATIVO": carregar_pocos()}
+    for _, ativo in ativos.iterrows():
+        tipo = str(ativo.get("Tipo", ""))
+        eh_logger = "LOGGER" in tipo.upper()
+        cadastro = cadastros["LOGGER" if eh_logger else "ATIVO"]
+        identificacao = str(ativo.get("Identificação", "") or "").strip()
+        correspondencias = cadastro[cadastro["IDENTIFICACAO_ATIVO"].astype(str).str.strip() == identificacao]
+        if correspondencias.empty:
+            continue
+        registro_geo = correspondencias.iloc[0]
+        y = normalizar_coordenada(registro_geo.get("LATITUDE"), "lat")
+        x = normalizar_coordenada(registro_geo.get("LONGITUDE"), "lon")
+        if y is None or x is None:
+            continue
+        identificacao = identificacao or str(ativo.get("Nome", "") or tipo)
+        folium.Marker(
+            [y, x], icon=folium.Icon(icon="signal" if eh_logger else "tint",
+                                    prefix="fa", color="orange" if eh_logger else "blue"),
+            tooltip=folium.Tooltip(html_escape(identificacao), permanent=True,
+                                  direction="top", offset=(0, -12),
+                                  class_name="farol-rotulo-relatorio"),
+            z_index_offset=0 if eh_logger else 1000,
+        ).add_to(mapa)
+    mapa.get_root().header.add_child(Element("""<style>
+    .leaflet-tooltip.farol-rotulo-relatorio {background:rgba(255,255,255,.96);color:#1e293b;
+      border:1px solid #cbd5e1;border-radius:4px;padding:2px 5px;
+      font:600 11px Arial,sans-serif;box-shadow:0 1px 3px #0002;white-space:nowrap}
+    </style>"""))
+    # O círculo inteiro deve caber no enquadramento; pequena margem para ruas e rótulos.
+    delta_lat = (raio_grupo * 1.13) / 111320.0
+    delta_lon = (raio_grupo * 1.13) / (111320.0 * max(.2, math.cos(math.radians(lat))))
+    mapa.fit_bounds([[lat-delta_lat, lon-delta_lon], [lat+delta_lat, lon+delta_lon]],
+                    padding=(12, 12))
+    return mapa
+
+
+def secao_pdf_acompanhamento(concentracao, largura=26.6*cm):
+    codigo = concentracao["ID_CONCENTRACAO"]
+    ids, livres = painel.estado(codigo)
+    partes = []
+    for i in ids or [None]:
+        partes.extend(ficha_pdf(painel.fichas.get(i), largura))
+    if ids and livres:
+        partes.append(Paragraph(f"{len(livres)} O.S. aguardam avaliação.", getSampleStyleSheet()["BodyText"]))
+    return partes
+
+
+def ficha_pdf(dados, largura):
+    vinculo = bool(dados)
+    numero = f"{dados['numero']:03}" if dados else ""
+    if dados:
+        dados = dict(dados, qtd_reclamacoes=len(dados["os"]),
+                     finalizado="Sim" if dados["status"]=="Concluído" else "Não",
+                     descricao=dados["descricao"]+" · Direcionamento: "+dados["direcionamento"])
+
+
+    azul = colors.HexColor("#193C65")
+    azul_escuro = colors.HexColor("#25354B")
+    cinza = colors.HexColor("#53657C")
+    fundo = colors.HexColor("#F1F5FA")
+    borda = colors.HexColor("#DCE4EE")
+    corpo = ParagraphStyle("AcompCompactoCorpo", fontName="Helvetica", fontSize=9.0,
+                           leading=12, textColor=azul_escuro, splitLongWords=True)
+    titulo = ParagraphStyle("AcompCompactoTitulo", parent=corpo, fontName="Helvetica-Bold",
+                            fontSize=10.5, leading=13, textColor=colors.white)
+    nome = ParagraphStyle("AcompCompactoNome", parent=corpo, fontName="Helvetica-Bold",
+                          fontSize=8, leading=10, textColor=cinza)
+    texto = ParagraphStyle("AcompCompactoTexto", parent=corpo, fontSize=9.0, leading=12)
+    meta = ParagraphStyle("AcompCompactoMeta", parent=corpo, fontName="Helvetica-Bold",
+                         fontSize=8.4, leading=11, textColor=azul)
+
+    def par(v, estilo=texto):
+        if v is None or str(v).strip() == "":
+            v = "Não informado"
+        return Paragraph(xml_escape(str(v)).replace("\n", "<br/>"), estilo)
+
+    def campo(rotulo, valor):
+        return [par(rotulo, nome), par(valor)]
+
+    def faixa(rotulo):
+        tabela = Table([[par(rotulo, titulo)]], colWidths=[largura], hAlign="LEFT")
+        tabela.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), azul),
+            ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ]))
+        return tabela
+
+    cabecalho = "TESTE · ACOMPANHAMENTO" + (f" · FICHA {numero}" if numero else "")
+    saida = [Spacer(1, 4), faixa(cabecalho), Spacer(1, 3)]
+    if not vinculo or not dados:
+        saida.append(par("Nenhum acompanhamento operacional iniciado para esta concentração."
+                         if not vinculo else "Ficha vinculada não localizada."))
+        return saida
+
+    # Apenas dados essenciais na ficha impressa: os campos administrativos
+    # (título, identificação e atualização) continuam na fonte ativa,
+    # mas não ocupam espaço no PDF.
+    campos_resumo = [
+        ("Status / Finalizado", f"{dados.get('status', '')} · {dados.get('finalizado', '')}"),
+        ("Município / Regional", f"{dados.get('municipio', '')} · {dados.get('regional', '')}"),
+        ("Reclamações / Unidade", f"{dados.get('qtd_reclamacoes', '')} · {dados.get('unidade', '')}"),
+    ]
+    if str(dados.get("data_finalizacao", "") or "").strip():
+        campos_resumo.append(("Data de finalização", dados["data_finalizacao"]))
+
+    grade = Table([[campo(k, v) for k, v in campos_resumo]],
+                  colWidths=[largura / len(campos_resumo)] * len(campos_resumo),
+                  hAlign="LEFT")
+    grade.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("BACKGROUND", (0, 0), (-1, -1), fundo),
+        ("LINEBELOW", (0, 0), (-1, -1), .3, borda),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    saida.extend([grade, Spacer(1, 4)])
+
+    validacoes = [("ArcGIS", dados.get("arcgis", "")),
+                  ("SIA", dados.get("sia", "")),
+                  ("Loggers", dados.get("loggers", "")),
+                  ("Retorno Operação/Controle", dados.get("retorno_operacao", ""))]
+    val = Table([[campo(k, v) for k, v in validacoes]],
+                colWidths=[largura/4]*4, hAlign="LEFT")
+    val.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("BACKGROUND", (0, 0), (-1, -1), fundo),
+        ("LINEBELOW", (0, 0), (-1, -1), .3, borda),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    # Histórico de movimentações permanece na fonte do acompanhamento, mas
+    # não ocupa espaço nas fichas PDF (individual e consolidada).
+    saida.extend([par("VALIDAÇÕES OPERACIONAIS", meta), Spacer(1, 2), val,
+                  Spacer(1, 4), par("DESCRIÇÃO DA OCORRÊNCIA", meta),
+                  Spacer(1, 2), par(dados.get("descricao", ""))])
+    return saida
+
+
+
+def evidencias_graficas_pdf(ativos, indice_imagens, fonte="Helvetica", largura=26.6*cm):
+    """Inclui no PDF somente loggers próximos com gráfico válido no dia.
+
+    Loggers sem evidência não geram seção, espaço reservado nem página vazia.
+    A identificação dos demais equipamentos nos mapas/listagens é preservada.
+    """
+    # Verifica a evidência antes de criar a seção.
+    # Um cadastro sem imagem, ou uma captura ilegível, não deve criar
+    # blocos vazios no relatório.
+    evidencias = []
+    for logger in filtrar_loggers(ativos):
+        registro = (indice_imagens or {}).get(chave_logger(logger))
+        if not registro or not registro.get("imagem"):
+            continue
+        foto = registro["imagem"]
+        try:
+            from PIL import Image as ImagemPIL
+            with ImagemPIL.open(io.BytesIO(foto)) as imagem_pil:
+                iw, ih = imagem_pil.size
+                imagem_pil.verify()
+            if iw <= 0 or ih <= 0:
+                continue
+            img_w = min(largura, 25.4*cm)
+            img_h = img_w * ih / iw
+            if img_h > 9.8*cm:
+                fator = 9.8*cm / img_h
+                img_w *= fator
+                img_h *= fator
+            evidencia = Image(io.BytesIO(foto), width=img_w, height=img_h)
+            evidencias.append((logger, registro, evidencia))
+        except Exception:
+            # Imagens inválidas não criam espaços nem títulos no PDF.
+            continue
+
+    if not evidencias:
+        return []
+
+    estilo = ParagraphStyle(
+        "LoggerGraficoCorpo", fontName=fonte, fontSize=9, leading=13,
+        textColor=colors.HexColor("#273449"), spaceAfter=5,
+    )
+    subtitulo = ParagraphStyle(
+        "LoggerGraficoTitulo", parent=estilo, fontSize=13, leading=17,
+        spaceAfter=10, textColor=colors.HexColor("#17365D"),
+    )
+    # Sem PageBreak forçado: o ReportLab aproveita o espaço livre após
+    # as O.S. e a descrição. Se um gráfico não couber, ele continua na
+    # próxima página, sem criar uma página só para a quebra de seção.
+    conteudo = [Spacer(1, 0.16*cm)]
+    for i, (logger, _registro, evidencia) in enumerate(evidencias, 1):
+        identificacao = rotulo_logger(logger)
+        distancia = str(logger.get("Distância", "") or "Não informada")
+        elementos = []
+        if i == 1:
+            # Não deixar o título isolado ao final de uma página.
+            elementos.append(Paragraph("Evidências gráficas dos loggers próximos", subtitulo))
+        elementos.extend([
+            Paragraph(xml_escape(f"Logger {i} — {identificacao} | Distância: {distancia}"), estilo),
+            Spacer(1, 0.12*cm),
+            evidencia,
+            Spacer(1, 0.22*cm),
+        ])
+        # Rótulo e imagem ficam juntos; apenas a paginação necessária
+        # (em especial quando existem vários gráficos) é permitida.
+        conteudo.append(KeepTogether(elementos))
+    return conteudo
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def indice_do_dia(id_planilha, hoje):
+    # O leitor oficial também apaga gráficos expirados. Aqui só consultamos.
+    try:
+        linhas = obter_aba_para_leitura(ABA_GRAFICOS, id_planilha).get_all_values()
+    except gspread.exceptions.WorksheetNotFound:
+        return {}
+    registros = {}
+    for linha in linhas[1:]:
+        if len(linha) < 5 or linha[0] != hoje or not linha[1]:
+            continue
+        try:
+            imagem = base64.b64decode("".join(linha[4:]), validate=True)
+        except ValueError:
+            continue
+        if imagem:
+            registros[linha[1]] = {"logger": linha[2], "atualizado_em": linha[3], "imagem": imagem}
+    return registros
+
+
+def interface_graficos_logger(ativos, codigo):
+    loggers = filtrar_loggers(ativos)
+    if not loggers:
+        return
+
+    st.markdown("#### 📈 Evidências gráficas dos loggers")
+    st.caption(
+        f"{len(loggers)} logger(s) dentro do raio operacional. "
+        "Gráficos compartilhados entre analistas até 23h59 (horário de Teresina)."
+    )
+    with st.expander("Consultar gráficos de pressão dos loggers"):
+        try:
+            graficos = indice_do_dia(SPREADSHEET_ID, dia_graficos())
+        except Exception as erro:
+            st.error(f"Não foi possível consultar os gráficos compartilhados: {erro}")
+            return
+
+        for logger in loggers:
+            chave = chave_logger(logger)
+            atual = graficos.get(chave)
+            nome = rotulo_logger(logger)
+            chave_confirmacao = f"lab24_farol_confirmar_exclusao_{codigo}_{chave}"
+            chave_versao = f"lab24_farol_versao_colagem_{chave}"
+
+            st.markdown(
+                f"**Logger {html_escape(nome)}** — "
+                f"{html_escape(str(logger.get('Distância', '')))}"
+            )
+            if atual:
+                st.success(f"Gráfico disponível — atualizado em {atual.get('atualizado_em', '')}")
+                st.image(atual["imagem"], width=550)
+            else:
+                # Se outro analista excluiu o gráfico, descarta confirmação obsoleta.
+                st.session_state.pop(chave_confirmacao, None)
+                st.info(
+                    "Gráfico ainda não adicionado hoje. "
+                    "Este logger não aparecerá na seção de evidências do PDF."
+                )
+
+
+def gerar_pdf_concentracao(concentracao, os_grupo, ativos, eventos_relacionados, raio, imagem_mapa=None, indice_imagens=None):
+    """Gera PDF em memória, sem gravar ou alterar informações no Sheets."""
+    fonte_regular = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    fonte_negrito = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+    if os.path.isfile(fonte_regular) and "FarolDejaVu" not in pdfmetrics.getRegisteredFontNames():
+        pdfmetrics.registerFont(TTFont("FarolDejaVu", fonte_regular))
+        pdfmetrics.registerFont(TTFont("FarolDejaVu-Bold", fonte_negrito))
+        pdfmetrics.registerFontFamily("FarolDejaVu", normal="FarolDejaVu", bold="FarolDejaVu-Bold")
+    fonte = "FarolDejaVu" if "FarolDejaVu" in pdfmetrics.getRegisteredFontNames() else "Helvetica"
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), leftMargin=1.4*cm,
+                            rightMargin=1.4*cm, topMargin=1.3*cm, bottomMargin=1.3*cm)
+    estilos = getSampleStyleSheet()
+    normal = ParagraphStyle("FarolNormal", parent=estilos["Normal"], fontName=fonte, fontSize=8.5, leading=12)
+    pequeno = ParagraphStyle("FarolPequeno", parent=normal, fontSize=7, leading=10)
+    titulo = ParagraphStyle("FarolTitulo", parent=normal, fontSize=17, leading=22, spaceAfter=8)
+    subtitulo = ParagraphStyle("FarolSubtitulo", parent=normal, fontSize=11, leading=16, spaceBefore=12, spaceAfter=6)
+    historia = []
+    def p(valor, estilo=pequeno):
+        return Paragraph(xml_escape(texto_relatorio(valor)), estilo)
+    def tabela(cabecalho, linhas, larguras):
+        dados = [[p(v) for v in cabecalho]] + [[p(v) for v in linha] for linha in linhas]
+        t = Table(dados, colWidths=larguras, repeatRows=1, hAlign="LEFT")
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E9EFF7")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("GRID", (0, 0), (-1, -1), 0.25, colors.HexColor("#D4DCE5")),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ]))
+        return t
+    historia.append(p("Farol Operacional — " + str(concentracao["ID_CONCENTRACAO"]), titulo))
+    historia.append(p("RELATÓRIO INDIVIDUAL DE CONCENTRAÇÃO | VISÃO TERRITORIAL", pequeno))
+    historia.append(Spacer(1, .25*cm))
+    if imagem_mapa:
+        # Ficha em duas colunas: 55% mapa e 45% dados. O restante do PDF permanece tabular.
+        largura_mapa, largura_info = 14.15*cm, 11.15*cm
+        altura_mapa = 12.1*cm
+        mapa_pdf = Image(io.BytesIO(imagem_mapa), width=largura_mapa, height=altura_mapa)
+        mapa_pdf.hAlign = "LEFT"
+        cidades_ficha = ", ".join(sorted({str(v).strip() for v in os_grupo["Cidade"] if str(v).strip()}))
+        info = [
+            p("RESUMO OPERACIONAL", subtitulo), Spacer(1, .15*cm),
+            p(f"O.S.: {len(os_grupo)}", normal), Spacer(1, .18*cm),
+            p(f"Matrículas distintas: {concentracao['QTD_MATRICULAS']}", normal), Spacer(1, .18*cm),
+            p(f"Município: {cidades_ficha or 'Não informado'}", normal), Spacer(1, .18*cm),
+            p(f"Bairros: {texto_relatorio(concentracao['BAIRROS'])}", normal), Spacer(1, .18*cm),
+            p(f"Equipamentos próximos: {len(ativos)}", normal), Spacer(1, .18*cm),
+            p(f"Eventos relacionados: {descricao_eventos_pdf(eventos_relacionados)}", normal), Spacer(1, .18*cm),
+            p(f"Raio operacional: {raio} m", normal), Spacer(1, .25*cm),
+            p("A imagem mostra a concentração e seus equipamentos próximos. A proximidade não comprova vínculo hidráulico ou causalidade.", pequeno),
+        ]
+        ficha = Table([[mapa_pdf, info]], colWidths=[largura_mapa+.35*cm, largura_info],
+                      hAlign="LEFT")
+        ficha.setStyle(TableStyle([
+            ("VALIGN", (0,0), (-1,-1), "TOP"),
+            ("BACKGROUND", (1,0), (1,0), colors.HexColor("#F4F7FB")),
+            ("LEFTPADDING", (0,0), (0,0), 0),
+            ("RIGHTPADDING", (0,0), (0,0), 6),
+            ("LEFTPADDING", (1,0), (1,0), 12),
+            ("TOPPADDING", (0,0), (-1,-1), 7),
+            ("BOTTOMPADDING", (0,0), (-1,-1), 7),
+        ]))
+        historia.append(ficha)
+        historia.append(Spacer(1, .25*cm))
+    cidades = ", ".join(sorted({str(v).strip() for v in os_grupo["Cidade"] if str(v).strip()}))
+    resumo = (
+        f"Município(s): {cidades or 'Não informado'} | Bairros: {texto_relatorio(concentracao['BAIRROS'])} | "
+        f"O.S.: {len(os_grupo)} | Matrículas: {concentracao['QTD_MATRICULAS']} | "
+        f"Raio operacional: {raio} m"
+    )
+    historia.append(p(resumo, normal))
+    historia.append(p(f"Centro: {float(concentracao['LATITUDE']):.6f}, {float(concentracao['LONGITUDE']):.6f}", normal))
+    vinculadas, nao_vinculadas = classificar_os_por_evento(os_grupo, eventos_relacionados)
+    manuais = listar_vinculos_os_manuais(os_grupo.get("Nº da O.S", []))
+    vinculadas, nao_vinculadas = aplicar_vinculos_manuais(
+        vinculadas, nao_vinculadas, manuais
+    )
+    eventos_incluidos = eventos_manuais_do_grupo(manuais, os_grupo)
+    if eventos_incluidos:
+        nomes = ", ".join(str(e.get("Protocolo") or e.get("Serviço") or "Evento")
+                          for e in eventos_incluidos)
+        historia.append(p("Eventos associados manualmente: " + nomes, normal))
+    colunas = ["Nº da O.S", "Matrícula", "Cidade", "Bairro", "Status OS", "Dt. Emissão", "Serviço Executado"]
+    for nome_grupo, base in (("Ordens vinculadas aos eventos", vinculadas),
+                             ("Ordens não vinculadas", nao_vinculadas)):
+        historia.append(p(f"{nome_grupo} ({len(base)})", subtitulo))
+        if base.empty:
+            historia.append(p("Nenhuma O.S. nesta categoria.", pequeno))
+        else:
+            linhas = [[r.get(c, "") for c in colunas] for _, r in base.iterrows()]
+            historia.append(tabela(colunas, linhas, [2.1*cm, 2.2*cm, 2.5*cm, 3.0*cm, 3.0*cm, 3.3*cm, 10.0*cm]))
+    historia.append(p("Poços / ativos e loggers próximos", subtitulo))
+    if ativos.empty:
+        historia.append(p("Nenhum equipamento encontrado no raio operacional.", normal))
+    else:
+        cols = ["Tipo", "Identificação", "Nome", "Município", "Distância"]
+        historia.append(tabela(cols, [[r.get(c, "") for c in cols] for _, r in ativos.iterrows()],
+                                [3.0*cm, 4.0*cm, 10.0*cm, 5.0*cm, 4.1*cm]))
+    historia.append(p("Eventos relacionados por município e bairro", subtitulo))
+    if eventos_relacionados.empty:
+        historia.append(p("Nenhum evento relacionado por correspondência de município e bairro.", normal))
+    else:
+        cols = ["Protocolo", "Status", "Cidade", "Bairros coincidentes", "Início", "Término Real", "Serviço"]
+        historia.append(tabela(cols, [[r.get(c, "") for c in cols] for _, r in eventos_relacionados.iterrows()],
+                                [3.1*cm, 2.5*cm, 3.0*cm, 4.5*cm, 4.2*cm, 4.2*cm, 4.6*cm]))
+    historia.extend(secao_pdf_acompanhamento(concentracao, largura=26.6*cm))
+    historia.extend(evidencias_graficas_pdf(ativos, indice_imagens, fonte=fonte))
+    historia.append(Spacer(1, 0.3*cm))
+    historia.append(p("Nota: a relação de eventos é indicativa, baseada na coincidência de bairros e município; não comprova causalidade.", pequeno))
+    doc.build(historia)
+    return buffer.getvalue()
+
+
+def exibir_relatorio_concentracao(codigo, concentracoes, pontos_cluster, proximidades, eventos,
+                                  raio, bairros_geograficos=None, dados_preparados=None):
+    """Renderiza somente a ficha solicitada; reaproveita o cruzamento já calculado.
+
+    Nenhuma outra concentração deve criar tabelas, widgets de logger ou relatórios
+    durante um rerun decorrente da edição do acompanhamento operacional.
+    """
+    registro = concentracoes[concentracoes["ID_CONCENTRACAO"] == codigo]
+    if registro.empty:
+        st.warning("Concentração não encontrada com os filtros atuais.")
+        return
+    concentracao = registro.iloc[0]
+    if dados_preparados is None:
+        os_grupo, ativos, eventos_relacionados = dados_relatorio_concentracao(
+            concentracao, pontos_cluster, proximidades, eventos, bairros_geograficos
+        )
+    else:
+        os_grupo, ativos, eventos_relacionados = dados_preparados
+    cidades = sorted({str(c).strip() for c in os_grupo["Cidade"] if str(c).strip()})
+    st.subheader(f"{codigo} — {', '.join(cidades) or 'Município não informado'}")
+    st.caption(f"Bairros: {concentracao['BAIRROS'] or 'Não informados'}")
+    a, b, c = st.columns(3)
+    a.metric("O.S.", len(os_grupo))
+    b.metric("Matrículas distintas", int(concentracao["QTD_MATRICULAS"]))
+    c.metric("Equipamentos próximos", len(ativos))
+    st.markdown(
+        f"**Eventos relacionados:** {len(eventos_relacionados)} evento(s) identificado(s)"
+        if not eventos_relacionados.empty else "**Eventos relacionados:** nenhum evento identificado"
+    )
+    st.caption(
+        f"Centro geográfico: {float(concentracao['LATITUDE']):.6f}, "
+        f"{float(concentracao['LONGITUDE']):.6f} | Raio operacional: {raio} m"
+    )
+    try:
+        manuais = listar_vinculos_os_manuais(os_grupo.get("Nº da O.S", []))
+    except Exception as erro:
+        st.error(f"Não foi possível conferir os vínculos manuais no Supabase: {erro}")
+        return
+    vinculadas, nao_vinculadas = classificar_os_por_evento(os_grupo, eventos_relacionados)
+    vinculadas, nao_vinculadas = aplicar_vinculos_manuais(
+        vinculadas, nao_vinculadas, manuais
+    )
+    # Explica por que as O.S. restantes não cumpriram território e horário,
+    # sem transformar ausência de polígono em vinculação municipal automática.
+    nao_vinculadas = diagnosticar_os_nao_vinculadas(
+        nao_vinculadas, eventos, bairros_geograficos
+    )
+    colunas_os = ["Nº da O.S", "Matrícula", "Cidade", "Bairro", "Endereço",
+                  "Status OS", "Dt. Emissão", "Serviço Executado",
+                  "Evento(s) vinculado(s)", "Critério do vínculo"]
+    colunas_nao_vinculadas = colunas_os + ["Motivo da não vinculação"]
+    st.markdown(f"#### Ordens vinculadas aos eventos ({len(vinculadas)})")
+    st.dataframe(
+        vinculadas.reindex(columns=colunas_os).fillna(""),
+        width="stretch", hide_index=True,
+    )
+    st.markdown(f"#### Ordens não vinculadas ({len(nao_vinculadas)})")
+    if not nao_vinculadas.empty:
+        motivos = nao_vinculadas["Motivo da não vinculação"].value_counts()
+        with st.expander("🔎 Diagnóstico das O.S. sem vínculo", expanded=False):
+            st.caption(
+                "A ausência de polígonos não impede a vinculação por bairro, "
+                "endereço ou abrangência municipal explícita. O diagnóstico "
+                "identifica o motivo provável da não associação automática."
+            )
+            st.dataframe(
+                pd.DataFrame({
+                    "Motivo": motivos.index,
+                    "Quantidade de O.S.": motivos.values,
+                }),
+                width="stretch", hide_index=True,
+            )
+    st.dataframe(nao_vinculadas.reindex(columns=colunas_nao_vinculadas).fillna(""),
+                 width="stretch", hide_index=True)
+    st.markdown("#### Poços / ativos e loggers próximos")
+    if ativos.empty:
+        st.info("Nenhum equipamento dentro do raio operacional desta concentração.")
+    else:
+        st.dataframe(ativos[["Tipo", "Identificação", "Nome", "Município", "Distância"]],
+                     width="stretch", hide_index=True)
+    st.markdown("#### Eventos relacionados")
+    st.caption(
+        "Associações automáticas: município, polígono/bairro e janela temporal. "
+        "Associações manuais: confirmação do analista, sem presumir causalidade."
+    )
+    if eventos_relacionados.empty:
+        st.info("Nenhum evento associado automaticamente por território.")
+    else:
+        colunas_eventos = ["Protocolo", "Status", "Cidade", "Bairros coincidentes", "Início", "Término Real", "Serviço", "Descrição do Serviço"]
+        st.dataframe(eventos_relacionados.reindex(columns=colunas_eventos).fillna(""),
+                     width="stretch", hide_index=True)
+    eventos_manuais_visiveis = eventos_manuais_do_grupo(manuais, os_grupo)
+    if eventos_manuais_visiveis:
+        st.caption(f"Eventos com vínculos manuais: {len(eventos_manuais_visiveis)}")
+        st.dataframe(
+            pd.DataFrame(eventos_manuais_visiveis).reindex(
+                columns=["Protocolo", "Serviço", "Código do Ativo", "Início", "Cidade", "Status"]
+            ).fillna(""),
+            width="stretch", hide_index=True,
+        )
+    # A colagem de prints não altera os dados operacionais do Farol.
+    interface_graficos_logger(ativos, codigo)
+    # Captura cartográfica apenas sob demanda; evita Chromium em cada rerun do Streamlit.
+    if st.button("📸 Preparar PDF com mapa da concentração", key=f"preparar_pdf_{codigo}"):
+        try:
+            limpar_cache_vinculos_manuais()
+            with st.spinner("Capturando mapa aproximado e preparando relatório..."):
+                mapa_ficha = mapa_exclusivo_concentracao(concentracao, os_grupo, ativos)
+                imagem_ficha = capturar_mapa_folium(mapa_ficha, largura=800, altura=690)
+                st.session_state[f"lab24_farol_pdf_individual_{codigo}"] = gerar_pdf_concentracao(
+                    concentracao, os_grupo, ativos, eventos_relacionados, raio, imagem_ficha,
+                    indice_imagens=indice_do_dia(SPREADSHEET_ID, dia_graficos()),
+                )
+        except Exception as erro:
+            st.error(f"Não foi possível gerar o PDF cartográfico: {erro}")
+    if st.session_state.get(f"lab24_farol_pdf_individual_{codigo}"):
+        st.download_button("📄 Baixar relatório em PDF", data=st.session_state[f"lab24_farol_pdf_individual_{codigo}"],
+                           file_name=f"TESTE_Farol_{codigo}_{datetime.now(FUSO_FAROL):%Y%m%d}.pdf",
+                           mime="application/pdf", key=f"baixar_pdf_{codigo}")
+
+
+
+@st.dialog("⚡ Eventos x O.S.", width="large")
+def modal_eventos():
+    """Uma tabela de eventos para consulta e um gráfico filtrado por município."""
+    st.subheader("Eventos x O.S. por bairro")
+    if df_eventos.empty:
+        st.info("A aba EVENTOS ainda não possui dados.")
+        return
+
+    # Selecionar uma cidade evita misturar, no mesmo gráfico, bairros homônimos
+    # de municípios diferentes. O mesmo filtro alimenta a tabela de edição.
+    eventos_base = df_eventos.reset_index(drop=True)
+    cidades = sorted({
+        str(c).strip() for c in eventos_base["Cidade"].fillna("")
+        if str(c).strip()
+    }, key=normalizar_municipio)
+    if cidades:
+        municipio_selecionado = st.selectbox(
+            "Município — eventos e gráfico",
+            cidades,
+            key="lab24_farol_eventos_municipio_filtro",
+        )
+        cidade_chave = normalizar_municipio(municipio_selecionado)
+        eventos_visiveis = eventos_base.loc[
+            eventos_base["Cidade"].map(normalizar_municipio) == cidade_chave
+        ].copy()
+    else:
+        municipio_selecionado = ""
+        cidade_chave = ""
+        eventos_visiveis = eventos_base.copy()
+        st.caption("Os eventos cadastrados não possuem município informado.")
+
+    # Cada linha do relacionamento corresponde a um bairro impactado por evento.
+    # A análise é calculada uma única vez e exibida na própria tabela de eventos.
+    rel = (
+        relacionar_eventos_pontos(eventos_base, df_pontos, bairros)
+        if not df_pontos.empty else pd.DataFrame()
+    )
+    if not rel.empty:
+        rel_municipio = rel.loc[
+            rel["Cidade"].map(normalizar_municipio) == cidade_chave
+        ].copy() if cidade_chave else rel.copy()
+        resumo_os = (
+            rel.groupby("_indice_evento", as_index=True)["O.S. encontradas"]
+            .sum().astype(int)
+        )
+        resumo_bairros = (
+            rel.groupby("_indice_evento", as_index=True)["Bairro"]
+            .agg(lambda col: ", ".join(dict.fromkeys(str(v) for v in col if str(v).strip())))
+        )
+        resumo_criterios = (
+            rel.groupby("_indice_evento", as_index=True)["Critérios de associação"]
+            .agg(lambda col: " | ".join(str(v) for v in col if str(v).strip()))
+        )
+    else:
+        rel_municipio = pd.DataFrame()
+        resumo_os = pd.Series(dtype=int)
+        resumo_bairros = pd.Series(dtype=str)
+        resumo_criterios = pd.Series(dtype=str)
+
+    st.markdown("### Eventos armazenados e O.S. relacionadas")
+    colunas_evento = [c for c in [
+        "Data", "Status", "Cidade", "Serviço", "Protocolo",
+        "Áreas Impactadas", "Descrição do Serviço"
+    ] if c in eventos_visiveis.columns]
+    # Preserva o índice da aba EVENTOS mesmo filtrando por município.
+    indices_visiveis = list(eventos_visiveis.index)
+    tabela = eventos_visiveis.loc[:, colunas_evento].copy()
+    tabela["O.S. encontradas"] = [int(resumo_os.get(i, 0)) for i in indices_visiveis]
+    tabela["Bairros com O.S."] = [str(resumo_bairros.get(i, "")) for i in indices_visiveis]
+    tabela["Critérios de associação"] = [
+        str(resumo_criterios.get(i, "")) for i in indices_visiveis
+    ]
+    tabela["Abrangência territorial"] = [
+        "Todo o município" if evento_abrange_municipio(valor)
+        else "Bairros ou subáreas informados"
+        for valor in eventos_visiveis["Áreas Impactadas"]
+    ]
+    tabela = tabela.reset_index(drop=True)
+
+    st.dataframe(tabela, width="stretch", hide_index=True, height=330)
+
+    # Diagnóstico espacial dos nomes deste evento — usa SOMENTE as feições
+    # já carregadas. Não adiciona leituras ao Google Sheets nem recria o mapa.
+    with st.expander("🔎 Diagnóstico dos bairros e subáreas não reconhecidos", expanded=False):
+        if eventos_visiveis.empty:
+            st.info("Nenhum evento disponível neste município.")
+        else:
+            opcoes_diag = list(eventos_visiveis.index)
+            selecao_diag = st.selectbox(
+                "Evento para conferir a abrangência geográfica",
+                opcoes_diag,
+                format_func=lambda idx: (
+                    f"{str(eventos_base.iloc[idx].get('Protocolo', '') or 'Sem protocolo')} — "
+                    f"{str(eventos_base.iloc[idx].get('Serviço', '') or 'Sem serviço')} "
+                    f"({str(eventos_base.iloc[idx].get('Data', '') or 'Sem data')})"
+                ),
+                key=f"lab24_farol_diag_bairros_{cidade_chave or 'SEM_CIDADE'}",
+            )
+            evento_diag = eventos_base.iloc[selecao_diag]
+            cidade_diag = evento_diag.get("Cidade", "")
+            valor_areas = str(evento_diag.get("Áreas Impactadas", "") or "")
+            st.caption("Texto efetivamente gravado em EVENTOS → Áreas Impactadas:")
+            st.code(valor_areas if valor_areas.strip() else "(campo vazio)", language=None)
+            municipal_diag = evento_abrange_municipio(valor_areas)
+            areas_diag = extrair_bairros_evento(valor_areas, cidade_diag, bairros)
+            catalogo_diag = indice_nomes_bairros(bairros, cidade_diag)
+            if municipal_diag:
+                st.success(
+                    "Abrangência declarada: todo o município. O Farol considera "
+                    "as O.S. da cidade dentro da janela temporal, mesmo sem polígonos."
+                )
+            elif not areas_diag:
+                st.warning(
+                    "Nenhum bairro ou subárea foi extraído do campo Áreas Impactadas. "
+                    "Se as localidades estiverem apenas na mensagem do WhatsApp ou na "
+                    "Descrição do Serviço, informe a lista em Áreas Impactadas na edição do evento."
+                )
+            else:
+                diagnostico = pd.DataFrame([
+                    {
+                        "Bairro ou subárea interpretada": a["bairro"],
+                        "Polígono no município": (
+                            "Encontrado" if a["bairro"] in catalogo_diag else "Não encontrado"
+                        ),
+                    }
+                    for a in areas_diag
+                ])
+                st.dataframe(diagnostico, hide_index=True, width="stretch")
+                encontrados_diag = int((diagnostico["Polígono no município"] == "Encontrado").sum())
+                st.caption(
+                    f"Bairros e subáreas reconhecidos na base cartográfica: "
+                    f"{encontrados_diag} de {len(diagnostico)} localidades informadas."
+                )
+                ausentes = diagnostico.loc[
+                    diagnostico["Polígono no município"] == "Não encontrado",
+                    "Bairro ou subárea interpretada",
+                ].tolist()
+                if ausentes:
+                    st.warning(
+                        "Sem correspondência exata na base geográfica de "
+                        f"{cidade_diag}: {', '.join(ausentes)}. "
+                        "Confirme a nomenclatura no arquivo GPKG/KMZ/KML do município. "
+                        "O Farol não marca bairros ou subáreas por aproximação de nomes."
+                    )
+                else:
+                    st.success("Todos os bairros e subáreas interpretados possuem polígonos no município.")
+            st.caption(
+                f"Cobertura cartográfica carregada: {len(catalogo_diag)} "
+                "nome(s) distinto(s) de bairros e subáreas neste município."
+            )
+            with st.expander("Ver nomes de bairros e subáreas da base cartográfica", expanded=False):
+                if catalogo_diag:
+                    st.write(", ".join(sorted(catalogo_diag)))
+                else:
+                    st.warning(
+                        "Nenhum polígono foi carregado para este município. "
+                        "A associação automática por bairro cadastrado, "
+                        "endereço ou abrangência municipal declarada continua "
+                        "disponível. Para exibir limites, confira geodados/municipios."
+                    )
+
+    # O gráfico utiliza APENAS a cidade selecionada, nunca mistura municípios.
+    st.markdown("### Distribuição das O.S. nos bairros e subáreas impactados")
+    if rel_municipio.empty:
+        st.info("Nenhuma O.S. encontrada nos bairros dos eventos deste município.")
+    else:
+        fig = px.bar(
+            rel_municipio.sort_values("O.S. encontradas", ascending=False),
+            x="Bairro",
+            y="O.S. encontradas",
+            color="Status",
+            hover_data=["Protocolo", "Matrículas", "Parcial"],
+            title=f"O.S. nos bairros impactados — {municipio_selecionado}" if municipio_selecionado
+                  else "O.S. nos bairros impactados",
+        )
+        st.plotly_chart(fig, width="stretch")
+
+
+def capturar_mapa_folium(mapa, largura=1100, altura=600):
+    """Renderiza o Folium em Chromium e captura o mapa com as camadas visíveis.
+
+    Requer `playwright` no requirements.txt e Chromium no sistema (packages.txt).
+    """
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as erro:
+        raise RuntimeError("Instale playwright no requirements.txt para gerar o relatório cartográfico.") from erro
+
+    html = mapa.get_root().render()
+    # A captura deve ter uma proporção próxima da visualização operacional.
+    html = html.replace('</head>', f"""<style>
+        html, body {{margin:0 !important; padding:0 !important; width:{largura}px !important; height:{altura}px !important; overflow:hidden !important;}}
+        .folium-map {{width:{largura}px !important; height:{altura}px !important;}}
+        </style></head>""", 1)
+    with tempfile.TemporaryDirectory(prefix="lab24_farol_mapa_") as pasta:
+        arquivo = os.path.join(pasta, "mapa.html")
+        with open(arquivo, "w", encoding="utf-8") as f:
+            f.write(html)
+        with sync_playwright() as playwright:
+            executavel = (os.environ.get("CHROMIUM_PATH") or shutil.which("chromium")
+                          or shutil.which("chromium-browser") or shutil.which("google-chrome"))
+            kwargs = {"headless": True, "args": ["--no-sandbox", "--disable-dev-shm-usage"]}
+            if executavel:
+                kwargs["executable_path"] = executavel
+            try:
+                browser = playwright.chromium.launch(**kwargs)
+            except Exception as erro:
+                raise RuntimeError("Chromium indisponível. Configure packages.txt com 'chromium' e requirements.txt com 'playwright'.") from erro
+            try:
+                pagina = browser.new_page(viewport={"width": largura, "height": altura}, device_scale_factor=1.5)
+                pagina.goto(Path(arquivo).as_uri(), wait_until="load", timeout=45000)
+                pagina.wait_for_function("typeof L !== 'undefined' && document.querySelector('.leaflet-map-pane') !== null", timeout=30000)
+                pagina.wait_for_timeout(2400)
+                # A imagem não é utilizável se o mapa de fundo não carregou.
+                tiles = pagina.locator(".leaflet-tile-loaded")
+                if tiles.count() == 0:
+                    raise RuntimeError("As imagens de fundo do OpenStreetMap não carregaram no navegador de captura. Verifique a conectividade do servidor.")
+                return pagina.locator(".folium-map").first.screenshot(type="png")
+            finally:
+                browser.close()
+
+
+def cidades_da_concentracao(concentracao, pontos_cluster):
+    if "_grupo" not in pontos_cluster.columns or "Cidade" not in pontos_cluster.columns:
+        return []
+    grupo = pontos_cluster[pontos_cluster["_grupo"] == concentracao["GRUPO"]]
+    return sorted({str(v).strip() for v in grupo["Cidade"] if str(v).strip()}, key=normalizar_texto)
+
+
+def filtrar_concentracoes_relatorio(concentracoes, pontos_cluster, cidades):
+    if not cidades:
+        return concentracoes.iloc[0:0].copy()
+    nomes = {normalizar_municipio(c) for c in cidades}
+    indices = [i for i, c in concentracoes.iterrows()
+               if any(normalizar_municipio(nome) in nomes
+                      for nome in cidades_da_concentracao(c, pontos_cluster))]
+    return concentracoes.loc[indices].copy()
+
+
+def limites_cidades_relatorio(bairros, cidades):
+    """Obtém o enquadramento a partir das feições cartográficas disponíveis."""
+    selecionadas = {normalizar_municipio(c) for c in cidades}
+    coordenadas = []
+    for bairro in bairros:
+        if normalizar_municipio(bairro.get("municipio", "")) not in selecionadas:
+            continue
+        for poligono in bairro.get("poligonos", []):
+            for ponto in poligono:
+                try:
+                    coordenadas.append((float(ponto[0]), float(ponto[1])))
+                except (ValueError, TypeError, IndexError):
+                    continue
+    if not coordenadas:
+        return None
+    return [[min(y for y, x in coordenadas), min(x for y, x in coordenadas)],
+            [max(y for y, x in coordenadas), max(x for y, x in coordenadas)]]
+
+
+def protocolo_os_relatorio(registro):
+    """Número de O.S. com ano da emissão, sem fabricar ano quando ausente."""
+    numero = str(registro.get("Nº da O.S", "") or "").strip()
+    if not numero or numero.lower() == "nan":
+        return ""
+    if re.search(r"/\d{4}-1$", numero):
+        return numero
+    emissao = str(registro.get("Dt. Emissão", "") or "").strip()
+    ano = None
+    for formato in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y",
+                    "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+        try:
+            ano = datetime.strptime(emissao, formato).year
+            break
+        except ValueError:
+            pass
+    if ano is None:
+        encontrado = re.search(r"(?<!\d)(20\d{2})(?!\d)", emissao)
+        if encontrado:
+            ano = int(encontrado.group(1))
+    return f"{numero}/{ano}-1" if ano else numero
+
+
+def planilha_os_relatorio(concentracoes, pontos_cluster):
+    """CSV tabular, pronto para Excel e para selecionar O.S. por concentração."""
+    saida = io.StringIO()
+    escritor = csv.writer(saida, delimiter=";", lineterminator="\n")
+    escritor.writerow(["Concentração", "Município", "Bairro", "O.S. / Ano", "Matrícula", "Status", "Dt. Emissão", "Serviço Executado"])
+    for _, c in concentracoes.iterrows():
+        if "_grupo" not in pontos_cluster.columns:
+            continue
+        grupo = pontos_cluster[pontos_cluster["_grupo"] == c["GRUPO"]]
+        for _, registro in grupo.iterrows():
+            escritor.writerow([str(c["ID_CONCENTRACAO"]), str(registro.get("Cidade", "")),
+                              str(registro.get("Bairro", "")), protocolo_os_relatorio(registro),
+                              str(registro.get("Matrícula", "")), str(registro.get("Status OS", "")),
+                              str(registro.get("Dt. Emissão", "")), str(registro.get("Serviço Executado", ""))])
+    return ("\ufeff" + saida.getvalue()).encode("utf-8")
+
+
+def nome_arquivo_relatorio(cidades=None, extensao="pdf"):
+    data = datetime.now(FUSO_FAROL).strftime("%d-%m-%Y")
+    if not cidades:
+        base = "Relatorio_Geral"
+    else:
+        nomes = [re.sub(r"[^A-Za-z0-9_-]", "_", unicodedata.normalize("NFKD", str(c)).encode("ascii", "ignore").decode("ascii")) for c in cidades]
+        base = "Relatorio_" + "_".join(nomes)
+    return f"TESTE_Farol_{base}_{data}.{extensao}"
+
+
+def mapa_relatorio_concentracoes(concentracoes, pontos_cluster, concentracao=None,
+                                  cidades=None, bairros=None, pocos=None, loggers=None,
+                                  panoramico=False, pontos=None, raio_ativos=RAIO_OPERACIONAL_PADRAO):
+    """Panorama completo com O.S. e infraestrutura; fichas com equipamentos próximos."""
+    mapa = folium.Map(location=[-5.09, -42.80], zoom_start=13, tiles="OpenStreetMap",
+                      control_scale=True, zoom_control=False)
+    selecionadas = (concentracoes if concentracao is None else
+                    concentracoes[concentracoes["ID_CONCENTRACAO"] == concentracao["ID_CONCENTRACAO"]])
+    coordenadas = []
+    # No panorama, a camada de O.S. será desenhada uma única vez, incluindo
+    # registros dentro e fora das concentrações.
+    if panoramico and pontos is not None and not pontos.empty:
+        nomes_os = {normalizar_municipio(v) for v in cidades} if cidades else None
+        for _, r in pontos.iterrows():
+            if nomes_os is not None and normalizar_municipio(r.get("Cidade", "")) not in nomes_os:
+                continue
+            y = normalizar_coordenada(r.get("Latitude"), "lat")
+            x = normalizar_coordenada(r.get("Longitude"), "lon")
+            if y is None or x is None:
+                continue
+            cor = "#1677D2"
+            folium.CircleMarker([y, x], radius=4, color=cor, weight=1,
+                                fill=True, fill_color=cor, fill_opacity=.85).add_to(mapa)
+    for _, c in selecionadas.iterrows():
+        lat, lon = float(c["LATITUDE"]), float(c["LONGITUDE"])
+        raio = RAIO_CONCENTRACAO_PADRAO
+        if not panoramico:
+            folium.Circle([lat, lon], radius=raio, color="#8522A5", weight=2.5,
+                          fill=True, fill_color="#8522A5", fill_opacity=.09).add_to(mapa)
+            folium.Marker([lat, lon], icon=icone_alvo_concentracao_panorama()).add_to(mapa)
+        coordenadas.append((lat, lon))
+        if "_grupo" not in pontos_cluster.columns:
+            continue
+        grupo = pontos_cluster[pontos_cluster["_grupo"] == c["GRUPO"]]
+        if panoramico:
+            continue
+        for _, r in grupo.iterrows():
+            y = normalizar_coordenada(r.get("Latitude"), "lat")
+            x = normalizar_coordenada(r.get("Longitude"), "lon")
+            if y is None or x is None:
+                continue
+            cor = "#1677D2"
+            folium.CircleMarker([y, x], radius=4.5, color=cor, weight=1,
+                                fill=True, fill_color=cor, fill_opacity=.92).add_to(mapa)
+            coordenadas.append((y, x))
+    # Panorama: equipamentos do(s) município(s) selecionado(s), sem mostrar
+    # cadastros nacionais inteiros. Individual: apenas equipamentos próximos.
+    nomes = {normalizar_municipio(v) for v in cidades} if cidades else None
+    if panoramico and pocos is not None and loggers is not None:
+        # Exatamente como o mapa operacional: apenas equipamentos próximos
+        # das concentrações, nunca o cadastro inteiro da cidade.
+        pocos, loggers = filtrar_ativos_proximos(selecionadas, pocos, loggers, raio_ativos)
+    for cadastro, eh_logger in ((loggers, True), (pocos, False)):
+        if cadastro is None or cadastro.empty:
+            continue
+        for _, r in cadastro.iterrows():
+            y = normalizar_coordenada(r.get("LATITUDE"), "lat")
+            x = normalizar_coordenada(r.get("LONGITUDE"), "lon")
+            if y is None or x is None:
+                continue
+            if concentracao is not None:
+                # Distância geodésica aproximada em metros, suficiente para filtro visual.
+                lat0, lon0 = float(concentracao["LATITUDE"]), float(concentracao["LONGITUDE"])
+                dy = (y-lat0)*111320.0
+                dx = (x-lon0)*111320.0*math.cos(math.radians(lat0))
+                if math.hypot(dx, dy) > raio_ativos:
+                    continue
+            elif nomes is not None and normalizar_municipio(r.get("MUNICIPIO", "")) not in nomes:
+                continue
+            nome = str(r.get("IDENTIFICACAO_ATIVO", "") or r.get("NOME_POCO", "") or "Equipamento")
+            if panoramico:
+                # Panorama: poços/ativos azuis, mantendo a gota; loggers inalterados.
+                icone = (folium.Icon(icon="signal", prefix="fa", color="orange") if eh_logger
+                         else folium.Icon(icon="tint", prefix="fa", color="blue"))
+                folium.Marker([y, x], icon=icone,
+                              z_index_offset=0 if eh_logger else 1000).add_to(mapa)
+            else:
+                # Mesma cor para poços/ativos e loggers somente nos mapas do relatório.
+                cor = "#FF8C00"
+                folium.CircleMarker([y, x], radius=5, color="#663600", weight=1.2,
+                                    fill=True, fill_color=cor, fill_opacity=.95).add_to(mapa)
+            if concentracao is not None:
+                # Rótulo permanente nas fichas, sem alterar o mapa interativo.
+                folium.Marker([y, x], icon=folium.DivIcon(
+                    html='<div style="position:relative;left:9px;top:-12px;white-space:nowrap;'
+                         'font: bold 11px Arial;background:rgba(255,255,255,.94);'
+                         'border:1px solid #aab7c4;border-radius:3px;padding:2px 4px;'
+                         'color:#193348;display:inline-block">'+html_escape(nome)+'</div>')).add_to(mapa)
+    if panoramico:
+        # Desenha os círculos DEPOIS dos equipamentos, garantindo que as
+        # concentrações continuem visíveis como na referência enviada.
+        for _, c in selecionadas.iterrows():
+            lat, lon = float(c["LATITUDE"]), float(c["LONGITUDE"])
+            folium.Circle([lat, lon], radius=RAIO_CONCENTRACAO_PADRAO,
+                          color="#8522A5", weight=3.2, fill=True,
+                          fill_color="#8522A5", fill_opacity=.055).add_to(mapa)
+            folium.Marker([lat, lon], icon=icone_alvo_concentracao_panorama()).add_to(mapa)
+    if coordenadas:
+        if concentracao is not None:
+            lat, lon = float(concentracao["LATITUDE"]), float(concentracao["LONGITUDE"])
+            raio = RAIO_CONCENTRACAO_PADRAO * 1.08
+            dy = raio / 111320.0
+            dx = raio / (111320.0 * max(.2, math.cos(math.radians(lat))))
+            extremos = coordenadas + [(lat-dy, lon-dx), (lat+dy, lon+dx)]
+            bounds = [[min(y for y, _ in extremos), min(x for _, x in extremos)],
+                      [max(y for y, _ in extremos), max(x for _, x in extremos)]]
+        else:
+            extremos = list(coordenadas)
+            for _, c in selecionadas.iterrows():
+                y, x = float(c["LATITUDE"]), float(c["LONGITUDE"])
+                dy = RAIO_CONCENTRACAO_PADRAO / 111320.0
+                dx = RAIO_CONCENTRACAO_PADRAO / (111320.0 * max(.2, math.cos(math.radians(y))))
+                extremos.extend([(y-dy, x-dx), (y+dy, x+dx)])
+            bounds = [[min(y for y, _ in extremos), min(x for _, x in extremos)],
+                      [max(y for y, _ in extremos), max(x for _, x in extremos)]]
+            if cidades:
+                bounds_cidades = limites_cidades_relatorio(bairros or [], cidades)
+                if bounds_cidades:
+                    bounds = bounds_cidades
+        mapa.fit_bounds(bounds, padding=(18, 18))
+    return mapa
+
+
+def gerar_pdf_operacional(concentracoes, pontos, pontos_cluster, proximidades, eventos,
+                           bairros, raio, observacoes, mapa_relatorio=None,
+                           cidades=None, pocos=None, loggers=None):
+    """Panorama territorial seguido de fichas compactas, com O.S. ao lado do mapa."""
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=landscape(A4), leftMargin=1.2*cm,
+                            rightMargin=1.2*cm, topMargin=1.2*cm, bottomMargin=1.2*cm)
+    estilos = getSampleStyleSheet()
+    normal = ParagraphStyle("FarolGeralNormal2", parent=estilos["Normal"], fontSize=8.4, leading=11.5)
+    pequeno = ParagraphStyle("FarolGeralPequeno2", parent=normal, fontSize=7.1, leading=9.3)
+    titulo = ParagraphStyle("FarolGeralTitulo2", parent=estilos["Heading2"], fontSize=12.5, leading=16, spaceAfter=8)
+    historia = [Paragraph("Farol Operacional — Relatório de concentrações", estilos["Title"]),
+                Paragraph("Gerado em " + datetime.now(FUSO_FAROL).strftime("%d/%m/%Y %H:%M") +
+                          (" · Municípios: " + ", ".join(cidades) if cidades else " · Visão geral"), normal),
+                Spacer(1, 10)]
+    if concentracoes.empty:
+        historia.append(Paragraph("Nenhuma concentração identificada para a seleção.", normal))
+    else:
+        mapa_geral = mapa_relatorio_concentracoes(concentracoes, pontos_cluster,
+                    cidades=cidades, bairros=bairros, pocos=pocos, loggers=loggers,
+                    panoramico=True, pontos=pontos, raio_ativos=raio)
+        imagem_geral = capturar_mapa_folium(mapa_geral, largura=1280, altura=700)
+        # Mantém título, imagem e legenda na MESMA página.
+        # Altura calculada para caber no A4 paisagem com cabeçalho e margens.
+        historia.append(KeepTogether([
+            Paragraph("Panorama territorial das concentrações", titulo),
+            Image(io.BytesIO(imagem_geral), width=26.0*cm, height=14.22*cm),
+            Spacer(1, 4),
+            Paragraph(f"Concentrações: {len(concentracoes)} · O.S., concentrações e equipamentos operacionais.", pequeno),
+        ]))
+        historia.append(PageBreak())
+        # Vínculos manuais de todas as concentrações consultados uma única vez.
+        # A exportação ignora caches anteriores para refletir o Supabase atual.
+        limpar_cache_vinculos_manuais()
+        manuais_relatorio = listar_vinculos_os_manuais(
+            pontos_cluster.get("Nº da O.S", [])
+        )
+        # Imagens do dia: lidas uma única vez para todo o relatório operacional.
+        indice_graficos = indice_do_dia(SPREADSHEET_ID, dia_graficos())
+        for indice, (_, c) in enumerate(concentracoes.iterrows()):
+            grupo = (pontos_cluster[pontos_cluster["_grupo"] == c["GRUPO"]]
+                     if "_grupo" in pontos_cluster.columns else pd.DataFrame())
+            codigo = str(c["ID_CONCENTRACAO"])
+            nomes_cidades = cidades_da_concentracao(c, pontos_cluster)
+            bairros_concentracao = str(c.get("BAIRROS", "") or "").replace(";", ", ")
+            cabecalho = " - ".join([codigo, ", ".join(nomes_cidades) or "MUNICÍPIO NÃO INFORMADO",
+                                     bairros_concentracao or "BAIRRO NÃO INFORMADO"])
+            historia.append(Paragraph(xml_escape(cabecalho), titulo))
+            imagem_foco = capturar_mapa_folium(
+                mapa_relatorio_concentracoes(concentracoes, pontos_cluster, concentracao=c,
+                                            pocos=pocos, loggers=loggers, raio_ativos=raio),
+                largura=760, altura=515)
+            imagem = Image(io.BytesIO(imagem_foco), width=13.4*cm, height=9.08*cm)
+            resumo = [
+                Paragraph(xml_escape(f"{int(c['QTD_OS'])} O.S. · {int(c['QTD_MATRICULAS'])} matrículas distintas"), normal),
+                Spacer(1, 5),
+            ]
+            # Usar os registros dos eventos associados à concentração, e não somente sua quantidade.
+            _, ativos_da_concentracao, eventos_da_concentracao = dados_relatorio_concentracao(
+                c, pontos_cluster, proximidades, eventos, bairros
+            )
+            resumo.extend([
+                Spacer(1, 4),
+                Paragraph("<b>Eventos relacionados:</b> " +
+                          xml_escape("; ".join(
+                              f"{r.get('Protocolo', '')} — {r.get('Serviço', '')} / {r.get('Código do Ativo', '')} "
+                              f"[{r.get('Status', '')}] {r.get('Início', '')} até {r.get('Término Real', '') or 'em andamento'}"
+                              for _, r in eventos_da_concentracao.iterrows()
+                          ) or "Nenhum evento relacionado"), pequeno),
+            ])
+            vinculadas, nao_vinculadas = classificar_os_por_evento(grupo, eventos_da_concentracao)
+            vinculadas, nao_vinculadas = aplicar_vinculos_manuais(
+                vinculadas, nao_vinculadas, manuais_relatorio
+            )
+            manuais_da_concentracao = eventos_manuais_do_grupo(
+                manuais_relatorio, grupo
+            )
+            if manuais_da_concentracao:
+                resumo.append(Paragraph(
+                    "<b>Vínculos manuais:</b> " + xml_escape("; ".join(
+                        str(e.get("Protocolo") or e.get("Serviço") or "Evento")
+                        for e in manuais_da_concentracao
+                    )), pequeno
+                ))
+            # Distribuir as duas tabelas dentro da área cinza ao lado do mapa.
+            # O espaço abaixo do mapa só recebe linhas que não couberem no painel.
+            def linhas_pdf(base):
+                return [[protocolo_os_relatorio(r), str(r.get("Matrícula", "")),
+                         str(r.get("Status OS", ""))] for _, r in base.iterrows()]
+
+            def tabela_os(linhas, largura_total=11.85*cm, titulo_continuacao=None):
+                cab = [[Paragraph("<b>O.S. / Ano</b>", pequeno),
+                        Paragraph("<b>Matrícula</b>", pequeno),
+                        Paragraph("<b>Status</b>", pequeno)]]
+                cab.extend([[Paragraph(xml_escape(str(v)), pequeno) for v in linha] for linha in linhas])
+                larguras = [largura_total * 0.37, largura_total * 0.27, largura_total * 0.36]
+                # Continuação: incorporar o título ao cabeçalho da tabela,
+                # evitando que o ReportLab envie uma tabela longa inteira
+                # para a página seguinte só para manter o título junto dela.
+                # O cabeçalho da categoria e o das colunas são repetidos.
+                linha_cabecalho = 0
+                estilos_extras = []
+                if titulo_continuacao:
+                    cab.insert(0, [Paragraph("<b>" + xml_escape(titulo_continuacao) + "</b>", pequeno), "", ""])
+                    linha_cabecalho = 1
+                    estilos_extras.extend([
+                        ("SPAN", (0, 0), (-1, 0)),
+                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F4F7FB")),
+                        ("TOPPADDING", (0, 0), (-1, 0), 7),
+                        ("BOTTOMPADDING", (0, 0), (-1, 0), 5),
+                    ])
+                t = Table(cab, colWidths=larguras, repeatRows=linha_cabecalho+1, hAlign="LEFT")
+                t.setStyle(TableStyle([
+                    ("BACKGROUND", (0, linha_cabecalho), (-1, linha_cabecalho), colors.HexColor("#DEE8F2")),
+                    ("ROWBACKGROUNDS", (0, linha_cabecalho+1), (-1, -1),
+                     [colors.white, colors.HexColor("#F4F7FB")]),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 3),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+                ] + estilos_extras))
+                return t
+
+            categorias = [
+                ("Ordens vinculadas aos eventos", linhas_pdf(vinculadas)),
+                ("Ordens não vinculadas", linhas_pdf(nao_vinculadas)),
+            ]
+
+            def construir_resumo(contagens):
+                conteudo = list(resumo)
+                for (nome, linhas), quantidade in zip(categorias, contagens):
+                    conteudo.extend([Spacer(1, 5),
+                                     Paragraph(f"<b>{nome} ({len(linhas)})</b>", pequeno)])
+                    if linhas:
+                        if quantidade:
+                            conteudo.append(tabela_os(linhas[:quantidade]))
+                    else:
+                        conteudo.append(Paragraph("Nenhuma O.S. nesta categoria.", pequeno))
+                return conteudo
+
+            # Medir o conteúdo com o próprio motor de layout do ReportLab.
+            # Reservar alguns pontos para as margens internas da célula.
+            largura_painel = 12.8*cm - 16
+            altura_painel = 9.08*cm - 12
+            def altura_resumo(elementos):
+                altura = 0
+                for elemento in elementos:
+                    _, h = elemento.wrap(largura_painel, altura_painel)
+                    altura += h + elemento.getSpaceBefore() + elemento.getSpaceAfter()
+                return altura
+
+            contagens = [0, 0]
+            # Preencher primeiro a tabela de vinculadas e depois a de não vinculadas.
+            # O cabeçalho de cada categoria é sempre preservado.
+            for i, (_, linhas) in enumerate(categorias):
+                for _ in linhas:
+                    proposta = contagens.copy()
+                    proposta[i] += 1
+                    if altura_resumo(construir_resumo(proposta)) <= altura_painel:
+                        contagens = proposta
+                    else:
+                        break
+            conteudo_painel = construir_resumo(contagens)
+            ficha = Table([[imagem, conteudo_painel]], colWidths=[13.8*cm, 12.8*cm], hAlign="LEFT")
+            ficha.setStyle(TableStyle([
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("BACKGROUND", (1, 0), (1, 0), colors.HexColor("#F4F7FB")),
+                ("LEFTPADDING", (0, 0), (0, 0), 0),
+                ("LEFTPADDING", (1, 0), (1, 0), 10),
+                ("RIGHTPADDING", (1, 0), (1, 0), 6),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+            ]))
+            historia.append(ficha)
+            historia.append(Spacer(1, 7))
+
+            # A tabela de continuação fica diretamente na história do PDF:
+            # não é embrulhada em uma célula única (causa de LayoutError).
+            # Com cabeçalhos integrados e repeatRows=2, o conteúdo é dividido
+            # por linhas, a categoria acompanha suas O.S. e não se perde
+            # nenhum registro, mesmo quando há centenas de O.S. por ficha.
+            for (nome, linhas), exibidas in zip(categorias, contagens):
+                restantes = linhas[exibidas:]
+                if not restantes:
+                    continue
+                historia.append(tabela_os(
+                    restantes,
+                    largura_total=25.6*cm,
+                    titulo_continuacao=f"{nome} — continuação",
+                ))
+            # O acompanhamento vem DEPOIS de todo o conteúdo original,
+            # preservando o mapa e as O.S. que continuam abaixo dele.
+            historia.extend(secao_pdf_acompanhamento(c, largura=26.6*cm))
+            historia.extend(evidencias_graficas_pdf(
+                ativos_da_concentracao, indice_graficos, largura=26.6*cm
+            ))
+            if indice < len(concentracoes) - 1:
+                historia.append(PageBreak())
+    doc.build(historia)
+    return buffer.getvalue()
+
+
+@st.dialog("📄 Configurar relatório operacional", width="large")
+def modal_configurar_relatorio(concentracoes, pontos, pontos_cluster, proximidades,
+                               eventos, bairros, raio, observacoes, pocos, loggers):
+    st.caption(
+        "THE: Teresina, exceto Chapadinha Sul · "
+        "API: demais municípios do Piauí e Chapadinha Sul (Meio Norte) · "
+        "TIM: Timon. Os filtros do mapa principal não são alterados."
+    )
+    tipo = st.radio("Relatório", ["THE", "API", "TIM"], horizontal=True,
+                    key="lab24_farol_tipo_relatorio_the_api_tim")
+    # A classificação é operacional, por O.S., e não só pelo município.
+    # Inclui Chapadinha Sul no PDF API sem trazer os demais bairros de Teresina.
+    selecionadas = concentracoes.loc[
+        concentracoes["ID_CONCENTRACAO"].astype(str).str.startswith(f"{tipo} ")
+    ].copy()
+    cidades = sorted({
+        cidade for _, c in selecionadas.iterrows()
+        for cidade in cidades_da_concentracao(c, pontos_cluster)
+    }, key=normalizar_texto)
+    st.caption(f"{len(selecionadas)} concentração(ões) incluída(s) em {tipo}.")
+    gerar = st.button("📸 Gerar relatório em PDF", type="primary", width="stretch",
+                      disabled=selecionadas.empty)
+    if gerar:
+        if selecionadas.empty:
+            st.warning("Nenhuma concentração encontrada para a seleção.")
+        else:
+            try:
+                # O panorama usa somente as O.S. da unidade selecionada.
+                unidades_relatorio = [
+                    unidade_da_cidade_farol(cidade, bairro)
+                    for cidade, bairro in zip(pontos["Cidade"], pontos["Bairro"])
+                ]
+                pontos_relatorio = pontos.loc[
+                    pd.Series(unidades_relatorio, index=pontos.index).eq(tipo)
+                ].copy()
+                with st.spinner("Gerando mapa panorâmico e fichas das concentrações..."):
+                    pdf = gerar_pdf_operacional(selecionadas, pontos_relatorio, pontos_cluster,
+                          proximidades, eventos, bairros, raio, observacoes,
+                          cidades=cidades, pocos=pocos, loggers=loggers)
+                st.session_state["lab24_farol_pdf_operacional_pronto"] = pdf
+                st.session_state["lab24_farol_pdf_operacional_nome"] = f"TESTE_Farol_Relatorio_{tipo}.pdf"
+                st.session_state["lab24_farol_os_relatorio_csv"] = planilha_os_relatorio(selecionadas, pontos_cluster)
+                st.session_state["lab24_farol_os_relatorio_nome"] = f"TESTE_Farol_OS_{tipo}.csv"
+                st.success(f"Relatório {tipo} gerado. Faça o download abaixo.")
+            except Exception as erro:
+                st.error(f"Não foi possível gerar o relatório: {erro}")
+    if st.session_state.get("lab24_farol_pdf_operacional_pronto"):
+        st.download_button("⬇️ Baixar relatório gerado",
+            data=st.session_state["lab24_farol_pdf_operacional_pronto"],
+            file_name=st.session_state.get("lab24_farol_pdf_operacional_nome", "Farol_Relatorio.pdf"),
+            mime="application/pdf", width="stretch",
+            key="lab24_farol_download_relatorio_modal")
+        if st.session_state.get("lab24_farol_os_relatorio_csv"):
+            st.download_button("📊 Baixar planilha das O.S. (Excel/CSV)",
+                data=st.session_state["lab24_farol_os_relatorio_csv"],
+                file_name=st.session_state.get("lab24_farol_os_relatorio_nome", "Farol_OS.csv"),
+                mime="text/csv", width="stretch",
+                key="lab24_farol_download_os_relatorio_csv")
+
+# ============================================================
+# PAINEL LATERAL DIREITO — RESUMO CACHEADO E NAVEGAÇÃO ISOLADA
+# ============================================================
+
+@st.cache_data(ttl=180, show_spinner=False, max_entries=12)
+def resumir_acionamentos_farol(df_cidade_bairro):
+    """Agrupa O.S. uma só vez por base/data, incluindo as sem coordenadas.
+
+    Normaliza valores únicos (não cada linha em todo rerun), e calcula uma
+    única tabela de municípios e outra de bairros. A navegação no painel
+    usa somente estas duas tabelas pequenas.
+    """
+    cab_cidades = ["_cidade_chave", "_cidade_nome", "QTD_OS"]
+    cab_bairros = ["_cidade_chave", "_bairro_chave", "_bairro_nome", "QTD_OS"]
+    if df_cidade_bairro is None or df_cidade_bairro.empty:
+        return (pd.DataFrame(columns=cab_cidades),
+                pd.DataFrame(columns=cab_bairros), 0)
+
+    campos = df_cidade_bairro.reindex(columns=["Cidade", "Bairro"], fill_value="")
+    cidades = campos["Cidade"].fillna("").astype(str).str.strip()
+    bairros = campos["Bairro"].fillna("").astype(str).str.strip()
+
+    # Municípios e bairros repetem-se em milhares de O.S.; evite normalizações
+    # Unicode/regulares para cada linha de cada interação.
+    mapa_cidades = {}
+    for nome in cidades.unique():
+        limpo = limpar_valor(nome)
+        mapa_cidades[nome] = (
+            normalizar_municipio(limpo) or "__SEM_MUNICIPIO__",
+            normalizar_texto(limpo) or "NÃO INFORMADO",
+        )
+    mapa_bairros = {}
+    for nome in bairros.unique():
+        normalizado = limpar_nome_bairro(limpar_valor(nome))
+        mapa_bairros[nome] = (
+            normalizado or "__SEM_BAIRRO__",
+            normalizado or "NÃO INFORMADO",
+        )
+
+    base = pd.DataFrame({
+        "_cidade_chave": cidades.map(lambda nome: mapa_cidades[nome][0]),
+        "_cidade_nome": cidades.map(lambda nome: mapa_cidades[nome][1]),
+        "_bairro_chave": bairros.map(lambda nome: mapa_bairros[nome][0]),
+        "_bairro_nome": bairros.map(lambda nome: mapa_bairros[nome][1]),
+    })
+    # O painel é por município geográfico; sinalizar a unidade operacional
+    # distinta sem deslocar o povoado para um município fictício.
+    bairros_chapadinha = {
+        mapa_bairros[nome][0] for nome in bairros.unique()
+        if chapadinha_sul_api("TERESINA", nome)
+    }
+    if bairros_chapadinha:
+        mascara_chapadinha = (
+            base["_cidade_chave"].eq("TERESINA")
+            & base["_bairro_chave"].isin(bairros_chapadinha)
+        )
+        base.loc[mascara_chapadinha, "_bairro_nome"] += (
+            f" · POVOADO (API / {REGIONAL_CHAPADINHA_SUL})"
+        )
+    # Um agrupamento único permite extrair ambos os rankings sem reler as O.S.
+    por_bairro = (base.groupby(["_cidade_chave", "_bairro_chave"], sort=False, as_index=False)
+                  .agg(_cidade_nome=("_cidade_nome", "first"),
+                       _bairro_nome=("_bairro_nome", "first"),
+                       QTD_OS=("_bairro_chave", "size")))
+    por_cidade = (por_bairro.groupby("_cidade_chave", as_index=False)
+                  .agg(_cidade_nome=("_cidade_nome", "first"),
+                       QTD_OS=("QTD_OS", "sum"))
+                  .sort_values(["QTD_OS", "_cidade_nome"], ascending=[False, True], kind="stable")
+                  .reset_index(drop=True))
+    por_bairro = (por_bairro[cab_bairros]
+                  .sort_values(["_cidade_chave", "QTD_OS", "_bairro_nome"],
+                               ascending=[True, False, True], kind="stable")
+                  .reset_index(drop=True))
+    return por_cidade, por_bairro, len(base)
+
+
+def _farol_painel_selecionar_municipio(chave):
+    st.session_state["lab24_farol_painel_cidade_ativa"] = chave
+
+
+def _farol_painel_voltar_municipios():
+    st.session_state.pop("lab24_farol_painel_cidade_ativa", None)
+
+
+@st.fragment
+def renderizar_painel_acionamentos_farol(municipios, bairros, total_os):
+    """Roda apenas este painel ao clicar: NÃO reconstrói Folium ou concentrações."""
+    cidade_ativa = st.session_state.get("lab24_farol_painel_cidade_ativa", "")
+    if cidade_ativa and cidade_ativa not in set(municipios["_cidade_chave"]):
+        cidade_ativa = ""
+        st.session_state.pop("lab24_farol_painel_cidade_ativa", None)
+
+    st.markdown("""
+        <style>
+        .st-key-farol_acionamentos_lateral .stButton > button {
+            text-align: left; justify-content: flex-start;
+            min-height: 1.85rem; padding: .16rem .27rem;
+            line-height: 1.12; font-size: .75rem;
+            font-weight: 600; border-radius: 4px;
+        }
+        .st-key-farol_acionamentos_lateral .stButton > button:hover {
+            color: #0A35B8; background: rgba(13, 67, 190, .07);
+        }
+        .st-key-farol_acionamentos_lateral [data-testid="stHorizontalBlock"] {gap: .28rem;}
+        </style>
+    """, unsafe_allow_html=True)
+
+    with st.container(height=650, border=True, key="lab24_farol_acionamentos_lateral"):
+        titulo = "Acionamentos por Bairro" if cidade_ativa else "Acionamentos por Cidade"
+        st.markdown(
+            '<div style="background:#0634BD;color:#FFF;text-align:center;'
+            'padding:8px 5px;border-radius:5px;font-size:15px;font-weight:700;'
+            'line-height:1.2;margin-bottom:6px;">'
+            + titulo + '</div>', unsafe_allow_html=True,
+        )
+        if not total_os:
+            st.caption("Nenhuma O.S. para a data consultada.")
+            return
+
+        if cidade_ativa:
+            cidade = municipios.loc[municipios["_cidade_chave"] == cidade_ativa]
+            nome_cidade = str(cidade["_cidade_nome"].iloc[0])
+            st.caption(f"Município: {nome_cidade}")
+            st.button("← Voltar aos municípios", type="tertiary", width="stretch",
+                      key="lab24_farol_painel_voltar_cidades",
+                      on_click=_farol_painel_voltar_municipios)
+            ranking = bairros.loc[bairros["_cidade_chave"] == cidade_ativa]
+            quantidade_cidade = int(cidade["QTD_OS"].iloc[0])
+            st.markdown(
+                f'<div style="font-size:12px;margin:2px 0 9px;">'
+                f'<b>{quantidade_cidade:,}</b> O.S. · <b>{len(ranking)}</b> bairro(s)</div>'
+                .replace(",", "."), unsafe_allow_html=True,
+            )
+        else:
+            ranking = municipios
+            st.markdown(
+                f'<div style="font-size:12px;margin:2px 0 4px;">'
+                f'<b>{total_os:,}</b> O.S. · <b>{len(municipios)}</b> município(s)</div>'
+                .replace(",", "."), unsafe_allow_html=True,
+            )
+            st.caption("Selecione um município para ver os bairros.")
+
+        st.markdown(
+            '<div style="font-size:10px;display:flex;align-items:center;'
+            'gap:5px;color:#596579;margin-bottom:7px;">'
+            '<span style="width:8px;height:8px;border-radius:50%;'
+            'background:#0634BD;display:inline-block;"></span>'
+            'O.S. do período · Todas as classificações</div>',
+            unsafe_allow_html=True,
+        )
+        maior = int(ranking["QTD_OS"].max()) if not ranking.empty else 1
+        if cidade_ativa:
+            # Bairros são somente leitura: um único HTML, sem dezenas de
+            # st.columns/st.markdown, é muito mais leve no navegador.
+            linhas = []
+            for _, item in ranking.iterrows():
+                nome = html_escape(str(item["_bairro_nome"]))
+                qtd = int(item["QTD_OS"])
+                proporcao = max(3.0, 100 * qtd / max(maior, 1))
+                linhas.append(
+                    '<div style="display:flex;align-items:center;gap:6px;'
+                    'min-height:26px;margin:1px 0;">'
+                    f'<div title="{nome}" style="width:48%;font-size:11px;font-weight:600;'
+                    f'line-height:1.16;overflow-wrap:anywhere;">{nome}</div>'
+                    '<div style="flex:1;display:flex;align-items:center;gap:5px;">'
+                    '<div style="flex:1;height:13px;background:#E9EDF7;overflow:hidden;">'
+                    f'<div style="height:100%;width:{proporcao:.1f}%;background:#0634BD;"></div>'
+                    '</div>'
+                    f'<b style="font-size:11px;min-width:20px;">{qtd}</b></div></div>'
+                )
+            st.markdown(''.join(linhas), unsafe_allow_html=True)
+            st.caption("Contagem por bairro informado na O.S.; registros sem bairro entram em ‘Não informado’.")
+        else:
+            # Há muitas cidades em algumas datas. Não criar centenas de widgets
+            # no primeiro carregamento. Todos continuam acessíveis no seletor.
+            limite_inicial = 25
+            if len(ranking) > limite_inicial:
+                mostrar_todos = st.toggle(
+                    f"Mostrar todos os {len(ranking)} municípios",
+                    value=False, key="lab24_farol_painel_exibir_todos_municipios",
+                )
+                if not mostrar_todos:
+                    ranking = ranking.head(limite_inicial)
+            for indice, item in ranking.iterrows():
+                nome = str(item["_cidade_nome"])
+                qtd = int(item["QTD_OS"])
+                proporcao = max(3.0, 100 * qtd / max(maior, 1))
+                col_nome, col_barra = st.columns([1.12, 1], gap="small", vertical_alignment="center")
+                with col_nome:
+                    st.button(nome, key=f"lab24_farol_painel_municipio_{indice}",
+                              help=f"Ver O.S. por bairro em {nome}",
+                              type="tertiary", width="stretch",
+                              on_click=_farol_painel_selecionar_municipio,
+                              args=(str(item["_cidade_chave"]),))
+                with col_barra:
+                    st.markdown(
+                        '<div style="display:flex;align-items:center;gap:5px;min-height:26px;">'
+                        '<div style="flex:1;height:13px;background:#E9EDF7;border-radius:1px;overflow:hidden;">'
+                        f'<div style="height:100%;width:{proporcao:.1f}%;background:#0634BD;"></div>'
+                        '</div>'
+                        f'<b style="font-size:11px;min-width:20px;color:inherit;">{qtd}</b>'
+                        '</div>', unsafe_allow_html=True,
+                    )
+            st.caption("A contagem inclui O.S. sem coordenadas. O painel não altera o mapa nem as concentrações.")
+
+
+# ============================================================
+# INTERFACE
+# ============================================================
+
+st.title("Farol Operacional · Teste")
+
+# Carregamento automático de polígonos de todos os municípios disponíveis.
+# A ausência de arquivo geográfico é normal e não gera avisos no mapa.
+_inicio_geometria = tempo_execucao.perf_counter()
+bairros = descobrir_kmz()
+_tempo_geometria = tempo_execucao.perf_counter() - _inicio_geometria
+
+_inicio_planilhas = tempo_execucao.perf_counter()
+with st.spinner("Carregando dados operacionais..."):
+    try:
+        df_pocos = carregar_pocos()
+        df_loggers = carregar_equipamentos("loggers")
+    except (FileNotFoundError, ValueError, pd.errors.ParserError, OSError) as erro:
+        st.error(f"Não foi possível carregar os cadastros compartilhados: {erro}")
+        st.info("Verifique a conexão com o Supabase.")
+        st.stop()
+    df_pontos = carregar_aba(NOME_ABA_PONTOS, CABECALHO_PONTOS)
+    df_eventos = carregar_aba(NOME_ABA_EVENTOS, CABECALHO_EVENTOS)
+_tempo_planilhas = tempo_execucao.perf_counter() - _inicio_planilhas
+
+# Normaliza tipos para análise.
+if not df_pontos.empty:
+    df_pontos = df_pontos.copy()
+    for coluna in CABECALHO_PONTOS:
+        if coluna not in df_pontos.columns:
+            df_pontos[coluna] = ""
+    df_pontos["Latitude"] = df_pontos["Latitude"].map(lambda v: normalizar_coordenada(v, "lat"))
+    df_pontos["Longitude"] = df_pontos["Longitude"].map(lambda v: normalizar_coordenada(v, "lon"))
+
+# A planilha PONTOS guarda a versão importada; correções aplicam-se somente
+# ao DataFrame utilizado pelo mapa, análises e relatórios.
+df_pontos_importados = df_pontos.copy()
+try:
+    correcoes_coordenadas_os = carregar_correcoes_coordenadas_os()
+    df_pontos = aplicar_correcoes(
+        df_pontos, correcoes_coordenadas_os, chave_ponto
+    )
+except (ErroCoordenadasOS, gspread.exceptions.APIError) as exc:
+    st.error(f"Não foi possível aplicar as correções manuais de coordenadas: {exc}")
+    st.stop()
+mensagem_corrigida = st.session_state.pop("lab24_farol_coord_sucesso", None)
+if mensagem_corrigida:
+    st.success(mensagem_corrigida)
+
+if not df_pocos.empty:
+    df_pocos = df_pocos.reindex(columns=CABECALHO_POCOS).fillna("")
+if not df_loggers.empty:
+    df_loggers = df_loggers.reindex(columns=CABECALHO_LOGGERS).fillna("")
+
+# Conserva a base original somente para contagem e indicadores da importação.
+df_pontos_armazenados_v2 = df_pontos
+inicio_historico_v2, hoje_historico_v2 = janela_historico_v2()
+
+
+# ============================================================
+# ABAS
+# ============================================================
 
 @st.dialog("📉 Análise de Comportamento de Logger", width="large")
-def _abrir_comportamento_logger():
+def modal_comportamento_logger_farol():
     from m8_comportamento_logger import exibir_comportamento
 
     exibir_comportamento()
 
 
-# Histórico do Módulo 1 • recursos exclusivos do laboratório
-from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
-import numpy as np
-
-
-def _preparar_pressao(linhas):
-    if not linhas:
-        raise ValueError("Planilha vazia")
-    nomes = [re.sub("[^a-z0-9]", "", _normalizar_texto(c).lower()) for c in linhas[0]]
-    df = pd.DataFrame([list(r[:len(nomes)]) + [""] * max(0, len(nomes)-len(r))
-                       for r in linhas[1:]], columns=nomes, dtype=str).fillna("")
-
-    def campo(*opcoes, obrigatorio=False):
-        for nome in opcoes:
-            if nome in df:
-                return df[nome].str.strip()
-        if obrigatorio:
-            raise ValueError("Coluna obrigatória ausente")
-        return pd.Series("", index=df.index, dtype=str)
-
-    def numero(*nomes):
-        return pd.to_numeric(campo(*nomes, obrigatorio=True).str.replace(",", ".", regex=False),
-                             errors="coerce")
-
-    data = campo("data", obrigatorio=True)
-    hora = campo("horamedicao", "hora", "horario")
-    hora = hora.where(hora.ne(""), data.str.extract(r"[ T](\d{1,2}:\d\d(?::\d\d)?)", expand=False))
-    hora = hora.str.extract(r"^((?:[01]?\d|2[0-3]):[0-5]\d)(?::[0-5]\d)?$", expand=False).str.zfill(5)
-    dia = data.str.split(r"[ T]").str[0]
-    datas = pd.to_datetime(dia, errors="coerce", dayfirst=True, format="mixed")
-    iso = dia.str.match(r"^\d{4}[-/]")
-    datas.loc[iso] = pd.to_datetime(dia[iso], format="mixed", errors="coerce")
-    from sai_pressao_importacao import id_atividade_da_observacao
-    obs = campo("observacao", "obs")
-    tabela = pd.DataFrame(dict(
-        Data=datas, Hora=hora.fillna(""), Bairro=campo("bairro", obrigatorio=True),
-        Matricula=campo("matricula", "mat").str.replace(r"\.0+$", "", regex=True)
-            .replace({"nan":"", "None":"", "0":""}),
-        Lat=numero("latitude", "lat"), Lon=numero("longitude", "long", "lon"),
-        Pressao=numero("pressaomca", "pressao", "mca"),
-        Protocolo=campo("codprotocolo", "codigoprotocolo", "codigodoprotocolo",
-                        "codprotocoloorigem", "codprotocolodeorigem"),
-        OS=campo("os", "numeroos", "numos", "numerodaos"),
-        Atividade=obs.map(id_atividade_da_observacao),
-        Observacao=obs.str.replace(r"\s*\|?\s*SAI_ATIVIDADE=\S+", "", regex=True),
-        Parecer=campo("parecer", "parecerexecucao")))
-    status = campo("statusos", "situacaoos", "status", "situacao").str.upper()
-    ok = (tabela.Data.notna() & tabela.Bairro.ne("") & tabela.Pressao.ge(0)
-          & np.isfinite(tabela.Pressao) & tabela.Lat.between(-90,90) & tabela.Lat.ne(0)
-          & tabela.Lon.between(-180,180) & tabela.Lon.ne(0) & ~status.str.contains("CANCEL"))
-    return tabela.loc[ok].reset_index(drop=True)
-
-
-@st.cache_data(ttl=300, max_entries=1, show_spinner=False)
-def _ler_pressao():
-    import gspread
-    from google.oauth2.service_account import Credentials
-    from historico_pressao_supabase import combinar_modulo1
-    cred = Credentials.from_service_account_info(json.loads(st.secrets["gcp_json"]),
-        scopes=["https://www.googleapis.com/auth/spreadsheets.readonly"])
-    aba = gspread.authorize(cred).open_by_key("15iN3YEGyxk3l1ZKaHJJp-BvTfVHqpd7gL1GX3RbAKUU").worksheet("baixa_pressao")
-    linhas, _ = combinar_modulo1(aba.get_all_values())
-    return _preparar_pressao(linhas), datetime.now(ZoneInfo("America/Fortaleza"))
-
-
-def _recorte(base, area, inicio, fim):
-    from shapely.geometry import Point
-    from shapely.prepared import prep
-    x, y, X, Y = area.bounds
-    anterior = inicio - (fim - inicio + timedelta(days=1))
-    df = base.loc[base.Data.between(pd.Timestamp(anterior), pd.Timestamp(fim))
-                  & base.Lat.between(y,Y) & base.Lon.between(x,X)].copy()
-    pol = prep(area)
-    df = df.loc[[pol.covers(Point(a,b)) for a,b in zip(df.Lon, df.Lat)]]
-    df = df.sort_values(["Data","Hora"], kind="stable")
-    df["Baixa"] = df.Pressao.lt(10)
-    df["Ponto"] = ("M " + df.Matricula).where(df.Matricula.ne(""),
-        "GPS " + df.Lat.astype(str) + ", " + df.Lon.astype(str))
-    atual = df.Data.ge(pd.Timestamp(inicio))
-    return df.loc[atual].copy(), df.loc[~atual].copy()
-
-
-def _resumir(df):
-    g = df.groupby("Ponto", sort=False)
-    resumo = g.agg(Media=("Pressao","mean"), Frequencia=("Baixa","mean"),
-                   Medicoes=("Pressao","size"), Dias=("Data","nunique"))
-    dias = df.loc[df.Baixa].groupby("Ponto").Data.nunique()
-    resumo["DiasBaixa"] = dias.reindex(resumo.index, fill_value=0)
-    return g.tail(1).set_index("Ponto").join(resumo).sort_values("Data", ascending=False)
-
-
-def _escolher_area(validos, pontos, raio, arquivos):
-    from shapely.geometry import Polygon
-    from pyproj import Geod
-    from shapely.ops import unary_union
-    with st.sidebar.expander("Selecionar bairro ou entorno"):
-        origem = st.radio("Referência", ["Bairro", "Matrícula ou coordenada"])
-        if origem == "Bairro":
-            opcoes = {}
-            for arquivo in arquivos:
-                try:
-                    for item in _bairros_geograficos(arquivo):
-                        chave = f"{item['nome']} · {Path(arquivo[0]).stem}"
-                        opcoes.setdefault(chave, []).append(item["geometria"])
-                except (OSError, ValueError, RuntimeError, sqlite3.Error, zipfile.BadZipFile, ET.ParseError):
-                    continue
-            if not opcoes:
-                st.caption("Ative Limites dos bairros e atualize o mapa para carregar os contornos disponíveis.")
-                return
-            nome = st.selectbox("Bairro e base municipal", sorted(opcoes), index=None)
-            if not nome or not st.button("Usar bairro"):
-                return
-            geom = unary_union([p if p.is_valid else p.buffer(0) for p in opcoes[nome]])
-        else:
-            centros = {f"Matrícula {r['NUM_LIGACAO']}": (r["_lat"], r["_lon"])
-                       for _,r in validos.iterrows()}
-            centros.update({f"{y:.6f}, {x:.6f}": (y,x) for y,x in pontos})
-            if not centros:
-                st.caption("Pesquise uma matrícula ou coordenada no painel principal.")
-                return
-            centro = st.selectbox("Centro", list(centros))
-            metros = st.number_input("Raio da análise (m)", 10, 4000, min(4000,int(raio)), 10)
-            if not st.button("Usar entorno"):
-                return
-            lat, lon = centros[centro]
-            geod = Geod(ellps="WGS84")
-            geom = Polygon([geod.fwd(lon, lat, az, metros)[:2] for az in range(0,360,3)])
-        geom, erro = _validar_area_selecionada(geom)
-        if erro:
-            st.warning(erro)
-            return
-        st.session_state["lab8_integrado_area"] = geom.wkb
-        st.session_state.pop("lab8_integrado_rede_id", None)
-        st.session_state["lab8_integrado_versao_mapa"] = st.session_state.get("lab8_integrado_versao_mapa",0)+1
+with st.sidebar:
+    st.markdown("### 🧪 Farol · Teste")
+    st.caption("Bases do Módulo 3 em leitura. Ocorrências independentes do Farol oficial.")
+    if st.button("Atualizar leitura",icon=":material/refresh:",width="stretch"):
+        invalidar_cache()
+        carregar_correcoes_coordenadas_os.clear()
+        carregar_datas_atualizacao.clear()
+        indice_do_dia.clear()
         st.rerun()
+    tela = st.radio("Navegação", ["Concentrações", "Acompanhamentos", "Cadastros"], key="lab24_tela")
+    st.session_state["lab24_farol_tela"] = "cadastros" if tela == "Cadastros" else "mapa"
 
+    if not editar():
+        st.caption("Somente consulta e downloads.")
 
-def _analise(area):
-    if not tem_acesso_modulo("1"):
-        st.sidebar.caption("O histórico requer acesso ao Módulo 1.")
-        return
-    if not st.sidebar.toggle("Histórico de pressões", True, key="lab8_historico"):
-        return
-    if area is None:
-        st.sidebar.info("Desenhe uma área no mapa ou selecione um bairro ou entorno para consultar as pressões.")
-        return
-    with st.sidebar:
-        hoje = datetime.now(ZoneInfo("America/Fortaleza")).date()
-        periodo = st.selectbox("Período", [7,15,30,60,90,"Personalizado"], index=2,
-                               format_func=lambda p: f"{p} dias" if isinstance(p,int) else p)
-        fim = hoje
-        if periodo == "Personalizado":
-            datas = st.date_input("De / até", (hoje-timedelta(days=29), hoje), max_value=hoje, format="DD/MM/YYYY")
-            if len(datas)!=2:
-                st.info("Escolha a data final.")
-                return
-            inicio, fim = datas
-        else:
-            inicio = fim - timedelta(days=periodo-1)
-        modo = st.selectbox("Camada de pressão", ["Última medição", "Média histórica", "Frequência abaixo de 10 mca"])
-        if st.button("Atualizar histórico"):
-            _ler_pressao.clear()
-        if str(st.session_state.get("perfil", "")).lower() != "admin":
-            from prisma_manutencao import situacao
-            from prisma_backend import ErroPRISMA
-            try:
-                if situacao("1")[0]:
-                    st.warning("Histórico temporariamente em manutenção.")
-                    return
-            except ErroPRISMA:
-                st.warning("Não foi possível verificar a disponibilidade do Módulo 1.")
-                return
-        try:
-            with st.spinner("Consultando o Módulo 1…"):
-                base, leitura = _ler_pressao()
-        except Exception:
-            st.error("Não foi possível ler a base completa do Módulo 1. Confira a conexão, as credenciais e o histórico e tente atualizar.")
-            return
-        st.caption(f"Leitura em {leitura:%d/%m às %H:%M} · {inicio:%d/%m/%Y} a {fim:%d/%m/%Y}")
-        df, anterior = _recorte(base, area, inicio, fim)
-        if df.empty:
-            st.info("Nenhuma medição válida na área e no período selecionados.")
-            if not anterior.empty:
-                st.caption(f"Período anterior com {len(anterior)} medições.")
-            return
-        resumo = _resumir(df)
-        a,b = st.columns(2)
-        a.metric("Medições", len(df))
-        b.metric("Matrículas", df.Matricula.replace("", None).nunique())
-        a.metric("Média (mca)", f"{df.Pressao.mean():.1f}")
-        b.metric("Abaixo de 10", f"{df.Baixa.mean():.1%}")
-        a.metric("Mínima (mca)", f"{df.Pressao.min():.1f}")
-        b.metric("Máxima (mca)", f"{df.Pressao.max():.1f}")
-        st.caption(f"Pressão zero em {df.Pressao.eq(0).mean():.1%} · Última em {df.Data.max():%d/%m/%Y}")
-        if modo.startswith("Frequência"):
-            st.caption("🔵 0% · 🟢 até 25% · 🟡 até 50% · 🟠 até 75% · 🔴 acima de 75%")
-        else:
-            st.caption("🔴 0 · 🟠 >0 a 5 · 🟡 >5 a <10 · 🟢 10 a 15 · 🔵 >15 mca")
-        st.caption("Sem matrícula, os pontos são agrupados pela coordenada. Em empate sem horário, vale a última linha disponível.")
-        return df, anterior, resumo, modo, inicio, fim, leitura
+    st.divider()
+    st.markdown("### 📅 Calendário")
+    # A importação retroativa pode trazer O.S. anteriores à data em que
+    # o histórico foi ativado. O calendário deve permitir visualizá-las.
+    primeira_data = inicio_historico_v2
+    # Ao entrar no módulo, a data padrão é hoje. Se o usuário escolher
+    # outro dia, a escolha é mantida enquanto estiver dentro da janela.
+    data_anterior = st.session_state.get("lab24_farol_v2_data_consulta")
+    if isinstance(data_anterior, datetime):
+        data_anterior = data_anterior.date()
+    if not isinstance(data_anterior, date) or not (primeira_data <= data_anterior <= hoje_historico_v2):
+        st.session_state["lab24_farol_v2_data_consulta"] = hoje_historico_v2
+    data_consulta_v2 = st.date_input(
+        "Data de consulta",
+        min_value=primeira_data,
+        max_value=hoje_historico_v2,
+        key="lab24_farol_v2_data_consulta",
+        format="DD/MM/YYYY",
+    )
+    df_pontos = filtrar_pontos_historico_v2(df_pontos, data_consulta_v2, data_consulta_v2)
+    df_pontos_importados = filtrar_pontos_historico_v2(
+        df_pontos_importados, data_consulta_v2, data_consulta_v2
+    )
 
-
-def _cor(valor, frequencia):
-    if frequencia:
-        return ("#2563eb" if valor == 0 else "#15803d" if valor <= .25 else
-                "#eab308" if valor <= .5 else "#ea580c" if valor <= .75 else "#dc2626")
-    return ("#dc2626" if valor == 0 else "#ea580c" if valor <= 5 else
-            "#eab308" if valor < 10 else "#15803d" if valor <= 15 else "#2563eb")
-
-
-def _contexto(resumo, rede):
-    # Usa o ponto mais recente de cada imóvel e o recorte já carregado.
-    dados = resumo.copy()
-    cotas, avisos = _m8_cotas_automaticas(tuple(zip(dados.Lat, dados.Lon)))
-    dados["Cota (m)"] = pd.to_numeric(list(cotas), errors="coerce")
-    dados["Cota + pressão (m)"] = dados["Cota (m)"] + dados.Pressao
-    if rede and rede.get("trechos"):
-        from shapely.geometry import Point, shape
-        from shapely.ops import transform
-        from shapely.strtree import STRtree
-        from pyproj import Transformer
-        proj = Transformer.from_crs(4326,31983,always_xy=True).transform
-        feicoes = rede["geojson"]["features"]
-        linhas = [transform(proj,shape(f["geometry"])) for f in feicoes]
-        arvore = STRtree(linhas)
-        indices = {id(linha): i for i, linha in enumerate(linhas)}
-        trechos, distancias = [], []
-        for lat, lon in zip(dados.Lat, dados.Lon):
-            p = Point(*proj(lon,lat))
-            i = arvore.nearest(p)
-            if not isinstance(i, (int,np.integer)):
-                i = indices[id(i)]
-            trechos.append(str(feicoes[i]["properties"].get("identificacao") or "Sem GID"))
-            distancias.append(round(p.distance(linhas[i]),1))
-        dados["Trecho mais próximo"] = trechos
-        dados["Distância (m)"] = distancias
-    return dados, avisos
-
-
-def _detalhes(analise, rede):
-    df, anterior, resumo, modo, inicio, fim, leitura = analise
-    st.subheader("Pressões na área selecionada")
-    st.caption("Para sobrepor as matrículas do cadastro, ative a camada Matrículas dentro do polígono no mapa.")
-    dias = (fim-inicio).days+1
-    recorrentes = resumo.loc[resumo.Matricula.ne("") & resumo.DiasBaixa.ge(2)]
-    st.write(f"Em {df.Data.nunique()} de {dias} dias houve medições. "
-             f"{df.Baixa.sum()} de {len(df)} leituras ficaram abaixo de 10 mca. "
-             f"{len(recorrentes)} matrícula(s) registraram baixa pressão em pelo menos dois dias.")
-    if len(recorrentes):
-        st.info("Priorize a conferência das matrículas recorrentes e dos imóveis próximos em horários comparáveis antes de definir o mapeamento.")
+    simular = st.toggle("Simular evolução do dia",key="lab24_simular")
+    if simular:
+        st.caption("Simulação individual, salva nesta sessão. Avance o horário para incluir novas O.S. sem alterar as fichas compartilhadas.")
+        chave_sim = f"lab24_replay_{data_consulta_v2.isoformat()}_{st.session_state.get('prisma_usuario_id')}"
+        if st.button("Reiniciar simulação",width="stretch"):
+            st.session_state.pop(chave_sim, None)
+            st.session_state.pop(chave_sim+"_hora", None)
+            st.session_state.pop(chave_sim+"_entrada", None)
+        anterior = st.session_state.get(chave_sim+"_hora")
+        with st.form(chave_sim+"_form"):
+            hora_selecionada = st.time_input("Emissões até",value=anterior if anterior is not None else horario(8),step=60,key=chave_sim+"_entrada")
+            avancar = st.form_submit_button("Aplicar horário",width="stretch")
+        if avancar and anterior and hora_selecionada < anterior:
+            st.warning("Para voltar no tempo, reinicie a simulação.")
+        elif avancar:
+            st.session_state[chave_sim+"_hora"] = hora_selecionada
+        limite = st.session_state.get(chave_sim+"_hora", horario(8))
+        horas = df_pontos["Dt. Emissão"].astype(str).str.extract(r"(?:T| )(\d{1,2}:\d{2})",expand=False).str.zfill(5)
+        if horas.isna().any():
+            st.caption(f"{horas.isna().sum()} O.S. sem horário ficaram fora da simulação.")
+        df_pontos = df_pontos.loc[horas.notna() & (horas <= limite.strftime("%H:%M"))].copy()
+    df_pontos = filtrar_servicos_farol(df_pontos)
+    abrir_eventos = st.button("⚡ Eventos", width="stretch")
+    if st.button("📉 Análise de Comportamento de Logger",
+                 key="lab24_farol_m3_analise_comportamento_logger", width="stretch"):
+        modal_comportamento_logger_farol()
+    st.divider()
+    st.markdown("### ⚙️ Configuração")
+    # Motor nativo WebGL por padrão; o Folium antigo permanece acessível
+    # imediatamente, sem trocar de página, importar ou alterar bases.
+    if st.session_state.get("lab24_farol_m3_motor_mapa", "PyDeck") not in ("PyDeck", "Folium"):
+        st.session_state["lab24_farol_m3_motor_mapa"] = "PyDeck"
+    motor_mapa = st.radio(
+        "Motor cartográfico",
+        options=("PyDeck", "Folium"),
+        index=0, horizontal=True,
+        key="lab24_farol_m3_motor_mapa",
+        help="PyDeck é o padrão. Use Folium para retornar ao mapa anterior sem perder dados.",
+    )
+    if motor_mapa == "PyDeck":
+        st.caption("⚡ PyDeck ativo · mapa WebGL contínuo.")
     else:
-        st.caption("Sem repetição de baixa pressão em dias distintos na mesma matrícula neste recorte.")
-    st.caption("A amostra reflete os atendimentos registrados. A frequência observada não estima a parcela de imóveis afetados na região.")
-    serie, historico, terreno = st.tabs(["Evolução e comparação", "Histórico por imóvel", "Topografia e rede"])
-    with serie:
-        ini_ant, fim_ant = inicio-timedelta(days=dias), inicio-timedelta(days=1)
-        if anterior.empty:
-            st.caption(f"Sem medições para comparar de {ini_ant:%d/%m/%Y} a {fim_ant:%d/%m/%Y}.")
-        else:
-            delta = df.Pressao.mean() - anterior.Pressao.mean()
-            st.write(f"Variação da média de {delta:+.2f} mca em relação a {ini_ant:%d/%m/%Y} – {fim_ant:%d/%m/%Y}.")
-            st.dataframe(pd.DataFrame([{"Período": nome, "Medições": len(d), "Dias medidos": d.Data.nunique(),
-                "Média (mca)": round(d.Pressao.mean(),2), "Abaixo de 10 (%)": round(100*d.Baixa.mean(),1)}
-                for nome,d in [("Atual",df),("Anterior",anterior)]]), hide_index=True)
-            st.caption("Os imóveis, dias e horários amostrados podem variar entre os períodos.")
-        a,b = st.columns(2)
-        diario = df.groupby("Data").Pressao.mean().rename("Média (mca)")
-        a.markdown("**Média diária em mca**")
-        a.bar_chart(diario, color="#167d91", height=225)
-        mensal = df.groupby(df.Data.dt.strftime("%Y-%m")).Baixa.mean()*100
-        b.markdown("**Medições abaixo de 10 mca (%) por mês**")
-        b.bar_chart(mensal.rename("Percentual"), color="#ea9037", height=225)
-        h = df[df.Hora.ne("")]
-        if h.empty:
-            st.caption("Sem horário de medição registrado. A análise horária fica indisponível.")
-        else:
-            st.markdown(f"**Média por hora em mca** · {len(h)} de {len(df)} medições com horário")
-            st.bar_chart(h.groupby(h.Hora.str[:2]+"h").Pressao.mean().rename("Média (mca)"), height=200)
-    with historico:
-        ponto = st.selectbox("Matrícula ou ponto sem matrícula", resumo.index.tolist(), index=None,
-                             placeholder="Todos os pontos", key="lab8_ponto")
-        dados = df if ponto is None else df[df.Ponto.eq(ponto)]
-        colunas = ["Ponto","Data","Hora","Pressao","Bairro","OS","Atividade","Protocolo","Observacao","Parecer","Lat","Lon"]
-        tabela = dados[colunas].iloc[::-1].copy()
-        tabela["Data"] = tabela.Data.dt.strftime("%d/%m/%Y")
-        st.dataframe(tabela.rename(columns={"Pressao":"Pressão (mca)", "OS":"O.S.", "Observacao":"Observação"}),
-                     hide_index=True)
-        st.caption("Campos vazios indicam informação ausente na base. Atividade e protocolo são identificadores distintos da O.S.")
-        with st.expander("Recorrência por matrícula"):
-            st.dataframe(resumo.loc[resumo.Matricula.ne(""),["Matricula","Medicoes","Dias","DiasBaixa","Frequencia"]]
-                         .sort_values("DiasBaixa",ascending=False).rename(columns={"Matricula":"Matrícula","Medicoes":"Medições",
-                         "DiasBaixa":"Dias abaixo de 10","Frequencia":"Fração abaixo de 10"}), hide_index=True)
-    with terreno:
-        st.caption("Ative “Exibir rede da área” para incluir o trecho cadastrado mais próximo. "
-                   "A distância é aproximada e considera apenas a rede exibida. Proximidade não confirma ligação hidráulica.")
-        if st.toggle("Cruzar últimas medições com cotas e rede", key="lab8_dem"):
-            try:
-                dados, avisos = _contexto(resumo, rede)
-                if avisos or dados["Cota (m)"].isna().any():
-                    st.caption("Há pontos sem cota disponível. O cálculo nesses pontos foi omitido.")
-                st.caption("Cota + pressão estima a carga piezométrica no ponto. Compare apenas condições e horários equivalentes.")
-                st.dataframe(dados[["Data","Hora","Pressao","Cota (m)","Cota + pressão (m)"]+
-                        [c for c in ["Trecho mais próximo","Distância (m)"] if c in dados]].rename(columns={"Pressao":"Pressão (mca)"}))
-            except (ValueError,RuntimeError,OSError,ImportError,TypeError,KeyError):
-                st.warning("Não foi possível cruzar os dados geográficos. O histórico permanece disponível.")
+        st.caption("↩️ Folium ativo · modo cartográfico anterior.")
 
-
-def exibir_consulta_operacional() -> None:
-    """Mapa livre por área ou pesquisa por matrícula, mantendo ferramentas integradas."""
-    if (not verificar_autenticacao()
-            or str(st.session_state.get("perfil", "")).strip().lower() not in PERFIS_CONSULTA):
-        st.error("Acesso não autorizado. Entre pelo Hub Central.")
-        st.stop()
-
-    if st.sidebar.button("📉 Análise de Comportamento de Logger",
-                         key="lab8_abrir_comportamento", use_container_width=True):
-        _abrir_comportamento_logger()
-
-    if st.button("⬅️ Voltar ao Menu Principal", key="lab8_voltar_menu"):
-        st.switch_page("app.py")
-    st.title("🧪 Consulta Operacional • Ambiente de Teste")
+    raio_operacional = st.number_input(
+        "Raio operacional (m)", min_value=50, max_value=5000,
+        value=RAIO_OPERACIONAL_PADRAO, step=50,
+        help="Distância máxima entre uma concentração ou uma O.S. individual e um Poço/Ativo ou Logger.",
+    )
+    # Parâmetros estruturais fixos: alterar o raio operacional não modifica
+    # a formação das concentrações nem o mínimo necessário de O.S.
+    raio_concentracao = RAIO_CONCENTRACAO_PADRAO
+    minimo_os = MINIMO_OS_CONCENTRACAO_PADRAO
     st.caption(
-        "Pesquisa por matrícula, planta de ativo ou logger • "
-        "Rede de água e matrículas no polígono • Somente leitura"
+        f"Parâmetros fixos: concentração de {raio_concentracao} m e "
+        f"mínimo de {minimo_os} O.S. por concentração."
     )
-    base_matriculas_disponivel = (
-        _arquivo_matriculas() is not None or _arquivo_sqlite_publicado() is not None
-    )
-    if not base_matriculas_disponivel:
-        st.warning(
-            "Base cadastral indisponível: mapa e rede disponíveis, "
-            "mas sem consulta ou listagem de matrículas."
+
+    # Desativado por padrão: o navegador move o mapa sem enviar centro/zoom
+    # ao Python a cada arrasto. Ative apenas para registrar o enquadramento
+    # exato que será usado no relatório PDF.
+    if motor_mapa == "Folium":
+        sincronizar_mapa_pdf = st.checkbox(
+            "Sincronizar enquadramento para PDF",
+            value=False,
+            key="lab24_farol_sincronizar_mapa_pdf",
+            help="Ative antes de ajustar o mapa para o PDF. Enquanto ativo, arrastar/zoom pode recarregar a página.",
         )
+        if sincronizar_mapa_pdf:
+            st.caption("Modo PDF ativo: centro e zoom serão registrados. Para navegar sem recarregamentos, desmarque esta opção.")
+    else:
+        # st.pydeck_chart não envia a câmera ao Python. Os PDFs permanecem
+        # no renderizador cartográfico original, centrados na concentração.
+        sincronizar_mapa_pdf = False
+        st.caption("PDF preservado: o PyDeck não sincroniza zoom/arrasto com o relatório. Para enquadramento manual exato, selecione Folium.")
 
-    if "lab8_integrado_inicializou" not in st.session_state:
-        st.session_state.pop("lab8_entrada", None)
-        st.session_state["lab8_integrado_inicializou"] = True
-
-    def _m8_limpar_pesquisa():
-        """Remove pesquisas por identificação, mas preserva a área desenhada."""
-        st.session_state["lab8_entrada"] = ""
-        st.session_state.pop("lab8_integrado_consulta", None)
-        st.session_state.pop("lab8_consulta_equipamento", None)
-        # Remonta o mapa sem marcadores da consulta anterior.
-        st.session_state["lab8_integrado_versao_mapa"] = (
-            st.session_state.get("lab8_integrado_versao_mapa", 0) + 1
-        )
-
-    tipo_pesquisa = st.selectbox(
-        "Pesquisar por", ["Matrícula", "Planta de ativo", "Logger"],
-        key="lab8_tipo_pesquisa_integrada",
-        help="O cadastro de plantas e loggers é consultado por identificação, "
-             "sem depender da base de matrículas.",
-    )
-    with st.form("lab8_busca_integrada"):
-        texto = st.text_area(
-            "Identificação(ões) para localizar",
-            key="lab8_entrada", height=78,
-            placeholder=(
-                "Matrícula(s): separadas por espaço, vírgula ou linha"
-                if tipo_pesquisa == "Matrícula" else
-                "Ex.: PL-THE-PCO0356 ou THE-148; separe várias por vírgula/linha"
-                if tipo_pesquisa == "Planta de ativo" else
-                "Ex.: FFDA78; separe vários IDs por vírgula ou linha"
-            ),
-        )
-        col1, col2 = st.columns([2, 1])
-        with col1:
-            raio = st.number_input("Raio para identificar equipamentos próximos (m)",
-                                   min_value=50, max_value=5000, value=750, step=50,
-                                   key="lab8_raio_integrado")
-        with col2:
-            mostrar_bairros = st.checkbox("Limites dos bairros", value=True,
-                                         key="lab8_bairros_integrado")
-        pesquisar = st.form_submit_button(
-            "🔎 Pesquisar / Atualizar mapa", type="primary",
-            use_container_width=True,
-        )
-
-    # O extrator fica antes da entrada manual para poder preencher
-    # m8_coordenadas_pesquisa antes da criacao do respectivo widget Streamlit.
-    with st.expander("🔗 Extrair coordenadas de links do Google Maps", expanded=False):
-        with st.form("lab8_links_google_maps"):
-            links_digitados = st.text_area(
-                "Links do Google Maps — um por linha",
-                key="lab8_links_google_maps_entrada",
-                height=135,
-                placeholder=(
-                    "https://maps.app.goo.gl/...\n"
-                    "https://www.google.com/maps/place/..."
-                ),
-                help="Cole ate 100 links. Links encurtados sao resolvidos automaticamente.",
-            )
-            aceitar_centro = st.checkbox(
-                "Aceitar coordenadas do centro do mapa, se não houver local marcado",
-                value=False,
-                key="lab8_links_aceitar_centro",
-                help="O centro do mapa pode ser diferente do local de interesse.",
-            )
-            extrair_links = st.form_submit_button(
-                "🔗 Extrair coordenadas e localizar no mapa",
-                use_container_width=True,
-            )
-
-        if extrair_links:
-            try:
-                with st.spinner("Interpretando links do Google Maps..."):
-                    extracoes = extrair_lista_links(
-                        links_digitados, aceitar_centro=aceitar_centro
-                    )
-            except ValueError as erro:
-                st.error(str(erro))
-            else:
-                st.session_state["lab8_links_resultados"] = extracoes
-                coordenadas_importadas = [
-                    item["coordenadas"] for item in extracoes
-                    if item["status"] == "OK"
-                ]
-                if coordenadas_importadas:
-                    st.session_state["lab8_coordenadas_pesquisa"] = "\n".join(
-                        f"{lat:.8f}, {lon:.8f}"
-                        for lat, lon in coordenadas_importadas
-                    )
-                    st.session_state["lab8_ponto_pesquisado"] = tuple(coordenadas_importadas)
-                    st.session_state["lab8_integrado_versao_mapa"] = (
-                        st.session_state.get("lab8_integrado_versao_mapa", 0) + 1
-                    )
-                    st.rerun()
-                st.error("Nenhum link apresentou coordenadas válidas.")
-
-    resultados_links = st.session_state.get("lab8_links_resultados") or []
-    if resultados_links:
-        quantidade_ok = sum(item["status"] == "OK" for item in resultados_links)
-        quantidade_falhas = len(resultados_links) - quantidade_ok
-        st.caption(
-            f"Links interpretados: {quantidade_ok} de {len(resultados_links)}. "
-            f"Os marcadores seguem a ordem dos links válidos (P1 a P{quantidade_ok})."
-            if quantidade_ok else "Nenhum link pôde ser convertido em coordenada."
-        )
-        if quantidade_falhas:
-            st.warning(
-                f"{quantidade_falhas} link(s) não puderam ser interpretados. "
-                "Consulte o diagnóstico abaixo."
-            )
-        with st.expander("Resultado da extração de links", expanded=quantidade_falhas > 0):
-            st.dataframe(
-                pd.DataFrame([{
-                    "Linha": item["linha"],
-                    "Ponto": item["ponto"],
-                    "Situação": item["status"],
-                    "Coordenadas": (
-                        f"{item['coordenadas'][0]:.8f}, {item['coordenadas'][1]:.8f}"
-                        if item["coordenadas"] is not None else ""
-                    ),
-                    "Origem": item["origem"],
-                    "Diagnóstico": item["erro"],
-                } for item in resultados_links]),
-                hide_index=True, use_container_width=True,
-            )
-
-    with st.form("lab8_busca_coordenadas"):
-        st.markdown("**📍 Localizar ponto por coordenadas**")
-        coordenadas_digitadas = st.text_area(
-            "Coordenadas (latitude, longitude) — uma por linha",
-            key="lab8_coordenadas_pesquisa",
-            height=120,
-            placeholder="-5.14474000, -42.78857000\n-5.14485000 -42.78868000",
-            help="Uma coordenada por linha, separando latitude e longitude por "
-                 "vírgula ou espaço. Os pontos serão identificados como P1, P2...",
-        )
-        localizar_ponto = st.form_submit_button(
-            "📍 Localizar coordenadas", use_container_width=True,
-        )
-
-    if localizar_ponto:
+    espaco_relatorio_operacional = st.empty()
+    if PERFIL_FAROL == "admin":
+        espaco_diagnostico_farol = st.empty()
+    st.divider()
+    if st.button("🏠 Voltar ao Menu Principal", width="stretch"):
         try:
-            pontos_encontrados = _m8_interpretar_lista_coordenadas(
-                coordenadas_digitadas
-            )
-        except ValueError as erro:
-            st.error(str(erro))
-        else:
-            st.session_state.pop("lab8_links_resultados", None)
-            st.session_state["lab8_ponto_pesquisado"] = pontos_encontrados
-            st.session_state["lab8_integrado_versao_mapa"] = (
-                st.session_state.get("lab8_integrado_versao_mapa", 0) + 1
-            )
-            st.rerun()
-
-    pontos_atuais = _m8_normalizar_pontos(
-        st.session_state.get("lab8_ponto_pesquisado")
-    )
-    if pontos_atuais:
-        col_ponto, col_apagar = st.columns([4, 1], vertical_alignment="center")
-        with col_ponto:
-            if len(pontos_atuais) == 1:
-                lat, lon = pontos_atuais[0]
-                st.caption(f"📍 P1: {lat:.8f}, {lon:.8f} (latitude, longitude).")
-            else:
-                st.caption(
-                    f"📍 {len(pontos_atuais)} pontos localizados (P1 a P{len(pontos_atuais)})."
-                )
-        with col_apagar:
-            if st.button("Limpar pontos", key="lab8_limpar_ponto"):
-                st.session_state.pop("lab8_ponto_pesquisado", None)
-                st.session_state.pop("lab8_links_resultados", None)
-                st.session_state["lab8_integrado_versao_mapa"] = (
-                    st.session_state.get("lab8_integrado_versao_mapa", 0) + 1
-                )
-                st.rerun()
-
-    st.button(
-        "🧹 Limpar pesquisa", key="lab8_limpar_pesquisa",
-        on_click=_m8_limpar_pesquisa,
-        help="Apaga as matrículas consultadas e seus resultados sem remover a área desenhada.",
-    )
-
-    if pesquisar:
-        if tipo_pesquisa == "Matrícula":
-            codigos_novos, invalidos = _interpretar_pesquisa(texto)
-            if invalidos:
-                st.error("Matrículas inválidas: " + ", ".join(invalidos[:12]))
-            elif len(codigos_novos) > 200:
-                st.warning("Para preservar o desempenho, consulte até 200 matrículas de cada vez.")
-            elif codigos_novos and not base_matriculas_disponivel:
-                st.warning("A base de matrículas está indisponível para pesquisa.")
-            else:
-                st.session_state.pop("lab8_consulta_equipamento", None)
-                st.session_state["lab8_integrado_consulta"] = (
-                    codigos_novos, int(raio), bool(mostrar_bairros)
-                )
-                if codigos_novos:
-                    st.session_state.pop("lab8_ponto_pesquisado", None)
-                    st.session_state.pop("lab8_integrado_area", None)
-                    st.session_state.pop("lab8_integrado_rede_id", None)
-                    st.session_state["lab8_integrado_versao_mapa"] = (
-                        st.session_state.get("lab8_integrado_versao_mapa", 0) + 1
-                    )
-                st.rerun()
-        else:
-            try:
-                termos = interpretar_termos_equipamentos(texto)
-            except ValueError as erro:
-                st.error(str(erro))
-            else:
-                tipo_cadastro = (
-                    "Poço / Ativo" if tipo_pesquisa == "Planta de ativo" else "Logger"
-                )
-                st.session_state["lab8_consulta_equipamento"] = (
-                    tipo_cadastro, tuple(termos)
-                )
-                st.session_state["lab8_integrado_consulta"] = (
-                    [], int(raio), bool(mostrar_bairros)
-                )
-                st.session_state.pop("lab8_ponto_pesquisado", None)
-                st.session_state.pop("lab8_integrado_area", None)
-                st.session_state.pop("lab8_integrado_rede_id", None)
-                st.session_state["lab8_integrado_versao_mapa"] = (
-                    st.session_state.get("lab8_integrado_versao_mapa", 0) + 1
-                )
-                st.rerun()
-
-    pontos_pesquisados = _m8_normalizar_pontos(
-        st.session_state.get("lab8_ponto_pesquisado")
-    )
-    atual = st.session_state.get("lab8_integrado_consulta")
-    codigos, raio, mostrar_bairros = (
-        atual if atual is not None else ([], int(raio), bool(mostrar_bairros))
-    )
-    validos = pd.DataFrame(columns=[*COLUNAS_MATRICULAS, "_lat", "_lon"])
-    if codigos and base_matriculas_disponivel:
-        try:
-            with st.spinner("Consultando índice cadastral..."):
-                clientes, _ = _buscar_matriculas(codigos)
-            presentes = set(clientes["NUM_LIGACAO"].astype(str))
-            faltantes = [v for v in codigos if v not in presentes]
-            validos = clientes.loc[
-                clientes["_lat"].notna() & clientes["_lon"].notna()
-            ].copy()
-            c1, c2, c3 = st.columns(3)
-            c1.metric("Matrículas encontradas", len(presentes))
-            c2.metric("Com coordenadas", validos["NUM_LIGACAO"].nunique())
-            c3.metric("Não encontradas", len(faltantes))
-            if faltantes:
-                st.warning("Matrículas ausentes: " + ", ".join(faltantes))
-            if validos.empty:
-                st.info(
-                    "Nenhuma matrícula pesquisada possui coordenadas válidas. "
-                    "O mapa continua disponível para análise da área."
-                )
-        except (OSError, ValueError, RuntimeError, ImportError, sqlite3.Error) as erro:
-            st.error(f"Não foi possível consultar as matrículas: {erro}")
-    elif not codigos:
-        st.caption(
-            "Consulta livre: desenhe um polígono ou retângulo no mapa. "
-            "Não é necessário informar matrícula."
-        )
-
-    from shapely import wkb
-    area = None
-    if st.session_state.get("lab8_integrado_area"):
-        try:
-            area = wkb.loads(st.session_state["lab8_integrado_area"])
-            area, invalida = _validar_area_selecionada(area)
-            if invalida:
-                st.warning(invalida)
-                area = None
-        except (ValueError, TypeError):
-            area = None
-    area_id = hashlib.sha256(area.wkb).hexdigest() if area is not None else None
-
-    # Carrega cadastros de equipamentos SOMENTE em uma consulta que necessite
-    # deles, incluindo a nova pesquisa por planta e logger sem matrícula.
-    busca_equipamento = st.session_state.get("lab8_consulta_equipamento")
-    bases = {}
-    if (area is not None or not validos.empty or pontos_pesquisados
-            or busca_equipamento):
-        for tipo in ("Poço / Ativo", "Logger"):
-            try:
-                bases[tipo] = _ler_ativos(tipo)
-            except ValueError as erro:
-                st.warning(f"Não foi possível carregar {tipo} — {erro}")
-
-    ativos_pesquisados = []
-    if busca_equipamento:
-        tipo_busca, termos_busca = busca_equipamento
-        ativos_pesquisados, sem_resultado, excedentes = buscar_equipamentos(
-            bases, tipo_busca, list(termos_busca)
-        )
-        st.caption(
-            f"Pesquisa por {tipo_busca}: {len(ativos_pesquisados)} equipamento(s) "
-            "com coordenadas encontrado(s)."
-        )
-        if sem_resultado:
-            st.warning(
-                "Identificação(ões) não localizada(s): "
-                + ", ".join(sem_resultado[:12])
-            )
-        if excedentes:
-            st.warning(
-                f"A pesquisa retornou mais equipamentos do que o limite do mapa. "
-                f"{excedentes} registro(s) não exibido(s); refine a identificação."
-            )
-        if not ativos_pesquisados:
-            st.info(
-                "Nenhum equipamento com coordenadas válidas foi localizado. "
-                "Confira a identificação e o cadastro do ativo ou logger."
-            )
-
-    # Leitura das camadas é restrita ao contexto da consulta. Nunca exibe a rede
-    # da cidade inteira nem todas as matrículas na interface.
-    influencias = []
-    arquivo_influencias = _caminho_influencias()
-    if arquivo_influencias and (area is not None or not validos.empty
-                               or pontos_pesquisados
-                               or bool(ativos_pesquisados)):
-        try:
-            todas_influencias = _ler_influencias(_assinatura(arquivo_influencias))
-            if not validos.empty:
-                validos["_influencia"] = validos.apply(
-                    lambda linha: "; ".join(_identificar_influencias(float(linha["_lat"]), float(linha["_lon"]), todas_influencias))
-                    or "Área de influência não identificada", axis=1)
-            # No mapa, apenas feições próximas; o catálogo completo não é enviado.
-            from shapely.geometry import box
-            if pontos_pesquisados:
-                from shapely.ops import unary_union
-                contexto = unary_union([
-                    box(lon-.008, lat-.008, lon+.008, lat+.008)
-                    for lat, lon in pontos_pesquisados
-                ])
-            elif area is not None:
-                contexto = box(*area.bounds).buffer(.008)
-            elif ativos_pesquisados:
-                contexto = box(
-                    min(float(a["_lon"]) for a in ativos_pesquisados)-.008,
-                    min(float(a["_lat"]) for a in ativos_pesquisados)-.008,
-                    max(float(a["_lon"]) for a in ativos_pesquisados)+.008,
-                    max(float(a["_lat"]) for a in ativos_pesquisados)+.008,
-                )
-            else:
-                contexto = box(min(validos["_lon"])-.008, min(validos["_lat"])-.008,
-                               max(validos["_lon"])+.008, max(validos["_lat"])+.008)
-            influencias = [z for z in todas_influencias if z["geometria"].intersects(contexto)][:90]
+            st.switch_page("app.py")
         except Exception as erro:
-            st.warning(f"Áreas de influência indisponíveis: {erro}")
-            validos["_influencia"] = "Não disponível"
+            st.error(f"Não foi possível voltar ao Hub. Confira o nome do arquivo principal (app.py): {erro}")
+    # O seletor de tema permanece no fim da barra lateral.
+    modo_escuro = st.toggle("🌙 Modo escuro", key="lab24_farol_modo_escuro")
+
+if abrir_eventos:
+    modal_eventos()
+
+if modo_escuro:
+    st.markdown("""
+    <style>
+      .stApp { background-color: #0e1117; color: #fafafa; }
+      .stApp p, .stApp label, .stApp h1, .stApp h2, .stApp h3,
+      .stApp h4, .stApp h5, .stApp h6 { color: #f0f0f0 !important; }
+      .stButton > button { background-color: #20252d; color: #fafafa; border-color: #444c56; }
+    </style>
+    """, unsafe_allow_html=True)
+
+
+def ativos_da_cidade(df, campo, cidade, habilitado):
+    """Evita enviar ao Folium milhares de equipamentos de outros municípios."""
+    if not habilitado or cidade == "Todas" or df.empty or campo not in df.columns:
+        return df.iloc[0:0].copy()
+    return df.loc[normalizar_texto_series(df[campo]) == normalizar_texto(cidade)].copy()
+
+# Camadas adicionais por cidade removidas da sidebar; permanecem os equipamentos próximos.
+ativos_pocos_cidade = df_pocos.iloc[0:0].copy()
+ativos_loggers_cidade = df_loggers.iloc[0:0].copy()
+
+
+if st.session_state.get("lab24_farol_tela", "mapa") == "mapa":
+    # Filtrar antes do resumo, da pesquisa individual e de ambos os motores de mapa.
+    df_pontos_importados = filtrar_servicos_farol(df_pontos_importados)
+
+    _inicio_analise = tempo_execucao.perf_counter()
+    analise = df_pontos.dropna(subset=["Latitude", "Longitude"]).copy()
+    concentracoes, pontos_cluster = criar_concentracoes(analise, raio_m=raio_concentracao, minimo_os=int(minimo_os))
+    grupos_lab = montar_grupos(concentracoes, pontos_cluster)
+    if grupos_lab:
+        # Um resumo compartilhado, por evento e município, substitui a
+        # preparação individual de relatórios para TODOS os cartões.
+        # As análises detalhadas são preparadas apenas quando solicitadas.
+        agora_eventos = pd.Timestamp.now(tz=FUSO_FAROL).tz_localize(None)
+        resumo_eventos_por_grupo = resumir_eventos_concentracoes(
+            pontos_cluster, df_eventos, bairros,
+            normalizar_cidade=normalizar_municipio,
+            conferir_data=evento_pertinente_data_analise,
+            abrange_municipio=evento_abrange_municipio,
+            extrair_areas=extrair_bairros_evento,
+            nomes_poligono=nomes_reconhecidos_feicao,
+            localizar_os=identificar_correspondencia_territorial_evento_os,
+            converter_data=interpretar_data_operacional,
+            classificar_status=classificar_status_evento,
+            chave_evento=chave_evento_persistente,
+            agora=agora_eventos,
+        )
+        for _, item_conc in concentracoes.iterrows():
+            codigo_atual = str(item_conc["ID_CONCENTRACAO"])
+            resumo = resumo_eventos_por_grupo.get(item_conc["GRUPO"], {})
+            os_por_evento = resumo.get("evento_os", {})
+            grupos_lab[codigo_atual]["eventos"] = sorted(map(str, os_por_evento))
+            grupos_lab[codigo_atual]["evento_os"] = {
+                str(chave): [str(num).strip().upper() for num in numeros]
+                for chave, numeros in os_por_evento.items()
+            }
+    if simular:
+        st.info(f"Simulação individual · {data_consulta_v2:%d/%m/%Y} até {limite:%H:%M}")
     else:
-        validos["_influencia"] = "Não disponível"
-
-    bairros = []
-    assinaturas_bairros = ()
-    if mostrar_bairros:
-        # A atualização acompanha a lista inteira: arquivos novos, removidos
-        # ou alterados, independentemente de seus nomes.
-        _m8_monitorar_novas_feicoes_bairros()
-        assinaturas_bairros = _assinaturas_bairros_municipais()
-        todas = []
-        falhas_bairros = []
-        for assinatura in assinaturas_bairros:
-            try:
-                # Cache por ARQUIVO, não pelo conjunto: GPKG inalterados não
-                # são relidos quando só um deles recebe novas feições.
-                todas.extend(_bairros_geograficos(assinatura))
-            except (OSError, ValueError, RuntimeError, sqlite3.Error,
-                    zipfile.BadZipFile, ET.ParseError) as erro:
-                falhas_bairros.append(f"{Path(assinatura[0]).name}: {erro}")
-        if falhas_bairros:
-            st.warning(
-                "Alguns arquivos de bairros não puderam ser lidos: "
-                + "; ".join(falhas_bairros[:3])
-                + ("; ..." if len(falhas_bairros) > 3 else "")
-            )
-        st.caption(
-            f"Base geográfica: {len(assinaturas_bairros)} arquivo(s) "
-            f"e {len(todas)} feição(ões) poligonais reconhecidas."
-        )
-        janelas_pontos = []
-        if pontos_pesquisados:
-            janelas_pontos = [
-                (lon-.008, lat-.008, lon+.008, lat+.008)
-                for lat, lon in pontos_pesquisados
-            ]
-        elif area is not None:
-            oeste, sul, leste, norte = (
-                area.bounds[0]-.008, area.bounds[1]-.008,
-                area.bounds[2]+.008, area.bounds[3]+.008,
-            )
-        elif ativos_pesquisados:
-            oeste = min(float(a["_lon"]) for a in ativos_pesquisados)-.008
-            sul = min(float(a["_lat"]) for a in ativos_pesquisados)-.008
-            leste = max(float(a["_lon"]) for a in ativos_pesquisados)+.008
-            norte = max(float(a["_lat"]) for a in ativos_pesquisados)+.008
-        elif not validos.empty:
-            oeste, sul = min(validos["_lon"])-.008, min(validos["_lat"])-.008
-            leste, norte = max(validos["_lon"])+.008, max(validos["_lat"])+.008
-        else:
-            # Consulta livre: inclui todas as feições dos arquivos encontrados,
-            # sem escolher apenas a primeira camada/um único GeoPackage.
-            bairros = todas
-        if (area is not None or not validos.empty or
-                pontos_pesquisados or ativos_pesquisados):
-            # Só enviar ao navegador as feições próximas de algum ponto.
-            # Evita carregar bairros intermediários de pontos muito distantes.
-            janelas = janelas_pontos or [(oeste, sul, leste, norte)]
-            bairros = [
-                b for b in todas
-                if any(not (
-                    b["limites"][2] < o or b["limites"][0] > l
-                    or b["limites"][3] < s or b["limites"][1] > n
-                ) for o, s, l, n in janelas)
-            ]
-
-    _escolher_area(validos, pontos_pesquisados, raio, assinaturas_bairros)
-    analise = _analise(area)
-    cadastro_area = pd.DataFrame(columns=list(COLUNAS_MATRICULAS))
-    if area is not None and base_matriculas_disponivel:
-        try:
-            with st.spinner("Localizando as matrículas dentro do desenho..."):
-                cadastro_area, _ = _matriculas_na_area(area)
-        except (OSError, ValueError, RuntimeError, ImportError, sqlite3.Error) as erro:
-            st.error(f"Não foi possível consultar as matrículas do polígono: {erro}")
-
-    # Os cadastros já foram carregados sob demanda antes das camadas geográficas.
-    if validos.empty:
-        # No modo livre, não constrói índice de proximidade sem matrículas.
-        proximidade = pd.DataFrame(columns=[
-            "Matrícula", "Tipo", "Identificação", "Nome / endereço", "Distância (m)"
-        ])
-        ativos_perto = []
-    else:
-        proximidade, ativos_perto = _consultar_proximidade(validos, bases, raio)
-    ativos_ponto = []
-    proximidade_ponto = pd.DataFrame()
-    if pontos_pesquisados:
-        referencias_pontos = pd.DataFrame([
-            {"NUM_LIGACAO": f"P{indice}", "_lat": lat, "_lon": lon}
-            for indice, (lat, lon) in enumerate(pontos_pesquisados, start=1)
-        ])
-        proximidade_ponto, ativos_ponto = _consultar_proximidade(
-            referencias_pontos, bases, raio
-        )
-        if not proximidade_ponto.empty:
-            proximidade_ponto["_ordem"] = (
-                proximidade_ponto["Matrícula"].str[1:].astype(int)
-            )
-            proximidade_ponto = (
-                proximidade_ponto.sort_values(["_ordem", "Distância (m)"])
-                .drop(columns="_ordem")
-            )
-    ativos_area = _m8_ativos_na_area(area, bases)
-    ativos = _m8_unir_ativos(
-        [*ativos_perto, *ativos_ponto, *ativos_pesquisados], ativos_area
-    )
-
-    # Para todas as matrículas de área, evita consultas de elevação individuais,
-    # pois poderiam sobrecarregar DSM/MDE. O popup exibe apenas matrícula/bairro.
-    # Cotas continuam sendo calculadas para equipamentos e matrículas pesquisadas.
-    coords_selecionadas = [(float(r["_lat"]), float(r["_lon"])) for _, r in validos.iterrows()]
-    coords_selecionadas.extend(pontos_pesquisados)
-    coords_equipamentos = []
-    for tipo in ("Poço / Ativo", "Logger"):
-        equipamento_tipo = [a for a in ativos if a.get("_tipo") == tipo]
-        coords_equipamentos.extend(
-            (float(a["_lat"]), float(a["_lon"]))
-            for a in equipamento_tipo[:LIMITE_EQUIPAMENTOS_MAPA]
-        )
-    coords_para_cotas = tuple(dict.fromkeys([*coords_selecionadas, *coords_equipamentos]))
+        st.caption(f"AMBIENTE DE TESTE · Ocorrências compartilhadas de {data_consulta_v2:%d/%m/%Y}")
     try:
-        cotas, avisos_cota = _m8_cotas_automaticas(coords_para_cotas)
-        mapa_cotas = dict(zip(coords_para_cotas, cotas))
-        if avisos_cota:
-            st.caption("Alguns arquivos topográficos não puderam ser consultados; "+"; ".join(avisos_cota[:2]))
-    except (ImportError, OSError, ValueError, RuntimeError) as erro:
-        st.warning(f"Elevação indisponível: {erro}")
-        mapa_cotas = {}
-
-    col_mapa, col_rede, col_limpar = st.columns([3.5, 1.4, 1.2], vertical_alignment="bottom")
-    with col_mapa:
-        st.subheader("🗺️ Mapa integrado")
-        st.caption("PyDeck • Para traçar um polígono, marque os vértices e clique em Concluir. Para um retângulo, marque dois cantos opostos.")
-    with col_rede:
-        rede_ativa = bool(area_id and st.session_state.get("lab8_integrado_rede_id") == area_id)
-        rotulo_botao = "Ocultar rede" if rede_ativa else "Exibir rede da área"
-        if st.button(rotulo_botao, key="lab8_integrado_botao_rede", disabled=area is None,
-                     use_container_width=True):
-            if rede_ativa:
-                st.session_state.pop("lab8_integrado_rede_id", None)
-            else:
-                st.session_state["lab8_integrado_rede_id"] = area_id
-            st.rerun()
-    with col_limpar:
-        if st.button("Limpar desenho", key="lab8_integrado_limpar_area",
-                     disabled=area is None, use_container_width=True):
-            st.session_state.pop("lab8_integrado_area", None)
-            st.session_state.pop("lab8_integrado_rede_id", None)
-            st.session_state["lab8_integrado_versao_mapa"] = st.session_state.get("lab8_integrado_versao_mapa", 0) + 1
-            st.rerun()
-
-    rede = None
-    if area is not None and st.session_state.get("lab8_integrado_rede_id") == area_id:
-        if ARQUIVO_REDE_AGUA.is_file():
-            try:
-                with st.spinner("Recortando a rede apenas para a área desenhada..."):
-                    rede = _rede_recortada_kmz(_assinatura(ARQUIVO_REDE_AGUA), area.wkb)
-                st.caption(f"Rede visível: {rede['trechos']:,} trecho(s), {rede['vertices']:,} vértices".replace(",", "."))
-                if rede["limitado"]:
-                    st.warning("A rede foi limitada para manter o mapa fluido. Desenhe uma área menor para ver todos os trechos.")
-            except (OSError, ValueError, RuntimeError, zipfile.BadZipFile, ET.ParseError) as erro:
-                st.error(f"Não foi possível carregar o recorte da rede: {erro}")
-        else:
-            st.warning("Arquivo dados/Rede_Agua_THE.kmz não encontrado no repositório.")
-
-    pontos_area, total_pontos_area = pontos_matriculas_poligono(
-        cadastro_area, _coordenada
+        painel = Painel(data_consulta_v2, grupos_lab, simular)
+    except (ErroPRISMA, ValueError) as erro:
+        st.error(f"Não foi possível sincronizar as ocorrências de teste. Atualize a leitura. {erro}")
+        st.stop()
+    if aviso_lab := st.session_state.pop("lab24_sucesso", None):
+        st.success(aviso_lab)
+    if tela == "Acompanhamentos":
+        painel.lista()
+        st.stop()
+    # O resumo é preparado só no rerun completo e fica congelado para o
+    # fragmento de navegação. Clicar cidade/bairro não lê Sheets nem refaz mapa.
+    _inicio_resumo_acionamentos = tempo_execucao.perf_counter()
+    _resumo_cidades, _resumo_bairros, _total_acionamentos = resumir_acionamentos_farol(
+        df_pontos.reindex(columns=["Cidade", "Bairro"], fill_value="")
     )
-    if total_pontos_area > LIMITE_PONTOS_POLIGONO:
-        st.warning(
-            f"Há {total_pontos_area:,} pontos distintos de matrícula na área; "
-            f"o mapa exibe os primeiros {LIMITE_PONTOS_POLIGONO:,} para "
-            "preservar o desempenho. A tabela e o CSV continuam completos."
-            .replace(",", ".")
-        )
-    if area is not None and not pontos_area.empty and analise is None:
-        st.caption(
-            f"Matrículas no mapa: {len(pontos_area):,} ponto(s), "
-            "na camada de matrículas. Aproxime e passe o mouse para ver a matrícula."
-            .replace(",", ".")
-        )
-    rotulos = st.checkbox("Exibir rótulos fixos das matrículas pesquisadas e equipamentos", value=True,
-                         key="lab8_integrado_rotulos")
-    mapa = _m8_mapa_unificado(
-        validos, ativos, raio, bairros, influencias, area,
-        rede, mapa_cotas, rotulos,
-        ponto_pesquisado=pontos_pesquisados,
-        matriculas_area=pontos_area,
-        foco_equipamentos=ativos_pesquisados, analise=analise,
+    _tempo_resumo_acionamentos = tempo_execucao.perf_counter() - _inicio_resumo_acionamentos
+    eventos_mapeados, eventos_sem_geometria = [], []  # V2: eventos geográficos somente no detalhe
+    st.subheader(
+        "🗺️ Farol Operacional — PyDeck" if motor_mapa == "PyDeck"
+        else "🗺️ Farol V2 — Panorama e concentrações"
     )
-    componente = _componente_pydeck(pdk.__version__, _PAGINA_WEBGL)
-    versao = f"{st.session_state.get('lab8_integrado_versao_mapa',0)}-{area_id}"
-    evento = componente(mapa=mapa[0], bounds=mapa[1], versao=versao,
-                        key="lab8_webgl", default=None)
-    if isinstance(evento,dict) and evento.get("id") != st.session_state.get("lab8_desenho_recebido"):
-        from shapely.geometry import Polygon
-        st.session_state["lab8_desenho_recebido"] = evento.get("id")
-        anel = evento.get("anel")
-        try:
-            if not isinstance(anel,list) or not 4 <= len(anel) <= 5000:
-                raise ValueError
-            geometria = Polygon([(float(x),float(y)) for x,y in anel])
-            if not geometria.is_valid:
-                raise ValueError
-            nova_area, erro = _validar_area_selecionada(geometria)
-            if erro:
-                st.warning(erro)
-            elif nova_area.wkb != st.session_state.get("lab8_integrado_area"):
-                st.session_state["lab8_integrado_area"] = nova_area.wkb
-                st.session_state.pop("lab8_integrado_rede_id",None)
-                st.rerun()
-        except (ValueError,TypeError,OverflowError):
-            st.warning("Desenho inválido. Selecione uma área sem cruzamentos.")
 
-    if analise is not None:
-        _detalhes(analise, rede)
-    if rede and rede.get("trechos", 0):
-        with st.expander("Atributos da rede dentro da área", expanded=False):
-            colunas_rede = {
-                "identificacao": "Trecho (GID)",
-                "trecho_atual": "Trecho atual",
-                "trecho_antigo": "Trecho antigo",
-                "diametro_nominal": "Diâmetro nominal",
-                "material": "Material",
-                "tipo_pavimento": "Tipo de pavimento",
-                "extensao": "Extensão",
-                "profundidade": "Profundidade",
-                "funcao": "Função",
-                "situacao": "Situação",
-                "data_implantacao": "Data de implantação",
-            }
-            tabela_rede = pd.DataFrame(
-                [feicao["properties"] for feicao in rede["geojson"]["features"]]
-            ).drop_duplicates(subset=["identificacao"])
-            tabela_rede = tabela_rede[list(colunas_rede)].rename(columns=colunas_rede)
-            st.caption(
-                f"{len(tabela_rede)} trecho(s) distinto(s) no recorte. "
-                "Os valores são os atributos originais do KML; "
-                "o desenho continua simplificado apenas para renderização."
-            )
-            st.dataframe(tabela_rede, hide_index=True, use_container_width=True, height=300)
-            st.download_button(
-                "Exportar atributos da rede (CSV)",
-                data=tabela_rede.to_csv(index=False, sep=";").encode("utf-8-sig"),
-                file_name="rede_agua_atributos_PRISMA.csv",
-                mime="text/csv", key="lab8_exportar_atributos_rede",
-            )
+    st.caption("Eventos: vermelho = em andamento · amarelo = programado · verde = finalizado · cinza = outro status. "
+               "As áreas destacadas representam os bairros inteiros dos arquivos geográficos, inclusive quando o evento informa impacto parcial.")
 
-    if area is None:
-        st.info("Desenhe uma área no mapa para listar todas as matrículas do perímetro e habilitar o recorte da rede, sem abrir outro mapa.")
-    else:
-        x1, x2, x3 = st.columns(3)
-        x1.metric("Registros no polígono", len(cadastro_area))
-        x2.metric("Matrículas distintas", cadastro_area["NUM_LIGACAO"].nunique() if not cadastro_area.empty else 0)
-        x3.metric("Equipamentos no polígono", len(ativos_area))
-        st.markdown("#### Matrículas dentro da área desenhada")
-        if cadastro_area.empty:
-            st.info("Nenhuma matrícula com coordenadas válidas foi localizada no polígono.")
-        else:
-            colunas = list(COLUNAS_MATRICULAS)
-            st.dataframe(cadastro_area[colunas].rename(columns={
-                "CATEGORIA": "Categoria", "NUM_LIGACAO": "Matrícula", "BAIRRO": "Bairro",
-                "COD_LATITUDE": "Latitude", "COD_LONGITUDE": "Longitude", "END_LIGACAO": "Endereço"
-            }), hide_index=True, use_container_width=True, height=315)
-            st.download_button("⬇️ Exportar matrículas do polígono (CSV)",
-                data=cadastro_area[colunas].to_csv(index=False, sep=";").encode("utf-8-sig"),
-                file_name="matriculas_perimetro_PRISMA.csv", mime="text/csv",
-                key="lab8_exportar_poligono")
-            st.caption(
-                "As matrículas da área também podem ser visualizadas na camada "
-                "'Matrículas dentro do polígono' do mapa. Passe o mouse "
-                "sobre um ponto para consultar seu número de matrícula; "
-                "a tabela e a exportação abrangem o cadastro completo."
-            )
-
-    if pontos_pesquisados:
-        matriculas_proximas = (("", None),) * len(pontos_pesquisados)
-        if base_matriculas_disponivel:
-            try:
-                with st.spinner("Localizando a matrícula mais próxima de cada ponto..."):
-                    indice_matriculas, _ = _indice_matriculas()
-                    matriculas_proximas = _m8_matriculas_mais_proximas(
-                        _assinatura(indice_matriculas), tuple(pontos_pesquisados)
+    if df_pontos.empty:
+        st.info("Nenhuma O.S. dos serviços 146003 ou 146008 no período selecionado.")
+        ativos_pocos = ativos_pocos_cidade
+        ativos_loggers = ativos_loggers_cidade
+        col_mapa_vazio, col_acionamentos_vazio = st.columns([4.15, 1.65], gap="small")
+        with col_mapa_vazio:
+            pydeck_vazio_indisponivel = False
+            if motor_mapa == "PyDeck":
+                try:
+                    from farol_m3_pydeck_integracao import (
+                        preparar_mapa_pydeck, exibir_mapa_pydeck_producao,
                     )
-            except (OSError, ValueError, RuntimeError, ImportError, sqlite3.Error) as erro:
-                st.warning(f"Não foi possível consultar as matrículas mais próximas: {erro}")
-        pontos_tabela = [
-            {
-                "Ponto": f"P{indice}",
-                "Latitude": f"{lat:.8f}",
-                "Longitude": f"{lon:.8f}",
-                "Cota da superfície": (
-                    _m8_formatar_cota(mapa_cotas.get((lat, lon))) or "Indisponível"
-                ),
-                "Matrícula mais próxima": (
-                    matriculas_proximas[indice - 1][0] or "Não localizada"
-                ),
-            }
-            for indice, (lat, lon) in enumerate(pontos_pesquisados, start=1)
-        ]
-        if len(pontos_pesquisados) == 1:
-            elevacao_pesquisada = pontos_tabela[0]["Cota da superfície"]
-            if elevacao_pesquisada != "Indisponível":
-                st.caption(f"Cota da superfície em P1: {elevacao_pesquisada}.")
-        else:
-            with st.expander("Lista de pontos pesquisados (P1, P2...)", expanded=False):
-                st.dataframe(
-                    pd.DataFrame(pontos_tabela),
-                    hide_index=True, use_container_width=True,
+                    mapa_vazio_pydeck = preparar_mapa_pydeck(
+                        bairros, df_pontos, ativos_pocos, ativos_loggers,
+                        pd.DataFrame(), pd.DataFrame(), eventos_mapeados,
+                        raio_concentracao, raio_operacional,
+                    )
+                    exibir_mapa_pydeck_producao(
+                        mapa_vazio_pydeck,
+                        versao_foco=st.session_state.get(
+                            "lab24_farol_m3_pydeck_versao_foco", 0
+                        ),
+                    )
+                except Exception:
+                    import logging
+                    logging.exception("Falha no mapa PyDeck sem O.S. do Módulo 3")
+                    st.warning(
+                        "Mapa PyDeck indisponível neste carregamento. "
+                        "Exibindo Folium como contingência."
+                    )
+                    pydeck_vazio_indisponivel = True
+            if motor_mapa == "Folium" or pydeck_vazio_indisponivel:
+                mapa = criar_mapa(
+                    bairros, df_pontos, ativos_pocos, ativos_loggers,
+                    pd.DataFrame(), pd.DataFrame(), mostrar_bairros=bool(bairros),
+                    eventos_mapeados=eventos_mapeados,
                 )
-        if not proximidade_ponto.empty:
-            with st.expander("Equipamentos próximos às coordenadas", expanded=False):
-                st.dataframe(
-                    proximidade_ponto.rename(columns={"Matrícula": "Ponto"}),
-                    hide_index=True, use_container_width=True,
+                if st.session_state.get("lab24_farol_foco_concentracao"):
+                    lat_foco, lon_foco = st.session_state["lab24_farol_foco_concentracao"]
+                    mapa.location = [lat_foco, lon_foco]
+                    mapa.options["zoom"] = 15
+                    mapa.fit_bounds([[lat_foco - .007, lon_foco - .007], [lat_foco + .007, lon_foco + .007]])
+                estado_mapa = st_folium(
+                    mapa, width=None, height=650,
+                    returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
+                    key="lab24_farol_mapa_principal",
                 )
-        else:
-            st.caption(
-                f"Nenhum poço ou logger cadastrado a até {raio} m dos pontos pesquisados."
+                if sincronizar_mapa_pdf and estado_mapa:
+                    if estado_mapa.get("center") is not None:
+                        st.session_state["lab24_farol_ultimo_centro_mapa"] = estado_mapa["center"]
+                    if estado_mapa.get("zoom") is not None:
+                        st.session_state["lab24_farol_ultimo_zoom_mapa"] = estado_mapa["zoom"]
+            exibir_atualizacoes_abaixo_mapa()
+        with col_acionamentos_vazio:
+            renderizar_painel_acionamentos_farol(
+                _resumo_cidades, _resumo_bairros, _total_acionamentos
             )
-
-    st.markdown("#### Equipamentos próximos")
-    if ativos:
-        tipos = [str(a.get("_tipo", "")) for a in ativos]
-        st.caption(f"{tipos.count('Poço / Ativo')} poço(s)/ativo(s) e {tipos.count('Logger')} logger(s) "
-                   "próximos à localização pesquisada, às matrículas consultadas "
-                   "ou dentro da área desenhada.")
-        resumo_ativos = pd.DataFrame([{
-            "Tipo": a.get("_tipo", ""), "Identificação": a.get("IDENTIFICACAO_ATIVO", ""),
-            "Nome / Endereço": a.get("_nome", ""),
-            "Latitude": round(float(a["_lat"]), 6), "Longitude": round(float(a["_lon"]), 6),
-        } for a in ativos])
-        st.dataframe(resumo_ativos, hide_index=True, use_container_width=True, height=230)
     else:
-        st.info("Nenhum equipamento encontrado no raio de pesquisa ou na área desenhada.")
+        # Preserva o comportamento anterior de exigir coordenadas válidas.
+        proximidades = pontos_proximos_concentracoes(
+            concentracoes,
+            df_pocos,
+            df_loggers,
+            raio=int(raio_operacional),
+        )
+        municipios_por_concentracao = municipios_das_concentracoes(concentracoes, pontos_cluster)
+        municipios_panorama = set().union(*municipios_por_concentracao.values()) if municipios_por_concentracao else set()
+        municipios_panorama.update({
+            normalizar_municipio(cidade) for cidade in analise["Cidade"].fillna("").astype(str)
+            if str(cidade).strip()
+        })
+        bairros_panorama = bairros_dos_municipios(bairros, municipios_panorama)
+        eventos_mapeados_todos, eventos_sem_geometria = eventos_georreferenciados(df_eventos, bairros)
+        eventos_panorama = [e for e in eventos_mapeados_todos
+                            if normalizar_municipio(e["bairro"].get("municipio", "")) in municipios_panorama]
 
-    if not validos.empty:
-        with st.expander("Dados cadastrais e áreas de influência das matrículas consultadas", expanded=False):
-            st.dataframe(validos.loc[:, list(COLUNAS_MATRICULAS) + ["_influencia"]].rename(columns={
-                "NUM_LIGACAO": "Matrícula", "_influencia": "Área de Influência",
-            }), hide_index=True, use_container_width=True)
-            if not proximidade.empty:
-                st.markdown("**Distâncias dos equipamentos às matrículas consultadas**")
-                st.dataframe(proximidade, hide_index=True, use_container_width=True)
 
-    st.caption("As cotas são da superfície do modelo digital de elevação (DSM/MDE), não da tubulação. "
-               "A proximidade da rede e dos ativos não comprova vínculo hidráulico. "
-               "Os registros da área vêm exclusivamente do cadastro de matrículas, sem vínculo com o Farol.")
+        _tempo_analise = tempo_execucao.perf_counter() - _inicio_analise
+
+        k1, k2, k3, k4 = st.columns(4)
+        # Mostrar separadamente o volume recebido do Field/BI e os pontos
+        # georreferenciados, para identificar importações com coordenadas vazias.
+        k1.metric("O.S. no Farol", len(df_pontos))
+        k2.metric("O.S. com coordenada", len(analise))
+        k3.metric("Concentrações", len(concentracoes))
+        k4.metric("Pontos operacionais próximos", len(proximidades))
+
+        st.caption("Panorama de O.S. dos serviços 146003 e 146008 (azul), "
+                   "concentrações e áreas de eventos. Clique em uma O.S. para analisar o raio operacional; "
+                   "clique no centro de uma concentração para abrir seu detalhamento.")
+        _inicio_renderizacao = tempo_execucao.perf_counter()
+        # A seleção anterior pode ter deixado um ID em sessão mesmo quando
+        # o dia consultado já não contém nenhuma concentração.
+        codigos_validos = (set(concentracoes["ID_CONCENTRACAO"].astype(str))
+                           if not concentracoes.empty else set())
+        selecionada = str(st.session_state.get("lab24_farol_v2_concentracao", "") or "")
+        if selecionada not in codigos_validos:
+            selecionada = ""
+            st.session_state["lab24_farol_v2_concentracao"] = ""
+
+        # A seleção individual só é válida enquanto a O.S. pertencer ao dia
+        # escolhido no calendário. Não reaproveitar pontos de outra data.
+        chave_os_aberta = str(st.session_state.get("lab24_farol_v2_os_raio_aberto", "") or "")
+        os_aberta = localizar_os_por_chave(analise, chave_os_aberta)
+        if chave_os_aberta and os_aberta is None:
+            st.session_state.pop("lab24_farol_v2_os_raio_aberto", None)
+            chave_os_aberta = ""
+
+        col_mapa_farol, col_acionamentos_farol = st.columns([4.15, 1.65], gap="small")
+        with col_mapa_farol:
+            usar_folium_neste_ciclo = motor_mapa == "Folium"
+            if not usar_folium_neste_ciclo:
+                try:
+                    # Integração isolada: importação, fichas, correções e PDFs
+                    # continuam utilizando os serviços originais do Módulo 3.
+                    from farol_m3_pydeck_integracao import (
+                        preparar_mapa_pydeck, exibir_mapa_pydeck_producao,
+                        interpretar_selecao_pydeck,
+                    )
+                    foco_codigo = st.session_state.get("lab24_farol_m3_pydeck_codigo_foco", "")
+                    if foco_codigo not in codigos_validos:
+                        foco_codigo = ""
+                        st.session_state.pop("lab24_farol_m3_pydeck_codigo_foco", None)
+                    mapa_webgl = preparar_mapa_pydeck(
+                        bairros_panorama, analise, df_pocos, df_loggers,
+                        concentracoes, proximidades, eventos_panorama,
+                        raio_concentracao, raio_operacional,
+                        os_em_analise=os_aberta, codigo_foco=foco_codigo,
+                    )
+                    estado_pydeck = exibir_mapa_pydeck_producao(
+                        mapa_webgl, versao_foco=st.session_state.get(
+                            "lab24_farol_m3_pydeck_versao_foco", 0
+                        ),
+                    )
+                    clique_pydeck = interpretar_selecao_pydeck(
+                        estado_pydeck, codigos_validos
+                    )
+                    if (clique_pydeck is not None and
+                            clique_pydeck["token"] != st.session_state.get(
+                                "lab24_farol_m3_pydeck_ultima_selecao"
+                            )):
+                        st.session_state["lab24_farol_m3_pydeck_ultima_selecao"] = (
+                            clique_pydeck["token"]
+                        )
+                        if clique_pydeck["tipo"] == "concentracao":
+                            codigo = clique_pydeck["codigo"]
+                            st.session_state["lab24_farol_v2_concentracao"] = codigo
+                            st.session_state["lab24_farol_v2_detalhe_aberto"] = ""
+                            st.session_state["lab24_farol_concentracao_expandida"] = codigo
+                            st.session_state["lab24_farol_m3_pydeck_codigo_foco"] = codigo
+                            st.session_state["lab24_farol_m3_pydeck_versao_foco"] = (
+                                st.session_state.get("lab24_farol_m3_pydeck_versao_foco", 0) + 1
+                            )
+                            st.session_state.pop("lab24_farol_m3_pydeck_ultima_selecao", None)
+                            st.rerun()
+                        elif clique_pydeck["tipo"] == "os":
+                            encontrados = analise.loc[
+                                analise["Nº da O.S"].fillna("").astype(str).str.strip()
+                                == clique_pydeck["numero"]
+                            ]
+                            if not encontrados.empty:
+                                # O marcador fornece a posição para desempatar
+                                # protocolos repetidos sem inferência espacial.
+                                if len(encontrados) > 1:
+                                    lat_clique, lon_clique = clique_pydeck["token"][3:]
+                                    if lat_clique is not None and lon_clique is not None:
+                                        dist = (
+                                            (pd.to_numeric(encontrados["Latitude"], errors="coerce") - float(lat_clique)).abs()
+                                            + (pd.to_numeric(encontrados["Longitude"], errors="coerce") - float(lon_clique)).abs()
+                                        )
+                                        encontrados = encontrados.loc[[dist.idxmin()]]
+                                chave_nova = chave_ponto(encontrados.iloc[0])
+                                st.session_state["lab24_farol_v2_os_selecionada"] = chave_nova
+                                if st.session_state.get("lab24_farol_v2_os_raio_aberto") != chave_nova:
+                                    st.session_state["lab24_farol_v2_os_raio_aberto"] = chave_nova
+                                    st.session_state["lab24_farol_m3_pydeck_unificado_ativar_raio_os"] = True
+                                    st.rerun()
+                        elif clique_pydeck["tipo"] == "elemento":
+                            st.session_state["lab24_farol_m3_pydeck_elemento"] = clique_pydeck
+
+                    st.caption(
+                        "Mapa PyDeck contínuo: clique em uma concentração para "
+                        "focar ou em uma O.S. para mostrar seu raio operacional."
+                    )
+                    os_selecionada = localizar_os_por_chave(
+                        analise, st.session_state.get("lab24_farol_v2_os_selecionada", "")
+                    )
+                    if os_selecionada is not None:
+                        numero_os = str(os_selecionada.get("Nº da O.S", "") or "—")
+                        st.info(
+                            f"**O.S. {numero_os} selecionada** · "
+                            f"{os_selecionada.get('Cidade', '—')} · "
+                            f"{os_selecionada.get('Bairro', '—')}"
+                        )
+                        chave_os = chave_ponto(os_selecionada)
+                        raio_ativo = (
+                            st.session_state.get("lab24_farol_v2_os_raio_aberto") == chave_os
+                        )
+                        if st.button(
+                            "Ocultar raio operacional da O.S." if raio_ativo
+                            else f"📍 Mostrar raio operacional de {int(raio_operacional)} m",
+                            key="lab24_farol_m3_pydeck_alternar_raio_os",
+                        ):
+                            if raio_ativo:
+                                st.session_state.pop("lab24_farol_v2_os_raio_aberto", None)
+                            else:
+                                st.session_state["lab24_farol_v2_os_raio_aberto"] = chave_os
+                                st.session_state["lab24_farol_m3_pydeck_unificado_ativar_raio_os"] = True
+                            st.rerun()
+                        if raio_ativo:
+                            lat_os = normalizar_coordenada(os_selecionada.get("Latitude"), "lat")
+                            lon_os = normalizar_coordenada(os_selecionada.get("Longitude"), "lon")
+                            if lat_os is not None and lon_os is not None:
+                                raio_os = int(raio_operacional)
+                                pocos_os = ativos_proximos_os(df_pocos, lat_os, lon_os, raio_os)
+                                loggers_os = ativos_proximos_os(df_loggers, lat_os, lon_os, raio_os)
+                                pontos_entorno = ordens_proximas_os(
+                                    analise, lat_os, lon_os, raio_os
+                                )
+                                m1, m2, m3 = st.columns(3)
+                                m1.metric("O.S. no raio", len(pontos_entorno))
+                                m2.metric("Poços / ativos", len(pocos_os))
+                                m3.metric("Loggers", len(loggers_os))
+                                with st.expander("📍 Equipamentos no raio"):
+                                    if not pocos_os.empty:
+                                        st.dataframe(pocos_os, hide_index=True, width="stretch")
+                                    if not loggers_os.empty:
+                                        st.dataframe(loggers_os, hide_index=True, width="stretch")
+                                    if pocos_os.empty and loggers_os.empty:
+                                        st.info("Nenhum poço, ativo ou logger no raio.")
+                    exibir_atualizacoes_abaixo_mapa()
+                except Exception:
+                    import logging
+                    logging.exception("Erro do PyDeck no Módulo 3; mantendo Folium")
+                    st.error(
+                        "Falha ao renderizar o PyDeck. Folium exibido como "
+                        "contingência neste carregamento. Consulte os logs."
+                    )
+                    usar_folium_neste_ciclo = True
+            if usar_folium_neste_ciclo:
+                if os_aberta is not None:
+                    lat_os = normalizar_coordenada(os_aberta.get("Latitude"), "lat")
+                    lon_os = normalizar_coordenada(os_aberta.get("Longitude"), "lon")
+                    numero_os = str(os_aberta.get("Nº da O.S", "") or "—")
+                    st.markdown(f"### 📍 O.S. {numero_os} — Análise operacional individual")
+                    if st.button("⬅️ Voltar ao panorama", key="lab24_farol_v2_voltar_os"):
+                        st.session_state.pop("lab24_farol_v2_os_raio_aberto", None)
+                        st.session_state.pop("lab24_farol_v2_os_selecionada", None)
+                        # Nova instância: descarta último clique antigo no marcador.
+                        st.session_state["lab24_farol_v2_panorama_versao"] = (
+                            st.session_state.get("lab24_farol_v2_panorama_versao", 0) + 1
+                        )
+                        st.rerun()
+
+                    raio_os = int(raio_operacional)
+                    pocos_os = ativos_proximos_os(df_pocos, lat_os, lon_os, raio_os)
+                    loggers_os = ativos_proximos_os(df_loggers, lat_os, lon_os, raio_os)
+                    pontos_entorno = ordens_proximas_os(analise, lat_os, lon_os, raio_os)
+                    cidade_os = normalizar_municipio(os_aberta.get("Cidade", ""))
+                    bairros_os = bairros_dos_municipios(bairros, {cidade_os} if cidade_os else set())
+                    eventos_os = [e for e in eventos_mapeados_todos
+                                  if normalizar_municipio(e["bairro"].get("municipio", "")) == cidade_os]
+                    mapa = criar_mapa(
+                        bairros_os, pontos_entorno, pocos_os, loggers_os,
+                        pd.DataFrame(columns=CABECALHO_CONCENTRACOES), pd.DataFrame(),
+                        mostrar_bairros=True, eventos_mapeados=eventos_os,
+                        rotulos_equipamentos=True,
+                        ponto_foco_operacional=os_aberta, raio_foco_operacional=raio_os,
+                    )
+                    delta_lat = raio_os / 111320.0
+                    delta_lon = raio_os / (111320.0 * max(.2, math.cos(math.radians(lat_os))))
+                    mapa.fit_bounds([[lat_os - delta_lat, lon_os - delta_lon],
+                                     [lat_os + delta_lat, lon_os + delta_lon]],
+                                    padding=(35, 35))
+                    estado_mapa = st_folium(
+                        mapa, width=None, height=650,
+                        returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
+                        key="lab24_farol_v2_mapa_raio_os",
+                    )
+                    if sincronizar_mapa_pdf and estado_mapa:
+                        if estado_mapa.get("center") is not None:
+                            st.session_state["lab24_farol_ultimo_centro_mapa"] = estado_mapa["center"]
+                        if estado_mapa.get("zoom") is not None:
+                            st.session_state["lab24_farol_ultimo_zoom_mapa"] = estado_mapa["zoom"]
+                    st.caption(f"Raio operacional de {raio_os} m centrado na O.S. {numero_os}; "
+                               "as concentrações não são recalculadas nem alteradas.")
+                    m1, m2, m3 = st.columns(3)
+                    m1.metric("O.S. no raio", len(pontos_entorno))
+                    m2.metric("Poços / ativos no raio", len(pocos_os))
+                    m3.metric("Loggers no raio", len(loggers_os))
+                    with st.expander("📍 Equipamentos e ativos identificados no raio", expanded=True):
+                        if pocos_os.empty and loggers_os.empty:
+                            st.info(f"Nenhum poço, ativo ou logger cadastrado a até {raio_os} m da O.S.")
+                        if not pocos_os.empty:
+                            st.markdown("**Poços / Ativos**")
+                            tabela_pocos = pocos_os[["IDENTIFICACAO_ATIVO", "NOME_POCO", "MUNICIPIO", "_DISTANCIA_M"]].copy()
+                            tabela_pocos.columns = ["Identificação", "Nome", "Município", "Distância (m)"]
+                            st.dataframe(tabela_pocos, hide_index=True, width="stretch")
+                        if not loggers_os.empty:
+                            st.markdown("**Loggers**")
+                            tabela_loggers = loggers_os[["IDENTIFICACAO_ATIVO", "ENDERECO", "MUNICIPIO", "_DISTANCIA_M"]].copy()
+                            tabela_loggers.columns = ["Identificação", "Endereço", "Município", "Distância (m)"]
+                            st.dataframe(tabela_loggers, hide_index=True, width="stretch")
+                elif selecionada:
+                    c_atual = concentracoes.loc[concentracoes["ID_CONCENTRACAO"].astype(str) == selecionada].iloc[0]
+                    st.markdown(f"### 📍 {selecionada} — Detalhamento operacional")
+                    if st.button("⬅️ Voltar ao panorama", key="lab24_farol_v2_voltar"):
+                        st.session_state["lab24_farol_v2_concentracao"] = ""
+                        st.session_state["lab24_farol_concentracao_expandida"] = ""
+                        st.session_state["lab24_farol_v2_panorama_versao"] = (
+                            st.session_state.get("lab24_farol_v2_panorama_versao", 0) + 1
+                        )
+                        st.rerun()
+                    grupo_atual = pontos_cluster.loc[pontos_cluster["_grupo"] == c_atual["GRUPO"]].copy()
+                    lat_c, lon_c = float(c_atual["LATITUDE"]), float(c_atual["LONGITUDE"])
+
+                    # Exibir as demais concentrações cujos círculos se tocam ou ficam
+                    # muito próximos. A proximidade é VISUAL: não altera a formação,
+                    # a numeração nem as contagens das concentrações originais.
+                    raio_feicao = float(raio_concentracao)
+                    tolerancia_vizinhanca_m = 75.0
+                    cidades_atual = {
+                        normalizar_texto(x) for x in grupo_atual["Cidade"].dropna().astype(str)
+                        if str(x).strip()
+                    } if "Cidade" in grupo_atual.columns else set()
+                    concentracoes_visiveis = [c_atual]
+                    for _, candidata in concentracoes.iterrows():
+                        if str(candidata["ID_CONCENTRACAO"]) == selecionada:
+                            continue
+                        # Não aproximar concentrações de municípios distintos.
+                        grupo_candidata = pontos_cluster.loc[
+                            pontos_cluster["_grupo"] == candidata["GRUPO"]
+                        ]
+                        cidades_candidata = {
+                            normalizar_texto(x) for x in grupo_candidata["Cidade"].dropna().astype(str)
+                            if str(x).strip()
+                        } if "Cidade" in grupo_candidata.columns else set()
+                        if cidades_atual and cidades_candidata and not (cidades_atual & cidades_candidata):
+                            continue
+                        distancia = distancia_metros(lat_c, lon_c, candidata["LATITUDE"], candidata["LONGITUDE"])
+                        if distancia is not None and distancia <= 2 * raio_feicao + tolerancia_vizinhanca_m:
+                            concentracoes_visiveis.append(candidata)
+
+                    concentracoes_detalhe = pd.DataFrame(concentracoes_visiveis)
+                    ids_detalhe = set(concentracoes_detalhe["ID_CONCENTRACAO"].astype(str))
+                    vizinhas = [str(c["ID_CONCENTRACAO"]) for c in concentracoes_visiveis[1:]]
+
+                    # Inclui os pontos das concentrações vizinhas e O.S. no entorno,
+                    # sem carregar as O.S. do município inteiro.
+                    raio_visual = max(raio_feicao * 1.5, 650.0)
+                    lat_os = pd.to_numeric(analise["Latitude"], errors="coerce").to_numpy(dtype=float)
+                    lon_os = pd.to_numeric(analise["Longitude"], errors="coerce").to_numpy(dtype=float)
+                    mascara_os = np.zeros(len(analise), dtype=bool)
+                    for c in concentracoes_visiveis:
+                        lat_ref = math.radians(float(c["LATITUDE"]))
+                        lon_ref = math.radians(float(c["LONGITUDE"]))
+                        dlat = np.radians(lat_os) - lat_ref
+                        dlon = np.radians(lon_os) - lon_ref
+                        h = (np.sin(dlat / 2) ** 2
+                             + np.cos(lat_ref) * np.cos(np.radians(lat_os)) * np.sin(dlon / 2) ** 2)
+                        distancias = 2 * 6371000.0 * np.arcsin(np.sqrt(np.clip(h, 0, 1)))
+                        mascara_os |= np.isfinite(distancias) & (distancias <= raio_visual)
+                    pontos_mapa = analise.loc[mascara_os].copy()
+
+                    # Equipamentos próximos de TODAS as feições visíveis, sem mudar
+                    # os equipamentos vinculados ao painel da concentração principal.
+                    proximidades_atuais = proximidades.loc[
+                        proximidades["Concentração"].astype(str).isin(ids_detalhe)
+                    ].copy() if not proximidades.empty else proximidades.copy()
+                    def _ativos_detalhe(base, tipo):
+                        if base.empty or proximidades_atuais.empty:
+                            return base.iloc[0:0].copy()
+                        ids = set(proximidades_atuais.loc[
+                            proximidades_atuais["Tipo"] == tipo, "Identificação"
+                        ].fillna("").astype(str).map(normalizar_texto))
+                        return base.loc[base["IDENTIFICACAO_ATIVO"].fillna("").astype(str).map(normalizar_texto).isin(ids)].copy()
+                    ativos_pocos = _ativos_detalhe(df_pocos, "Poço / Ativo")
+                    ativos_loggers = _ativos_detalhe(df_loggers, "Logger")
+                    # O filtro opcional da cidade acrescenta equipamentos, sem duplicações.
+                    if not ativos_pocos_cidade.empty:
+                        ativos_pocos = df_pocos.loc[df_pocos.index.isin(ativos_pocos.index.union(ativos_pocos_cidade.index))].copy()
+                    if not ativos_loggers_cidade.empty:
+                        ativos_loggers = df_loggers.loc[df_loggers.index.isin(ativos_loggers.index.union(ativos_loggers_cidade.index))].copy()
+                    # Todas as feições dos bairros do município, não apenas as
+                    # próximas ao círculo ou com evento cadastrado.
+                    cidades_detalhe = municipios_por_concentracao.get(selecionada, set())
+                    bairros_detalhe = bairros_dos_municipios(bairros, cidades_detalhe)
+                    eventos_mapeados = [e for e in eventos_mapeados_todos
+                                        if normalizar_municipio(e["bairro"].get("municipio", "")) in cidades_detalhe]
+                    # As concentrações distantes permanecem identificadas com bandeira.
+                    # As vizinhas, cujos círculos se tocam, já são desenhadas completas.
+                    outras_concentracoes = concentracoes.loc[
+                        concentracoes["ID_CONCENTRACAO"].astype(str).map(
+                            lambda cod: cod not in ids_detalhe and bool(
+                                municipios_por_concentracao.get(cod, set()) & cidades_detalhe)
+                        )
+                    ].copy()
+                    mapa = criar_mapa(
+                        bairros_detalhe, pontos_mapa, ativos_pocos, ativos_loggers,
+                        concentracoes_detalhe,
+                        proximidades_atuais, mostrar_bairros=True,
+                        eventos_mapeados=eventos_mapeados,
+                        raio_circulo=raio_concentracao,
+                        outras_concentracoes=outras_concentracoes,
+                        rotulos_equipamentos=True,
+                    )
+                    # Ajusta o enquadramento para mostrar integralmente os círculos
+                    # próximos, com margem para O.S. e equipamentos.
+                    limites = []
+                    for c in concentracoes_visiveis:
+                        lat_ref, lon_ref = float(c["LATITUDE"]), float(c["LONGITUDE"])
+                        delta_lat = raio_visual / 111320.0
+                        delta_lon = raio_visual / (111320.0 * max(.2, math.cos(math.radians(lat_ref))))
+                        limites.extend([[lat_ref - delta_lat, lon_ref - delta_lon],
+                                        [lat_ref + delta_lat, lon_ref + delta_lon]])
+                    mapa.fit_bounds(limites, padding=(25, 25))
+                    estado_mapa = st_folium(
+                        mapa, width=None, height=650,
+                        returned_objects=["center", "zoom"] if sincronizar_mapa_pdf else [],
+                        key="lab24_farol_v2_mapa_detalhe",
+                    )
+                    st.caption(f"Mapa detalhado: {len(pontos_mapa)} O.S. na área, "
+                               f"{len(ativos_pocos)} poço(s)/ativo(s) e {len(ativos_loggers)} logger(s).")
+                    if vizinhas:
+                        st.info("Concentração(ões) próxima(s) também visível(is): "
+                                + ", ".join(vizinhas)
+                                + ". Os agrupamentos permanecem independentes; selecione outro registro na lista para analisar seus dados.")
+                else:
+                    # Panorama de consulta: nenhuma ferramenta de desenho ou união.
+                    mapa = criar_mapa_panorama_v2(
+                        concentracoes, raio_m=raio_concentracao,
+                        bairros=bairros_panorama, eventos_mapeados=eventos_panorama,
+                        pontos_os=analise,
+                    )
+                    estado_mapa = st_folium(
+                        mapa, width=None, height=650,
+                        returned_objects=["last_object_clicked", "last_object_clicked_tooltip"],
+                        key=f"lab24_farol_v2_mapa_panorama_{st.session_state.get('farol_v2_panorama_versao', 0)}",
+                    )
+                    clique = (estado_mapa or {}).get("last_object_clicked")
+                    tooltip_clique = str((estado_mapa or {}).get("last_object_clicked_tooltip") or "")
+                    if isinstance(clique, dict):
+                        lat_clique = parse_float(clique.get("lat"))
+                        lon_clique = parse_float(clique.get("lng"))
+                        melhor_concentracao, menor_centro = "", float("inf")
+                        if lat_clique is not None and lon_clique is not None and not concentracoes.empty:
+                            for _, centro in concentracoes.iterrows():
+                                d = distancia_metros(lat_clique, lon_clique,
+                                                     centro["LATITUDE"], centro["LONGITUDE"])
+                                if d is not None and d < menor_centro:
+                                    menor_centro, melhor_concentracao = d, str(centro["ID_CONCENTRACAO"])
+                        # O tooltip diferencia o centro da concentração de uma O.S.
+                        # espacialmente coincidente, se a versão do componente informar.
+                        if melhor_concentracao and menor_centro <= 4 and not tooltip_clique.startswith("O.S. "):
+                            st.session_state["lab24_farol_v2_concentracao"] = melhor_concentracao
+                            st.session_state["lab24_farol_v2_detalhe_aberto"] = melhor_concentracao
+                            st.session_state["lab24_farol_concentracao_expandida"] = melhor_concentracao
+                            st.session_state.pop("lab24_farol_v2_os_selecionada", None)
+                            st.rerun()
+                        os_clicada = localizar_os_clicada_panorama(estado_mapa, analise)
+                        if os_clicada is not None:
+                            st.session_state["lab24_farol_v2_os_selecionada"] = chave_ponto(os_clicada)
+
+                    os_selecionada = localizar_os_por_chave(
+                        analise, st.session_state.get("lab24_farol_v2_os_selecionada", "")
+                    )
+                    if os_selecionada is not None:
+                        numero_selecionado = str(os_selecionada.get("Nº da O.S", "") or "—")
+                        cidade_selecionada = str(os_selecionada.get("Cidade", "") or "—")
+                        bairro_selecionado = str(os_selecionada.get("Bairro", "") or "—")
+                        st.info(f"**O.S. selecionada:** {numero_selecionado} · "
+                                f"{cidade_selecionada} · {bairro_selecionado}")
+                        if st.button(
+                            f"📍 Abrir raio operacional de {int(raio_operacional)} m desta O.S.",
+                            key="lab24_farol_v2_abrir_raio_os", type="primary",
+                        ):
+                            st.session_state["lab24_farol_v2_os_raio_aberto"] = chave_ponto(os_selecionada)
+                            st.session_state["lab24_farol_v2_concentracao"] = ""
+                            st.session_state["lab24_farol_v2_detalhe_aberto"] = ""
+                            st.session_state["lab24_farol_concentracao_expandida"] = ""
+                            st.rerun()
+                    # A lista tradicional de concentrações permanece abaixo do mapa.
+                exibir_atualizacoes_abaixo_mapa()
+                if sincronizar_mapa_pdf and estado_mapa and selecionada:
+                    if estado_mapa.get("center") is not None:
+                        st.session_state["lab24_farol_ultimo_centro_mapa"] = estado_mapa["center"]
+                    if estado_mapa.get("zoom") is not None:
+                        st.session_state["lab24_farol_ultimo_zoom_mapa"] = estado_mapa["zoom"]
+
+        _inicio_painel_acionamentos = tempo_execucao.perf_counter()
+        with col_acionamentos_farol:
+            renderizar_painel_acionamentos_farol(
+                _resumo_cidades, _resumo_bairros, _total_acionamentos
+            )
+        _tempo_painel_acionamentos = tempo_execucao.perf_counter() - _inicio_painel_acionamentos
+
+        _tempo_mapa = tempo_execucao.perf_counter() - _inicio_renderizacao
+        if PERFIL_FAROL == "admin":
+            with espaco_diagnostico_farol.container():
+                with st.expander("⏱️ Diagnóstico de desempenho", expanded=False):
+                    st.caption("Tempo desta interação; valores baixos podem indicar uso do cache.")
+                    st.write(f"Geometrias: {_tempo_geometria:.2f} s")
+                    st.write(f"Google Sheets: {_tempo_planilhas:.2f} s")
+                    st.write(f"Análise espacial: {_tempo_analise:.2f} s")
+                    st.write(f"Resumo de acionamentos (cache): {_tempo_resumo_acionamentos:.2f} s")
+                    st.write(f"Renderização do painel: {_tempo_painel_acionamentos:.2f} s")
+                    st.write(f"Mapa e painel: {_tempo_mapa:.2f} s")
+        if concentracoes.empty:
+            if analise.empty:
+                st.warning(
+                    "Nenhuma O.S. do período consultado possui latitude e longitude válidas. "
+                    "Confira as coordenadas da base importada do Field/BI na aba PONTOS."
+                )
+            else:
+                st.warning(
+                    f"Nenhuma concentração identificada com pelo menos {int(minimo_os)} O.S. "
+                    f"interligadas a até {int(raio_concentracao)} m no período consultado."
+                )
+                st.caption(
+                    f"Foram encontradas {len(analise)} O.S. com coordenadas válidas. "
+                    "Os pontos permanecem visíveis no panorama e cada O.S. pode ser "
+                    "analisada individualmente, mesmo sem concentração."
+                )
+        else:
+            st.markdown("### 📋 Análise das Concentrações")
+            st.caption("Expanda uma concentração e clique em **Carregar detalhes** para consultar O.S., equipamentos, eventos e PDFs. Apenas a ficha escolhida é processada.")
+            st.caption("As fichas mantêm sua identidade quando as concentrações crescem ou se unem.")
+            observacoes_df = pd.DataFrame()
+            resumo_pdf = concentracoes.copy()
+            grupos_os = {chave: quadro for chave, quadro in pontos_cluster.groupby("_grupo", sort=False)} if not pontos_cluster.empty else {}
+
+            # Três unidades separadas, com ordenação THE / API / TIM.
+            abas_regionais = {"THE": "📍 THE — Teresina", "API": "🌐 API — Piauí", "TIM": "📍 TIM — Timon"}
+
+            aba_the, aba_api, aba_tim = st.tabs(
+                list(abas_regionais.values()), default=abas_regionais.get(st.session_state.get("lab24_m3_aba_alerta"), abas_regionais["THE"])
+            )
+            for aba, abrangencia in ((aba_the, "THE"), (aba_api, "API"), (aba_tim, "TIM")):
+                with aba:
+                    concentracoes_abrangencia = concentracoes.loc[
+                        concentracoes["ID_CONCENTRACAO"].astype(str).str.startswith(f"{abrangencia} ")
+                    ].copy()
+                    st.caption(f"{len(concentracoes_abrangencia)} concentração(ões) em {abrangencia}.")
+                    if concentracoes_abrangencia.empty:
+                        st.info("Nenhuma concentração encontrada nesta abrangência.")
+                    if abrangencia == "API" and not concentracoes_abrangencia.empty:
+                        mapa_regionais_api, aviso_regionais = carregar_regionais_api_modulo5()
+                        if aviso_regionais:
+                            st.warning(aviso_regionais)
+                        exibicao_concentracoes = ordenar_concentracoes_api_por_regional(
+                            concentracoes_abrangencia, grupos_os, mapa_regionais_api
+                        )
+                    else:
+                        exibicao_concentracoes = [
+                            (None, conc) for _, conc in concentracoes_abrangencia.iterrows()
+                        ]
+                    regional_anterior = None
+                    for regional_atual, concentracao in exibicao_concentracoes:
+                        if abrangencia == "API" and regional_atual != regional_anterior:
+                            st.markdown(f"#### {html_escape(regional_atual).upper()}")
+                            regional_anterior = regional_atual
+                        codigo = concentracao["ID_CONCENTRACAO"]
+                        os_grupo = grupos_os.get(concentracao["GRUPO"], pontos_cluster.iloc[0:0])
+                        cidades_grupo = sorted({str(v).strip() for v in os_grupo["Cidade"] if str(v).strip()})
+                        qtd_ativos = (int((proximidades["Concentração"] == codigo).sum())
+                                      if not proximidades.empty else 0)
+                        # Resumo da passagem compartilhada; nenhum relatório
+                        # ou tabela individual é calculado na montagem do cartão.
+                        resumo_eventos = resumo_eventos_por_grupo.get(
+                            concentracao["GRUPO"], {}
+                        )
+                        total_eventos = int(resumo_eventos.get("eventos_relacionados", 0))
+                        indicador_eventos = (
+                            f"⚡ {total_eventos} evento(s) relacionado(s)"
+                            if total_eventos else "Sem evento relacionado"
+                        )
+                        indicador_nota = painel.resumo(codigo)
+                        resumo_pdf.loc[resumo_pdf["ID_CONCENTRACAO"] == codigo, "EVENTOS_RELACIONADOS"] = total_eventos
+                        bairros_grupo = str(concentracao.get("BAIRROS", "") or "").strip()
+                        titulo = (
+                            f"{codigo} — {', '.join(cidades_grupo) or 'Município não informado'}"
+                            f" — {bairros_grupo or 'Bairro não informado'} | "
+                            f"{int(concentracao['QTD_OS'])} O.S. · "
+                            f"{int(concentracao['QTD_MATRICULAS'])} matrículas · "
+                            f"{qtd_ativos} ativo(s) próximo(s) · {indicador_eventos} · {indicador_nota}"
+                        )
+                        # st.expander não faz carregamento preguiçoso: mesmo FECHADO,
+                        # o Streamlit executa todo o conteúdo dentro dele. O detalhamento
+                        # (tabelas, loggers, PDFs) só é construído para UM código escolhido.
+                        # A seleção cartográfica continua determinando qual expansor
+                        # abre inicialmente, sem alterar os dados do acompanhamento.
+                        codigo_texto = str(codigo)
+                        detalhe_escolhido = st.session_state.get("lab24_farol_v2_detalhe_aberto")
+                        if detalhe_escolhido is None:
+                            detalhe_escolhido = st.session_state.get("lab24_farol_v2_concentracao", "")
+                        detalhe_ativo = codigo_texto == str(detalhe_escolhido or "")
+                        mapa_ativo = codigo_texto == str(st.session_state.get("lab24_farol_v2_concentracao", ""))
+                        with st.expander(titulo, expanded=detalhe_ativo or mapa_ativo):
+                            painel.cartao(codigo)
+                            if motor_mapa == "PyDeck":
+                                rotulo_foco = (
+                                    "📌 Selecionar concentração no mapa contínuo"
+                                    if not mapa_ativo else "📌 Reenquadrar concentração no mapa"
+                                )
+                            else:
+                                rotulo_foco = (
+                                    "🗺️ Abrir mapa desta concentração"
+                                    if not mapa_ativo else "📍 Mapa desta concentração aberto"
+                                )
+                            if st.button(
+                                rotulo_foco,
+                                key=f"lab24_farol_v2_foco_{abrangencia}_{codigo}",
+                                disabled=mapa_ativo and motor_mapa == "Folium",
+                            ):
+                                st.session_state["lab24_farol_v2_concentracao"] = codigo_texto
+                                st.session_state["lab24_farol_concentracao_expandida"] = codigo_texto
+                                if motor_mapa == "PyDeck":
+                                    # Foca a concentração no mapa contínuo;
+                                    # não recalcula o mapa nem abre detalhes pesados.
+                                    st.session_state["lab24_farol_v2_detalhe_aberto"] = ""
+                                    st.session_state["lab24_farol_m3_pydeck_codigo_foco"] = codigo_texto
+                                    st.session_state["lab24_farol_m3_pydeck_versao_foco"] = (
+                                        st.session_state.get(
+                                            "lab24_farol_m3_pydeck_versao_foco", 0
+                                        ) + 1
+                                    )
+                                    st.session_state.pop("lab24_farol_m3_pydeck_ultima_selecao", None)
+                                else:
+                                    # Preserva o comportamento Folium anterior.
+                                    st.session_state["lab24_farol_v2_detalhe_aberto"] = codigo_texto
+                                    st.session_state.pop("lab24_farol_v2_os_raio_aberto", None)
+                                st.rerun()
+
+                            # Evita criar vários st.dataframe e executar uma consulta aos
+                            # gráficos dos loggers para CADA expansor em todo rerun.
+                            if detalhe_ativo:
+                                # Somente o código escolhido realiza o cálculo
+                                # completo de O.S., ativos e eventos para as tabelas.
+                                os_eventos, ativos_eventos, eventos_do_grupo = dados_relatorio_concentracao(
+                                    concentracao, pontos_cluster, proximidades,
+                                    df_eventos, bairros,
+                                )
+                                if st.button("▴ Ocultar detalhes desta concentração",
+                                             key=f"lab24_farol_v2_ocultar_detalhe_{abrangencia}_{codigo}"):
+                                    # String vazia: não reabrir o detalhe apenas por haver
+                                    # uma concentração selecionada no mapa.
+                                    st.session_state["lab24_farol_v2_detalhe_aberto"] = ""
+                                    st.rerun()
+                                exibir_relatorio_concentracao(
+                                    codigo, concentracoes, pontos_cluster, proximidades,
+                                    df_eventos, int(raio_operacional), bairros,
+                                    dados_preparados=(os_eventos, ativos_eventos, eventos_do_grupo),
+                                )
+                            else:
+                                st.caption("As tabelas, os loggers e o PDF são carregados somente quando solicitados.")
+                                if st.button("📋 Carregar detalhes desta concentração",
+                                             key=f"lab24_farol_v2_carregar_detalhe_{abrangencia}_{codigo}"):
+                                    st.session_state["lab24_farol_v2_detalhe_aberto"] = codigo_texto
+                                    st.rerun()
+        # Disponível também quando não há concentrações no filtro atual.
+        if concentracoes.empty:
+            resumo_pdf = concentracoes.copy()
+            observacoes_df = pd.DataFrame()
+        with espaco_relatorio_operacional.container():
+            st.caption("Relatórios THE (Teresina), API (demais municípios do Piauí) ou TIM (Timon), com panorama e fichas individuais.")
+            if st.button("📄 Configurar e gerar relatório (PDF)",
+                         width="stretch", key="abrir_configuracao_relatorio"):
+                modal_configurar_relatorio(resumo_pdf, analise, pontos_cluster,
+                    proximidades, df_eventos, bairros, int(raio_operacional),
+                    observacoes_df, df_pocos, df_loggers)
+    # Sem dados de O.S.: manter a opção visível, porém desabilitada.
+    if df_pontos.empty:
+        espaco_relatorio_operacional.button(
+            "📄 Gerar relatório operacional (PDF)", disabled=True,
+            width="stretch", key="relatorio_sem_pontos"
+        )
 
 
-exibir_consulta_operacional()
+
+if st.session_state.get("lab24_farol_tela", "mapa") == "cadastros":
+    espaco_relatorio_operacional.caption("📄 Relatório disponível na tela Mapa operacional.")
+    st.subheader("Consulta de Poços / Ativos e Loggers")
+    st.caption("Atualize poços e loggers pelo Módulo 5 — Cadastros e Consultas COI.")
+    c_poco, c_logger = st.columns(2)
+    with c_poco:
+        st.markdown("### Poços / Ativos")
+        st.metric("Registros", len(df_pocos))
+        st.dataframe(df_pocos, width="stretch", hide_index=True)
+    with c_logger:
+        st.markdown("### Loggers")
+        st.metric("Registros", len(df_loggers))
+        st.dataframe(df_loggers, width="stretch", hide_index=True)
