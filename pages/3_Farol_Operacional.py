@@ -6532,6 +6532,16 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                     sorted(os_por_evento)
                 )
 
+            # Detectar fusões antes de qualquer gravação. Uma ficha menor
+            # pode representar menos da metade do grupo e ainda estar completa.
+            recipientes_reconhecidos, recipientes_em_revisao = (
+                reconhecer_recipientes(
+                    contextos_ativos_acomp,
+                    list(vinculos_acomp_visiveis.values()),
+                    fichas_acomp_visiveis,
+                )
+                if erro_acomp_visivel is None else ({}, {})
+            )
             # Uma nova O.S. altera a chave (hash do conjunto completo), mas
             # NÃO deve reiniciar a ficha. Somente a continuação append-only
             # inequívoca de uma ficha em andamento é ligada automaticamente.
@@ -6551,6 +6561,13 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                     contexto_candidato = contextos_ativos_acomp[codigo_candidato]
                     chave_nova = contexto_candidato["chave"]
                     id_ficha = str(proposta["evento_id"])
+                    prova_grupo = recipientes_reconhecidos.get(codigo_candidato)
+                    if codigo_candidato in recipientes_em_revisao:
+                        continue
+                    if not prova_grupo or prova_grupo["evento_id"] != id_ficha:
+                        recipientes_reconhecidos.pop(codigo_candidato, None)
+                        recipientes_em_revisao[codigo_candidato] = "Confira as fichas de origem antes de vincular."
+                        continue
                     if not (PODE_EDITAR_FAROL and consulta_dia_atual):
                         continuidades_pendentes[codigo_candidato] = proposta
                         continue
@@ -6582,18 +6599,6 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                         # apenas a leitura desta execução (sem duplicar ficha).
                         vinculos_acomp_visiveis[chave_nova] = vinculo_novo
 
-            # A ficha é a ETIQUETA do recipiente operacional. A mudança das
-            # O.S. não deve fazê-la parecer vazia. Recuperamos somente
-            # correspondências territoriais exclusivas e confiáveis, sem
-            # alterar um único registro de ficha, vínculo ou histórico.
-            recipientes_reconhecidos, recipientes_em_revisao = (
-                reconhecer_recipientes(
-                    contextos_ativos_acomp,
-                    list(vinculos_acomp_visiveis.values()),
-                    fichas_acomp_visiveis,
-                )
-                if erro_acomp_visivel is None else ({}, {})
-            )
             for codigo_rec, prova in recipientes_reconhecidos.items():
                 contexto_rec = contextos_ativos_acomp[codigo_rec]
                 chave_rec = str(contexto_rec["chave"])
@@ -6692,8 +6697,6 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                         concentracoes.loc[concentracoes["ID_CONCENTRACAO"] == codigo, "CHAVE_ACOMPANHAMENTO"] = chave_acomp
                         resumo_pdf.loc[resumo_pdf["ID_CONCENTRACAO"] == codigo, "CHAVE_ACOMPANHAMENTO"] = chave_acomp
                         vinculo_acomp = vinculos_acomp_visiveis.get(chave_acomp)
-                        if vinculo_acomp and vinculo_acomp.get("_recipiente_reconhecido"):
-                            st.caption("🔖 Etiqueta da ficha preservada após alteração das O.S.")
                         # PDF e relatório usam o mesmo ID da ficha já identificado,
                         # mesmo se a chave dinâmica ainda não existe no banco.
                         if vinculo_acomp:
@@ -6726,7 +6729,7 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                         elif vinculo_acomp:
                             indicador_nota = "Acompanhamento vinculado — ficha indisponível"
                         elif str(codigo) in recipientes_em_revisao:
-                            indicador_nota = "⚠️ Identidade do recipiente requer revisão"
+                            indicador_nota = "⚠️ Revisar vínculo de acompanhamento"
                         elif str(codigo) in continuidades_pendentes:
                             indicador_nota = "🔎 Ficha anterior identificada — continuidade pendente"
                         else:
@@ -6760,9 +6763,8 @@ if st.session_state.get("farol_tela", "mapa") == "mapa":
                                     st.success(indicador_nota)
                             elif str(codigo) in recipientes_em_revisao:
                                 st.warning(
-                                    "Há mais de uma correspondência possível para a etiqueta "
-                                    "deste recipiente. As fichas antigas foram preservadas. "
-                                    "Não inicie outra ficha antes de revisar os vínculos: "
+                                    "As fichas anteriores foram preservadas. Revise os vínculos "
+                                    "antes de iniciar outro acompanhamento. "
                                     + recipientes_em_revisao[str(codigo)]
                                 )
                             elif str(codigo) in continuidades_pendentes:

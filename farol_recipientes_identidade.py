@@ -78,14 +78,18 @@ def _possivel(contexto, vinculo, ficha):
         contexto.get("latitude"), contexto.get("longitude"),
         vinculo.get("latitude"), vinculo.get("longitude"),
     )
-    if distancia is None or distancia > RAIO_OS_METROS:
+    novas, antigas = _os(contexto.get("os")), _os(vinculo.get("os_origem"))
+    # Uma concentração pode crescer por encadeamento e deslocar o centro.
+    # O conjunto integral anterior identifica a ficha mesmo após a conclusão.
+    # A comparação é com as O.S. do grupo, nunca com as de um evento.
+    integral = len(antigas) >= 3 and antigas < novas
+    if distancia is None or (distancia > RAIO_OS_METROS and not integral):
         return None
 
-    novas, antigas = _os(contexto.get("os")), _os(vinculo.get("os_origem"))
     iguais = len(novas & antigas)
     # Evidência objetiva da continuidade: saída, entrada ou substituição
     # parcial de O.S. da área. Não exige acréscimo nem ficha em aberto.
-    por_os = (
+    por_os = integral or (
         len(novas) >= 2 and len(antigas) >= 2 and iguais >= 2
         and iguais * 2 >= len(novas) and iguais * 2 >= len(antigas)
     )
