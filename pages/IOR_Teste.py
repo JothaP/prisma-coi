@@ -1,4 +1,4 @@
-"""IOR V0.1. Acesso experimental somente a administradores autorizados."""
+"""IOR V0.2. Acesso experimental somente a administradores autorizados."""
 from datetime import timedelta
 from pathlib import Path
 import pandas as pd
@@ -18,11 +18,11 @@ if st.session_state.get("perfil") != "admin":
     st.error("Nesta fase de testes, a IOR é restrita aos administradores.")
     st.stop()
 
-if st.sidebar.button("Retornar ao Ambiente de Teste", use_container_width=True):
+if st.sidebar.button("Retornar ao Ambiente de Teste", width='stretch'):
     st.switch_page("pages/Ambiente_de_Teste_Central.py")
 
 st.title("Inteligência Operacional Regional")
-st.caption("IOR V0.1.1 · Histórico de abastecimento e subsídios à investigação operacional")
+st.caption("IOR V0.2 · Histórico de abastecimento e subsídios à investigação operacional")
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=12)
 def carregar_rec(inicio, fim, cidade):
@@ -39,7 +39,7 @@ def carregar_eventos(caminho, versao):
 
 # A base inicial cobre exclusivamente Teresina; outras cidades entram mediante carga validada.
 cidade = st.sidebar.selectbox("Município", ["TERESINA"], format_func=lambda s: s.title())
-periodo = st.sidebar.date_input("Período de análise", (INICIO_BASE, FIM_BASE),
+periodo = st.sidebar.date_input("Período de análise", (FIM_BASE-timedelta(days=28), FIM_BASE-timedelta(days=1)),
                               min_value=INICIO_BASE, max_value=FIM_BASE, format="DD/MM/YYYY")
 if not isinstance(periodo, (tuple, list)) or len(periodo) != 2:
     st.info("Selecione as duas datas do período.")
@@ -48,7 +48,7 @@ inicio, fim = periodo
 if inicio > fim:
     st.warning("Selecione um período válido.")
     st.stop()
-if st.sidebar.button("Atualizar consulta", use_container_width=True):
+if st.sidebar.button("Atualizar consulta", width='stretch'):
     carregar_rec.clear()
     carregar_eventos.clear()
     st.rerun()
@@ -97,18 +97,6 @@ if eventos is not None:
 def fmt(n):
     return f"{int(n):,}".replace(",", ".")
 
-def indicadores(rec, e):
-    r = resumo_rec(rec)
-    cols = st.columns(4)
-    cols[0].metric("Reclamações (O.S.)", fmt(r["reclamacoes"]))
-    cols[1].metric("Matrículas reincidentes", fmt(r["reincidentes"]), help="Ao menos 2 O.S. no período e recorte.")
-    cols[2].metric("Matrículas distintas", fmt(r["matriculas"]))
-    cols[3].metric("Eventos não cancelados", fmt((~e.cancelado).sum()) if e is not None else "—")
-    if e is not None:
-        st.caption("Eventos são registros operacionais, não confirmação de desabastecimento. Cancelados ficam fora dos indicadores.")
-    else:
-        st.caption("Base de eventos indisponível: indicador indisponível, não zero.")
-
 def tabela_eventos(d):
     if d.empty:
         st.info("Nenhum evento da base histórica corresponde ao recorte.")
@@ -119,148 +107,313 @@ def tabela_eventos(d):
         view[col] = view[col].map(lambda x: x.strftime("%d/%m/%Y %H:%M") if pd.notna(x) else "—")
     view = view.rename(columns={"id":"Evento", "inicio":"Início", "fim":"Término real",
          "previsto":"Previsão", "ativo":"Ativo", "servico":"Serviço", "status":"Status", "areas":"Áreas informadas"})
-    st.dataframe(view, hide_index=True, use_container_width=True)
+    st.dataframe(view, hide_index=True, width='stretch')
     st.caption("* O.S. no recorte, em localidades reconhecidas e entre início e término real. Sem duração ou localidade reconhecida: indisponível. Não implica causalidade.")
 
-def grafico_reclamacoes(rec):
-    s = rec.assign(Dia=rec.emitido_em.dt.date).groupby("Dia").size()
-    dias = pd.date_range(inicio, fim, freq="D").date
-    return s.reindex(dias, fill_value=0).rename_axis("Dia").reset_index(name="Reclamações")
+import numpy as np
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+from ior_analise import serie, janelas, associar, medicoes
+
+azul, ciano, roxo, vermelho = '#4779ED','#15B9B2','#A176E8','#EE6257'
+semana = ['Seg','Ter','Qua','Qui','Sex','Sáb','Dom']
+
+
+def mostrar(fig,h=315):
+    fig.update_layout(height=h, margin=dict(l=8,r=12,t=12,b=10),
+                      legend=dict(orientation='h',y=-.18),hovermode='closest')
+    st.plotly_chart(fig,width='stretch')
+
 
 def cadastro(tipo):
     if not tem_acesso_modulo("5"):
-        st.warning("Acesso ao cadastro de equipamentos não autorizado.")
         return None
     try:
         from cadastro_equipamentos import carregar
         return carregar(tipo)
     except Exception:
-        st.warning("Não foi possível acessar o cadastro compartilhado de equipamentos.")
+        st.warning("Cadastro indisponível.")
         return None
 
-def candidatos(rec, tipo, rotulo, raio):
-    cad = cadastro(tipo)
-    if cad is None:
-        return
-    p = proximos(cad, rec, cidade, raio)
-    if p.empty:
-        st.info(f"Não há {rotulo.lower()} cadastrados com posição válida ou reclamações georreferenciadas no recorte.")
-        return
-    perto = p[p["Reclamações no raio"] > 0]
-    st.metric(f"{rotulo} no raio", len(perto))
-    if perto.empty:
-        st.info("Nenhum equipamento dentro da distância selecionada. Os mais próximos são mostrados como referência.")
-    st.dataframe((perto if not perto.empty else p).head(30), hide_index=True, use_container_width=True)
-    st.caption(f"Distância geográfica mínima até uma O.S. no recorte; raio de {raio} m. Não é evidência de vínculo hidráulico.")
 
-secao = st.radio("Visão", ["Panorama regional", "Histórico de ativos", "Linha do tempo", "Investigação de loggers"],
-                horizontal=True, label_visibility="collapsed")
-st.markdown("**" + (bairro.title() if bairro else cidade.title()) + "** · " +
-            inicio.strftime("%d/%m/%Y") + " a " + fim.strftime("%d/%m/%Y"))
-indicadores(rec, e)
+def recorte(df):
+    return df[df.bairro.eq(bairro)] if bairro else df
 
-if secao == "Panorama regional":
-    st.subheader("Evolução das reclamações")
-    g = grafico_reclamacoes(rec)
-    st.plotly_chart(px.line(g, x="Dia", y="Reclamações", color_discrete_sequence=["#0027BD"]),
-                    use_container_width=True)
-    esquerda, direita = st.columns([3, 2])
-    with esquerda:
-        st.subheader("Localidades mais afetadas")
-        tab = rec.groupby("bairro").size().rename("O.S.").reset_index().rename(columns={"bairro":"Bairro"})
-        if e_geral is not None:
-            ec = e_geral[~e_geral.cancelado]
-            counts = {}
-            for bs in ec.bairros_reconhecidos:
-                for b in bs:
-                    counts[b] = counts.get(b, 0) + 1
-            if not bairro:
-                nomes = {normalizar(x): x for x in bairros}
-                sem_os = [nomes.get(b, b) for b in counts if b not in set(tab.Bairro.map(normalizar))]
-                if sem_os:
-                    tab = pd.concat([tab, pd.DataFrame({"Bairro":sem_os,"O.S.":0})], ignore_index=True)
-            tab["Eventos (nome citado)"] = tab.Bairro.map(lambda b: counts.get(normalizar(b), 0))
-        ordem = "O.S."
-        if "Eventos (nome citado)" in tab:
-            ordem = st.radio("Ordenar localidades por", ["O.S.", "Eventos (nome citado)"], horizontal=True)
-        st.dataframe(tab.sort_values(ordem, ascending=False), hide_index=True, use_container_width=True)
-        if e is not None:
-            st.caption("Correspondências por nome citado; um evento pode mencionar várias localidades. Sem vinculação hidráulica.")
-    with direita:
-        st.subheader("Situação das O.S.")
-        status = rec.status.value_counts().rename_axis("Situação").reset_index(name="O.S.")
-        st.dataframe(status, hide_index=True, use_container_width=True)
-        st.caption("Inclui canceladas: demanda registrada não equivale a ocorrência confirmada.")
-        if e_geral is not None:
-            st.metric("Eventos sem bairro reconhecido no município", int((~e_geral.cancelado & e_geral.bairros_reconhecidos.map(lambda x:not x)).sum()))
-    if bairro:
-        st.subheader("Ativos próximos às reclamações")
-        raio = st.select_slider("Raio de busca (m)", [250, 500, 750, 1000, 1500, 2000], value=750, key="ior_raio_ativos")
-        candidatos(rec, "pocos", "Poços", raio)
+
+n = (fim-inicio).days+1
+anterior = inicio-timedelta(days=n)
+comparar = anterior >= INICIO_BASE and fim < FIM_BASE
+ant = base[(dias>=anterior)&(dias<inicio)]
+prev = recorte(ant)
+s = serie(rec,inicio,fim)
+p = serie(prev,anterior,inicio-timedelta(days=1))
+ev = janelas(e) if e is not None else None
+secao = st.radio('Visão',['Panorama regional','Histórico de ativos','Linha do tempo','Investigação de loggers'],
+                 horizontal=True,label_visibility='collapsed')
+st.subheader(f'{(bairro or cidade).title()} · {inicio:%d/%m/%Y} a {fim:%d/%m/%Y}')
+if comparar:
+    st.caption(f'Comparação com {anterior:%d/%m/%Y} a {inicio-timedelta(days=1):%d/%m/%Y} · Todas as O.S. abertas, inclusive canceladas')
+else:
+    st.caption('Comparação indisponível por histórico anterior insuficiente ou último dia parcial (25/12).')
+
+if secao == 'Panorama regional':
+    def variacao(a,b):
+        if comparar:
+            return (f'{100*(a-b)/b:+.1f}%'.replace('.',',') if b else f'{a-b:+} O.S.').replace('+0.0%', '0%')
+
+    def reincidentes(df):
+        return int((df[df.matricula.fillna('').ne('')].assign(dia=df.emitido_em.dt.date).groupby('matricula').dia.nunique()>1).sum())
+
+    cols=st.columns(5)
+    for col,(nome,v,antes,formato) in zip(cols,[
+        ('Reclamações',len(rec),len(prev),fmt),('Dias com O.S.',int((s>0).sum()),int((p>0).sum()),lambda x:f'{x}/{n}'),
+        ('Média diária',s.mean(),p.mean(),lambda x:f'{x:.1f}'.replace('.',',')),
+        ('Pico diário',int(s.max()),int(p.max()),fmt),('Matrículas distintas',rec.matricula.replace('',None).nunique(),prev.matricula.replace('',None).nunique(),fmt)]):
+        col.metric(nome,formato(v),variacao(v,antes) if antes else (f'{v-antes:+g}' if comparar else None),delta_color='inverse',border=True)
+    msg = f'{len(prev)} → {len(rec)} O.S. em períodos de {n} dias. ' if comparar else ''
+    if len(rec):
+        msg += f'Pico de {s.max()} em {s.idxmax():%d/%m}. Nos últimos {min(n,7)} dias do recorte, {s.tail(7).sum()} O.S. ({s.tail(7).sum()/len(rec):.0%}). '
+        msg += f'{reincidentes(rec)} matrículas com registros em dias distintos.'
     else:
-        st.info("Selecione um bairro para consultar os poços e loggers mais próximos das reclamações.")
-
-elif secao == "Histórico de ativos":
-    st.subheader("Recorrência de eventos por ativo")
-    if e is None:
-        st.info("Base histórica de eventos indisponível. Atualize a consulta.")
+        msg += 'Sem O.S. no recorte.'
+    if ev is not None:
+        msg += f' {len(ev)} eventos de abastecimento não cancelados no recorte.'
+    st.info(msg)
+    if comparar and len(rec)>len(prev):
+        st.caption('Priorize os dias de pico na Linha do tempo e compare as medições dos loggers próximos.' if bairro else 'Confira os maiores aumentos por bairro na classificação abaixo.')
+    st.subheader('A demanda está aumentando?')
+    ref = p.mean() if comparar else s.mean()
+    limite = max(1,(p if comparar else s).quantile(.95))
+    fig=go.Figure(go.Bar(x=s.index,y=s.values,name='O.S. diárias',marker_color=np.where(s>limite,vermelho,azul).tolist()))
+    if n>=7:
+        fig.add_scatter(x=s.index,y=s.rolling(7).mean(),mode='lines',line=dict(color=ciano,width=3),name='Média de 7 dias')
+    fig.add_scatter(x=s.index,y=[ref]*n,mode='lines',line=dict(dash='dot',color='#999999'),name='Média anterior' if comparar else 'Média do recorte')
+    if bairro and ev is not None:
+        fig.update_xaxes(type='date')
+        for row in ev.dropna(subset=['fim']).itertuples():
+            fig.add_vrect(x0=max(row.inicio.tz_localize(None),s.index.min()),x1=min(row.fim.tz_localize(None),s.index.max()+pd.Timedelta(days=1)),fillcolor=roxo,opacity=.16,line_width=0)
+    mostrar(fig)
+    st.caption('Vermelho acima do percentil 95 da referência, com mínimo de 2 O.S. por dia. Faixas roxas indicam intervenções com término registrado no bairro.')
+    if not bairro:
+        st.subheader('Onde a demanda mudou?')
+        tab=pd.concat([rec.bairro.value_counts().rename('Atual'),ant.bairro.value_counts().rename('Anterior')],axis=1).fillna(0).astype(int)
+        if ev is not None:
+            tab['Eventos']=pd.Series([b for bs in ev.bairros_reconhecidos for b in bs],dtype=str).value_counts().reindex(tab.index,fill_value=0)
+            st.caption(f'{len(ev)} eventos de abastecimento não cancelados · {sum(~ev.bairros_reconhecidos.map(bool))} sem localidade reconhecida')
+        if comparar:
+            tab['Variação em O.S.']=tab.Atual-tab.Anterior
+        else:
+            tab=tab.drop(columns='Anterior')
+        ordem=st.radio('Ordenar por',list(tab.columns),horizontal=True,index=len(tab.columns)-1 if comparar else 0)
+        top=tab.nlargest(12,ordem).iloc[::-1]
+        mostrar(go.Figure(go.Bar(x=top[ordem],y=top.index,orientation='h',marker_color=azul,text=top[ordem])),400)
+        with st.expander('Todas as localidades'):
+            st.dataframe(tab.sort_values(ordem,ascending=False))
     else:
-        ativo = e[~e.cancelado & e.ativo.str.strip().ne("")].copy()
-        ativo["codigo"] = ativo.ativo.map(normalizar)
-        ativo["duracao_h"] = (ativo.fim - ativo.inicio).dt.total_seconds() / 3600
-        ativo.loc[ativo.duracao_h < 0, "duracao_h"] = None
-        rank = ativo.groupby("codigo").agg(Identificação=("ativo", "first"), Eventos=("id", "nunique"), Dias=("inicio", lambda x: x.dt.date.nunique()),
-                                         Horas=("duracao_h", "sum"), Com_termino=("duracao_h", "count")).reset_index()
-        rank.loc[rank.Com_termino == 0, "Horas"] = None
-        rank["Horas"] = rank.Horas.round(2)
-        rank = rank.rename(columns={"codigo":"Chave", "Dias":"Dias com evento", "Horas":"Horas registradas*",
-                                    "Com_termino":"Eventos com duração válida"})
-        cad = cadastro("pocos")
+        st.subheader('Quando as reclamações se concentram?')
+        calendario=pd.DataFrame({'dia':s.index,'q':s.values})
+        calendario['semana']=(s.index-pd.to_timedelta(s.index.weekday,unit='D'))
+        calendario['ds']=s.index.weekday
+        matriz=calendario.pivot(index='semana',columns='ds',values='q').reindex(columns=range(7))
+        horas=pd.crosstab(rec.emitido_em.dt.weekday,rec.emitido_em.dt.hour).reindex(index=range(7),columns=range(24),fill_value=0)
+        for col,titulo,z,x,y in [(st.columns(1)[0],'O.S. por dia · semanas iniciadas em',matriz,semana,matriz.index.strftime('%d/%m')),
+                                 (st.columns(1)[0],'O.S. por hora de abertura',horas,list(range(24)),semana)]:
+            with col:
+                st.caption(titulo)
+                mapa=go.Figure(go.Heatmap(z=z.to_numpy(),x=x,y=y,zmin=0,zmax=max(1,z.max().max()),colorscale=['#E1EBF6','#25B9B2','#F1AE42',vermelho],hoverongaps=False,texttemplate='%{z:.0f}',showscale=False))
+                mapa.update_yaxes(autorange='reversed',type='category')
+                mostrar(mapa,max(235,len(z)*30+50))
+        st.caption('Células vazias ficam fora do período. As cores são relativas ao maior valor de cada quadro. Abertura da O.S. pode ocorrer após o início da falha.')
+    if ev is not None and len(rec):
+        st.subheader('Quais reclamações coincidem com eventos?')
+        janela = janelas(filtrar_eventos(eventos,inicio-timedelta(days=1),fim,cidade,None,bairros))
+        valores,_=associar(rec,janela)
+        fig=go.Figure()
+        for label,q,cor in zip(['Sem evento identificado','Inconclusiva','Normalização prevista','Intervenção'],valores,[azul,'#939DAA',ciano,roxo]):
+            fig.add_bar(x=[int(q)],y=['O.S.'],orientation='h',name=f'{label} · {q}',marker_color=cor,text=[f'{q/len(rec):.0%}' if q/len(rec)>.06 else ''])
+        fig.update_layout(barmode='stack')
+        fig.update_xaxes(visible=False)
+        mostrar(fig,180)
+        st.caption('Cada O.S. conta uma vez. Intervenção prevalece sobre normalização prevista. Sem área reconhecida, a coincidência temporal é inconclusiva. Sem término, avalia-se a incerteza até o fim do dia de início. A associação não comprova causa.')
+    with st.expander('Situação das O.S. e reincidência'):
+        st.write(f"{resumo_rec(rec)['reincidentes']} matrículas com duas ou mais O.S. · {reincidentes(rec)} em dias diferentes")
+        st.dataframe(rec.status.value_counts())
+    if bairro and st.toggle('Consultar poços próximos'):
+        cad=cadastro('pocos')
         if cad is not None:
-            codigos = set(cad.IDENTIFICACAO_ATIVO.map(normalizar))
-            rank["No cadastro de poços"] = rank.Chave.map(lambda x: "Sim" if x in codigos else "Não identificado")
-        st.dataframe(rank.drop(columns="Chave").sort_values(["Eventos","Dias com evento"], ascending=False), hide_index=True, use_container_width=True)
-        st.caption("* Soma de duração individual com início e término real válidos; não representa horas de indisponibilidade sem sobreposição.")
-        st.metric("Eventos não cancelados sem código de ativo", int((~e.cancelado & e.ativo.str.strip().eq("")).sum()))
-        codigo = st.selectbox("Consultar ativo", [""] + sorted(rank.Chave.tolist()),
-                              format_func=lambda x:rank.set_index("Chave").Identificação.get(x, x) if x else "Selecione")
-        if codigo:
-            detalhe = ativo[ativo.codigo.eq(codigo)].sort_values("inicio", ascending=False)
-            st.write("**Tipos de serviço**")
-            st.dataframe(detalhe.servico.value_counts().rename_axis("Serviço").reset_index(name="Eventos"), hide_index=True)
-            tabela_eventos(detalhe)
+            st.dataframe(proximos(cad,rec,cidade,st.slider('Raio (m)',250,2000,750,250)),hide_index=True)
 
-elif secao == "Linha do tempo":
-    st.subheader("Eventos e reclamações no tempo")
-    g = grafico_reclamacoes(rec)
-    if e is not None:
-        starts = e[~e.cancelado].assign(Dia=lambda x:x.inicio.dt.date).groupby("Dia").size()
-        g["Eventos iniciados"] = g.Dia.map(starts).fillna(0).astype(int)
-        fig = px.bar(g, x="Dia", y="Reclamações", color_discrete_sequence=["#0027BD"])
-        # Eixo próprio para eventos, sem comparar magnitudes incompatíveis.
-        fig.add_scatter(x=g.Dia, y=g["Eventos iniciados"], name="Eventos iniciados", mode="lines+markers", yaxis="y2", line={"color":"#00877C"})
-        fig.update_layout(yaxis2={"title":"Eventos iniciados","overlaying":"y","side":"right","rangemode":"tozero"}, showlegend=True)
-        st.plotly_chart(fig, use_container_width=True)
-        st.caption("Coincidência temporal e territorial é uma evidência para investigação, não uma relação causal comprovada. Eventos iniciados antes do recorte só entram na lista se houver término real no período.")
-        st.subheader("Histórico de eventos")
-        incluir = st.checkbox("Incluir cancelados", value=False)
-        tabela_eventos(e.sort_values("inicio", ascending=False) if incluir else e[~e.cancelado].sort_values("inicio", ascending=False))
+elif secao=='Histórico de ativos':
+    if ev is None:
+        st.warning('Eventos indisponíveis.')
+        st.stop()
+    d=ev.copy()
+    d['codigo']=d.ativo.map(normalizar)
+    ausente=d.codigo.isin(['','ATIVO NAO INFORMADO','NAO INFORMADO','N A'])
+    st.caption(f'{len(d)} eventos · {ausente.sum()} sem identificação, fora do ranking · {d.fim.isna().sum()} sem duração válida')
+    d=d[~ausente].copy()
+    if d.empty:
+        st.info('Sem ativos identificados no recorte.')
+        st.stop()
+    d['OS']=associar(rec,d)[1]
+    d['horas']=(d.fim-d.inicio).dt.total_seconds()/3600
+    rank=d.groupby('codigo').agg(Ativo=('ativo','first'),Eventos=('id','size'),Dias=('inicio',lambda v:v.dt.date.nunique()),
+        Horas=('horas',lambda v:v.sum(min_count=1)),Coincidências=('OS',lambda v:v.sum(min_count=1)),Durações=('horas','count')).round(2)
+    rank['Coincidências']=pd.to_numeric(rank['Coincidências'],errors='coerce').astype(float)
+    cad=cadastro('pocos')
+    if cad is not None:
+        rank['Cadastro de poços']=np.where(rank.index.isin(cad.IDENTIFICACAO_ATIVO.map(normalizar)),'Sim','Sem correspondência')
+    ordem=st.radio('Comparar ativos por',['Eventos','Dias','Horas','Coincidências'],horizontal=True)
+    top=rank.dropna(subset=[ordem]).nlargest(12,ordem).iloc[::-1]
+    if top.empty:
+        st.info('Sem valores válidos para este indicador.')
     else:
-        st.plotly_chart(px.line(g, x="Dia", y="Reclamações", color_discrete_sequence=["#0027BD"]), use_container_width=True)
-        st.info("Base histórica de eventos indisponível para a linha do tempo integrada.")
+        mostrar(go.Figure(go.Bar(y=top.Ativo,x=top[ordem],orientation='h',text=top[ordem],marker_color=roxo)),365)
+    st.subheader('Frequência e duração acumulada')
+    m=rank.dropna(subset=['Horas']).copy()
+    if len(m):
+        m['peso']=m.Coincidências.fillna(0)+1
+        x,y=m.Eventos.median(),m.Horas.median()
+        m['Perfil']=np.select([(m.Eventos>x)&(m.Horas>y),m.Eventos>x,m.Horas>y],['Ambas acima','Mais frequente','Maior duração'],default='Até a mediana')
+        fig=px.scatter(m,x='Eventos',y='Horas',size='peso',color='Perfil',hover_name='Ativo',hover_data={'peso':False,'Coincidências':True,'Durações':True},color_discrete_map={'Ambas acima':vermelho,'Mais frequente':'#F4A449','Maior duração':roxo,'Até a mediana':azul})
+        fig.add_vline(x=x,line_dash='dot',line_color='#999999')
+        fig.add_hline(y=y,line_dash='dot',line_color='#999999')
+        mostrar(fig,410)
+    st.caption('Linhas indicam medianas do recorte. Bolhas maiores representam mais coincidências. Tamanho mínimo inclui ausência de dados. Horas somam intervenções completas com término válido. Sobreposições podem repetir O.S. e horas.')
+    with st.expander('Tabela de ativos'):
+        st.dataframe(rank.sort_values(ordem,ascending=False),hide_index=True)
+    escolha=st.selectbox('Detalhar ativo',rank.sort_values(ordem,ascending=False).index,format_func=lambda k:rank.loc[k,'Ativo'])
+    sel=d[d.codigo.eq(escolha)].sort_values('inicio')
+    intervalo=sel.inicio.diff().dt.total_seconds().mean()/86400
+    st.caption(f"Último início em {sel.inicio.max():%d/%m/%Y}" + (f" · Intervalo médio de {intervalo:.1f} dias" if pd.notna(intervalo) else ''))
+    mensal=sel.groupby(sel.inicio.dt.strftime('%Y-%m')).size()
+    mostrar(go.Figure(go.Bar(x=mensal.index,y=mensal.values,text=mensal.values,marker_color=azul)),210)
+    st.dataframe(sel.servico.value_counts())
+    with st.expander('Intervenções e áreas informadas'):
+        tabela_eventos(sel.iloc[::-1])
+
+elif secao=='Linha do tempo':
+    st.subheader('Reclamações, intervenções e pressão')
+    series={}
+    if tem_acesso_modulo('4'):
+        arquivos=st.file_uploader('Históricos temporários de pressão',type=['xlsx','xls','csv'],accept_multiple_files=True)
+        if arquivos:
+            from logger_lote_core import catalogar_historicos
+            from logger_comportamento_core import extrair_historico
+            try:
+                cat,_,falhas=catalogar_historicos([(a.name,a.getvalue()) for a in arquivos])
+                if falhas:
+                    st.warning('Parte dos históricos não pôde ser lida.')
+                for k in st.multiselect('Loggers para comparação',list(cat),default=list(cat)[:2],max_selections=5):
+                    dados=extrair_historico(cat[k],None if k.startswith('Arquivo: ') else k)[0].copy()
+                    if dados.data.dt.tz is not None:
+                        dados['data']=dados.data.dt.tz_convert(FUSO).dt.tz_localize(None)
+                    dados=dados[dados.data.dt.date.between(inicio,fim)]
+                    if len(dados):
+                        series[k]=dados
+                    else:
+                        st.info(f'{k} sem leituras no período.')
+            except Exception:
+                st.warning('Confira o formato e as datas dos históricos de pressão.')
+    fig=make_subplots(rows=2+len(series),cols=1,shared_xaxes=True,vertical_spacing=.06)
+    fig.add_bar(x=s.index+pd.Timedelta(hours=12),y=s.values,width=80000000,marker_color=azul,name='O.S. diárias',row=1,col=1)
+    fig.update_yaxes(title_text='O.S.',row=1,col=1)
+    if ev is not None:
+        tr=ev.sort_values('inicio')
+        if not len(tr):
+            st.caption('Nenhuma intervenção identificada para o recorte.')
+        if len(tr)>20:
+            st.caption('Faixas dos 20 eventos mais recentes. Reduza o período ou selecione um bairro para detalhar.')
+        for i,row in enumerate(tr.tail(20).itertuples()):
+            ini=row.inicio.tz_localize(None)
+            label=f'{i+1} · {row.ativo or "Sem código"}'
+            for a,b,cor,nome in [(ini,row.fim,roxo,'Intervenção'),(row.fim,row.ate,ciano,'Normalização prevista')]:
+                if pd.isna(a):
+                    continue
+                a=pd.Timestamp(a).tz_localize(None)
+                b=pd.Timestamp(b).tz_localize(None) if pd.notna(b) else a
+                fig.add_scatter(x=[a,b],y=[label,label],mode='lines+markers',line=dict(color=cor,width=7),marker=dict(size=5),name=nome,hovertemplate='%{x|%d/%m %H:%M} · %{y}<extra>'+nome+'</extra>',row=2,col=1)
+    for j,(k,z) in enumerate(series.items(),3):
+        z=z.sort_values('data')
+        # Marcadores evitam unir leituras separadas por falhas de comunicação.
+        fig.add_scatter(x=z.data,y=z.pressao,mode='markers',marker=dict(color=ciano,size=4),name=k,row=j,col=1)
+        fig.update_yaxes(title_text=f'{k} · mca',row=j,col=1)
+    fig.update_xaxes(type='date',range=[s.index[0],s.index[-1]+pd.Timedelta(days=1)])
+    fig.update_layout(showlegend=False)
+    st.caption('Azul · total diário de O.S. | Roxo · intervenção | Verde-água · prazo de normalização. Ponto isolado indica início sem duração conhecida ou duração zero.')
+    mostrar(fig,490+len(series)*195+(min(20,len(ev))*16 if ev is not None else 0))
+    if e is not None:
+        with st.expander('Consultar todos os eventos'):
+            tabela_eventos((e if st.checkbox('Incluir cancelados') else ev).sort_values('inicio',ascending=False))
 
 else:
-    st.subheader("Loggers para investigação")
-    if not bairro:
-        st.info("Selecione um bairro na barra lateral para direcionar os equipamentos que devem ser exportados.")
-    else:
-        raio = st.select_slider("Raio de busca (m)", [250, 500, 750, 1000, 1500, 2000], value=1000, key="ior_raio_loggers")
-        candidatos(rec, "loggers", "Loggers", raio)
-        validas = len(coordenadas_validas(rec, cidade))
-        st.caption(f"{fmt(validas)} de {fmt(len(rec))} reclamações com coordenadas elegíveis para a busca aproximada.")
-        st.write("**Período recomendado de exportação**")
-        st.write(f"{inicio:%d/%m/%Y} a {fim:%d/%m/%Y}, ou um intervalo menor ao redor de eventos e picos de reclamação.")
-        st.caption("A pressão é analisada sob demanda, sem gravar a série no Supabase.")
-        if tem_acesso_modulo("4") and st.toggle("Abrir Análise de Comportamento de Logger", value=False):
-            from m8_comportamento_logger import exibir_comportamento
-            exibir_comportamento()
+    st.subheader('Onde e quando medir?')
+    if not bairro or rec.empty:
+        st.info('Selecione um bairro com reclamações no período.')
+        st.stop()
+    import pydeck as pdk
+    coords=coordenadas_validas(rec,cidade)
+    if coords.empty:
+        st.info('Sem coordenadas válidas no recorte.')
+        st.stop()
+    raio=st.select_slider('Raio em metros',[250,500,750,1000,1500,2000],value=1000)
+    camadas=st.multiselect('Camadas',['O.S.','Reincidências','Loggers','Poços']+(['Pressões M1'] if tem_acesso_modulo('1') else []),default=['O.S.','Reincidências','Loggers'])
+    layers=[]
+    def camada(df,cor,tamanho):
+        if len(df):
+            layers.append(pdk.Layer('ScatterplotLayer',df[['longitude','latitude','rotulo']].to_dict('records'),get_position='[longitude, latitude]',get_fill_color=cor,get_radius=tamanho,radius_min_pixels=4,pickable=True))
+    coords=coords.copy()
+    coords['rotulo']='Reclamação'
+    if 'O.S.' in camadas:
+        camada(coords,[38,96,225,160],15)
+    if 'Reincidências' in camadas:
+        repetidas=rec[rec.matricula.fillna('').ne('')].groupby('matricula').emitido_em.agg(lambda x:x.dt.date.nunique())
+        pontos=coords.loc[rec.loc[coords.index].matricula.isin(repetidas[repetidas>1].index)].copy()
+        pontos['rotulo']='Reincidência em dias distintos'
+        camada(pontos,[236,84,68],23)
+    if 'Pressões M1' in camadas:
+        try:
+            import json,gspread
+            from google.oauth2.service_account import Credentials
+            from historico_pressao_supabase import combinar_modulo1
+            cred=Credentials.from_service_account_info(json.loads(st.secrets['gcp_json']),scopes=['https://www.googleapis.com/auth/spreadsheets.readonly'])
+            ws=gspread.authorize(cred).open_by_key('15iN3YEGyxk3l1ZKaHJJp-BvTfVHqpd7gL1GX3RbAKUU').worksheet('baixa_pressao')
+            med=medicoes(combinar_modulo1(ws.get_all_values())[0],cidade,bairro,inicio,fim)
+            med['rotulo']=med.dia.dt.strftime('%d/%m/%Y')+' · '+med.mca.astype(str)+' mca'
+            camada(med,[249,175,30],27)
+            st.caption(f'{len(med)} medições georreferenciadas do Módulo 1.')
+        except Exception:
+            st.warning('Medições do Módulo 1 indisponíveis nesta consulta.')
+    lista=None
+    for tipo,nome,cor in [('pocos','Poços',[150,83,211]),('loggers','Loggers',[0,183,157])]:
+        if nome not in camadas and tipo=='pocos':
+            continue
+        cad=cadastro(tipo)
+        if cad is None:
+            continue
+        cand=proximos(cad,rec,cidade,raio)
+        perto=cand[cand['Reclamações no raio']>0]
+        if tipo=='loggers':
+            lista=perto.sort_values('Reclamações no raio',ascending=False,kind='stable')
+        if nome in camadas:
+            pts=cad[cad.IDENTIFICACAO_ATIVO.isin(perto['Identificação']) & cad.MUNICIPIO.map(normalizar).eq(cidade)].copy()
+            pts['rotulo']=nome+' · '+pts.IDENTIFICACAO_ATIVO.astype(str)
+            pts=pts.rename(columns={'LATITUDE':'latitude','LONGITUDE':'longitude'})
+            for c in ['latitude','longitude']:
+                pts[c]=pd.to_numeric(pts[c].astype(str).str.replace(',','.',regex=False),errors='coerce')
+            camada(pts.dropna(subset=['latitude','longitude']),cor,39)
+    st.pydeck_chart(pdk.Deck(layers=layers,initial_view_state=pdk.ViewState(latitude=float(coords.latitude.median()),longitude=float(coords.longitude.median()),zoom=13),tooltip={'text':'{rotulo}'}))
+    st.caption('Azul · O.S. | Vermelho · reincidência | Verde · logger | Roxo · poço | Amarelo · pressão. Proximidade geográfica não comprova conexão hidráulica.')
+    if lista is not None:
+        st.write(f'**{len(lista)} loggers no raio**, ordenados por cobertura de O.S.')
+        st.dataframe(lista,hide_index=True)
+    st.subheader('Períodos sugeridos para exportação')
+    for dia,q in s[s>0].nlargest(3).items():
+        aberturas=rec[rec.emitido_em.dt.date.eq(dia.date())].emitido_em
+        hora=int(aberturas.dt.hour.value_counts().idxmax())
+        t=dia+pd.Timedelta(hours=hora)
+        st.write(f'**{dia:%d/%m} · {q} O.S.** · Pico de abertura às {hora:02d}h · Exportar de {t-pd.Timedelta(hours=2):%d/%m %Hh} até {t+pd.Timedelta(hours=3):%d/%m %Hh}')
+    st.caption('Janela de duas horas antes e duas depois da hora de pico. Compare as leituras na Linha do tempo.')
+    if tem_acesso_modulo('4') and st.toggle('Abrir Análise de Comportamento de Logger'):
+        from m8_comportamento_logger import exibir_comportamento
+        exibir_comportamento()
