@@ -84,7 +84,8 @@ def ler_reclamacoes(conteudo):
     return dados[REC_COLS].drop_duplicates("os_id", keep="last").reset_index(drop=True)
 
 
-def ler_eventos(conteudo):
+def ler_eventos_completos(conteudo):
+    """Projeção operacional de todos os eventos, sem colunas pessoais ou de clientes."""
     m = {"ID": "id", "Cidade": "cidade", "Código do Ativo": "ativo", "Serviço": "servico",
          "Status": "status", "Início": "inicio", "Prev. Término": "previsto",
          "Término Real": "fim", "Áreas Impactadas": "areas"}
@@ -96,9 +97,32 @@ def ler_eventos(conteudo):
     for c in ["inicio", "previsto", "fim"]:
         dados[c] = pd.to_datetime(dados[c].map(instante), utc=True, errors="coerce").dt.tz_convert(FUSO)
     dados = dados[(dados.id != "") & dados.inicio.notna()].copy()
-    # Não misturar esgotamento sanitário e abastecimento.
-    dados = dados[~dados.servico.map(normalizar).str.contains(r"ESGOTO|ESGOTAMENTO", regex=True)]
     return dados[EV_COLS].drop_duplicates("id", keep="last").reset_index(drop=True)
+
+
+def eventos_abastecimento(dados):
+    """Mantém cancelados para consulta, exclui esgotamento dos indicadores de água."""
+    return dados[~dados.servico.map(normalizar).str.contains(r"ESGOTO|ESGOTAMENTO", regex=True)].copy()
+
+
+def ler_eventos(conteudo):
+    return eventos_abastecimento(ler_eventos_completos(conteudo))
+
+
+def ler_eventos_csv(conteudo):
+    """Lê o histórico versionado, sem alterar os IDs, datas ou campos vazios."""
+    dados = pd.read_csv(BytesIO(conteudo), dtype=str, keep_default_na=False, encoding="utf-8")
+    if list(dados.columns) != EV_COLS:
+        raise ValueError("Estrutura do histórico de eventos inválida.")
+    if dados.empty or dados.id.str.strip().eq("").any() or dados.id.duplicated().any():
+        raise ValueError("Histórico vazio ou identificadores inválidos/duplicados.")
+    for c in ["inicio", "previsto", "fim"]:
+        original = dados[c]
+        data = pd.to_datetime(original, utc=True, format="ISO8601", errors="coerce").dt.tz_convert(FUSO)
+        if (original.str.strip().ne("") & data.isna()).any() or (c == "inicio" and data.isna().any()):
+            raise ValueError("Data inválida no histórico de eventos.")
+        dados[c] = data
+    return dados
 
 
 def datas_periodo(inicio, fim):
