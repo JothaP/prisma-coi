@@ -125,7 +125,7 @@ def tabela_eventos(d):
 def grafico_reclamacoes(rec):
     s = rec.assign(Dia=rec.emitido_em.dt.date).groupby("Dia").size()
     dias = pd.date_range(inicio, fim, freq="D").date
-    return s.reindex(dias, fill_value=0).rename("Reclamações").reset_index(names="Dia")
+    return s.reindex(dias, fill_value=0).rename_axis("Dia").reset_index(name="Reclamações")
 
 def cadastro(tipo):
     if not tem_acesso_modulo("5"):
