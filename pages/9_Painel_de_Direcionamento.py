@@ -26,10 +26,13 @@ from farol_eventos_relatorio_integrado import (
     normalizar_texto, normalizar_cabecalho, ponto_em_bairro, parse_float,
 )
 
+from prisma_backend import ErroPRISMA
+from direcionamento_supabase import (Pontos, ler, gravar, migrar_sessao, identidade, conteudo, SEM)
+
 PASTEL = [255, 169, 139, 172]
 from direcionamento_dados import (
     bases, pedidos_farol, planilha_farol, cruzar, dia_base, localizador,
-    preparar_mapa, grupo_pontos, PENDENTE,
+    preparar_mapa, nova_apos_resolucao, PENDENTE,
 )
 
 
@@ -266,7 +269,7 @@ def pin(equipe, quantidade):
 
 
 ATIVO = re.compile(r"\b(?:THE|PCO|REL|ETA|EAT|EEA|RAP|CR)[- ]*\d{2,6}\b", re.I)
-SEM = "Sem vínculo no mapa"
+
 
 
 def interpretar_comunicado(texto, nomes):
@@ -329,11 +332,16 @@ def interpretar_comunicado(texto, nomes):
     return registros
 
 
-def identidade(r):
-    campos = ["Bairro", "Ativo"] if r["Ativo"] else ["Bairro","Local informado","Problema","Equipe","Direcionamento"]
-    if r["Bairro"] == SEM:
-        campos.append("Local informado")
-    return tuple(normalizar_texto(r[k]) for k in campos)
+def persistir(lista, itens, acao):
+    try:
+        lista.aplicar(itens, acao)
+    except ValueError as erro:
+        st.warning(str(erro))
+        return False
+    except ErroPRISMA:
+        st.error("Não foi possível confirmar a gravação. Confira o painel antes de repetir a ação.")
+        return False
+    return True
 
 
 def combinar_pontos(anteriores, novos, hora):
@@ -400,7 +408,10 @@ def botao_direcionar(lista, bairro, usuario, municipio, indice=None):
             acao = st.text_area("Ação definida", placeholder="Descreva a orientação dada à equipe.")
             if st.form_submit_button("Confirmar direcionamento", type="primary"):
                 try:
-                    iniciar_direcionamento(lista, bairro, indice, equipe, fase, acao, ativo)
+                    itens = list(lista)
+                    iniciar_direcionamento(itens, bairro, indice, equipe, fase, acao, ativo)
+                    if not persistir(lista, itens, "Direcionamento"):
+                        return
                 except ValueError as erro:
                     st.warning(str(erro))
                 else:
@@ -416,10 +427,20 @@ def cartao(lista, indice, usuario, municipio):
         st.text(" · ".join(filter(None,[item["Ativo"],item["Equipe"],item["Status"]])))
         st.caption(item["Local informado"] + " · " + item["Problema"])
         st.text(item["Direcionamento"])
+        st.caption(f"Atualizado por {item['Responsável']} · {item['Atualização']}")
+        with st.popover("Histórico de alterações"):
+            for mov in reversed(item["_historico"]):
+                st.text(f"{mov['hora']} · {mov['autor']} · {mov['acao']} · {mov['status']}")
+                if mov["campos"]:
+                    st.caption("Campos alterados · " + ", ".join(mov["campos"]))
+                if mov.get("origem"):
+                    st.caption("Atualização na sessão original · " + mov["origem"])
         if fechado:
             st.success("Resolvido · " + item.get("Atualização",""))
             if item.get("Resolução"):
                 st.text(item["Resolução"])
+        if not pode_executar_acao("9","editar"):
+            return
         if item["Status"] == PENDENTE:
             botao_direcionar(lista, item["Bairro"], usuario, municipio, indice)
         esq, dir_ = st.columns(2)
@@ -433,7 +454,10 @@ def cartao(lista, indice, usuario, municipio):
                 nota = st.text_area("Resolução (opcional ao concluir)",item.get("Resolução",""))
                 if st.form_submit_button("Salvar alterações", type="primary"):
                     try:
-                        salvar_item(lista, indice, equipe or "", status, relato, nota)
+                        itens = list(lista)
+                        salvar_item(itens, indice, equipe or "", status, relato, nota)
+                        if not persistir(lista,itens,"Edição"):
+                            return
                     except ValueError as erro:
                         st.warning(str(erro))
                     else:
@@ -444,15 +468,16 @@ def cartao(lista, indice, usuario, municipio):
                     st.caption("Concluir apenas este apontamento e retirar sua sinalização ativa.")
                     nota = st.text_area("Como foi resolvido? (opcional)")
                     if st.form_submit_button("Marcar como resolvido", type="primary"):
-                        salvar_item(lista, indice, item["Equipe"], "Concluído", item["Direcionamento"], nota)
-                        st.rerun()
+                        itens = list(lista)
+                        salvar_item(itens, indice, item["Equipe"], "Concluído", item["Direcionamento"], nota)
+                        if persistir(lista,itens,"Resolução"):
+                            st.rerun()
 
 
 @st.dialog("Pontos de Atenção Operacionais", width="large")
-def janela_pontos(usuario, municipio, nomes):
+def janela_pontos(usuario, municipio, nomes, salvos):
     exigir_acesso_modulo("9", montar_alertas=False)
-    salvos = grupo_pontos(usuario, municipio)
-    prefixo = f"pd_import_{usuario}_{municipio}"
+    prefixo = f"pd_import_{usuario}_{municipio}_{salvos.estado['revisao']}"
     modo = st.radio("Operação", ["Importar comunicado","Revisar registros"], horizontal=True, key=prefixo+"_modo")
     importar = modo == "Importar comunicado"
     if importar:
@@ -467,15 +492,15 @@ def janela_pontos(usuario, municipio, nomes):
             return
         st.caption("Confira as sugestões antes de aplicar. O mesmo ativo no mesmo bairro será atualizado. Os demais registros serão mantidos.")
     else:
-        base = [{k:v for k,v in r.items() if k!="Atualização"} for r in salvos]
+        base = [dict(conteudo(r), _id=r["_id"]) for r in salvos]
         if not base:
-            st.info("Nenhum comunicado registrado nesta sessão.")
+            st.info("Nenhum comunicado compartilhado neste município.")
             return
-        tabela_pontos = pd.DataFrame(salvos)
+        tabela_pontos = pd.DataFrame([dict(conteudo(r), Responsável=r["Responsável"], Atualização=r["Atualização"]) for r in salvos])
         csv_pontos = tabela_pontos.replace(r"^([=+@-])", r"'\1", regex=True).to_csv(index=False, sep=";")
         st.download_button("Baixar pontos em CSV", csv_pontos.encode("utf-8-sig"),
                            file_name=f"pontos_{municipio}.csv", mime="text/csv")
-        st.caption("Edite, adicione ou remova linhas e salve para substituir a lista deste município.")
+        st.caption("Esta lista é compartilhada. Remover linhas e salvar também as remove para os outros usuários.")
     st.markdown(f"**{municipio} · {len(base)} apontamentos**")
     if importar and any(limpar_nome_bairro(r["Local informado"]) == "CAMBOA" and r["Bairro"] == "Camboas" for r in base):
         st.info("Confira a correspondência sugerida de Camboa com Camboas.")
@@ -483,6 +508,7 @@ def janela_pontos(usuario, municipio, nomes):
     chave = prefixo + modo + hashlib.sha256(repr(base).encode()).hexdigest()
     editado = st.data_editor(pd.DataFrame(base), hide_index=True, num_rows="dynamic",
         key=chave, use_container_width=True, column_config={
+          "_id":None,
           "Bairro":st.column_config.SelectboxColumn(options=[SEM]+nomes, required=True, width="medium"),
           "Status":st.column_config.SelectboxColumn(options=FASES, required=True, width="medium"),
           "Direcionamento":st.column_config.TextColumn(width="large"),
@@ -491,6 +517,9 @@ def janela_pontos(usuario, municipio, nomes):
     faltam = sum(r["Bairro"] == SEM for r in itens)
     if faltam:
         st.warning(f"{faltam} apontamento(s) sem vínculo no mapa.")
+    if not importar and {r["_id"] for r in salvos} - {r.get("_id") for r in itens}:
+        if not st.checkbox("Confirmo a remoção das linhas excluídas para todos os usuários", key=prefixo+"_remover"):
+            return
     if st.button("Aplicar ao painel" if importar else "Salvar revisão", type="primary", key=prefixo+"_aplicar"):
         if (importar and not itens) or any(not r["Direcionamento"] or not r["Local informado"] or
                 r["Bairro"] not in nomes+[SEM] or r["Status"] not in FASES for r in itens):
@@ -503,8 +532,10 @@ def janela_pontos(usuario, municipio, nomes):
         for item in itens:
             if item["Status"] != "Concluído":
                 item.pop("Resolução", None)
-        salvos[:] = combinar_pontos(salvos if importar else [], itens, hora)
-        st.session_state["pd_aviso"] = f"Painel atualizado. {len(salvos)} apontamentos na sessão, incluindo os concluídos."
+        novos = combinar_pontos(salvos,itens,hora) if importar else itens
+        if not persistir(salvos, novos, "Comunicado" if importar else "Revisão"):
+            return
+        st.session_state["pd_aviso"] = f"Painel atualizado. {len(salvos)} apontamentos compartilhados, incluindo os concluídos."
         st.rerun()
 
 
@@ -583,13 +614,21 @@ def painel():
     for n in sinalizados:
         if estados[n] == "Sem registro":
             estados[n] = "A direcionar"
-    registros = grupo_pontos(usuario, municipio)
-    anteriores = st.session_state.get("pd_fichas_" + usuario, {}).pop(municipio, {})
-    for nome, ficha in anteriores.items():
-        registros.append({"Bairro":nome,"Local informado":nome,"Equipe":"","Ativo":"",
-                          "Problema":ficha["Problema"],"Direcionamento":ficha["Direcionamento"] or ficha["Problema"],
-                          "Status":"Programado" if ficha["Direcionamento"] else PENDENTE,
-                          "Atualização":ficha["Atualização"]})
+    try:
+        estado = ler()
+        conflitos = migrar_sessao(estado, PENDENTE, municipio, resumo)
+        registros = Pontos(estado,municipio,resumo)
+    except (ErroPRISMA, ValueError) as erro:
+        st.error(str(erro) if isinstance(erro, ValueError) else "Falha ao consultar os apontamentos no Supabase. Nenhum dado local foi descartado.")
+        if st.button("Tentar novamente"):
+            st.rerun()
+        return
+    if conflitos:
+        st.warning("Há registros locais que divergem da base compartilhada ou que ficaram na sessão após uma limpeza. Confira e transfira os dados necessários antes de fechar a sessão.")
+        with st.expander("Registros locais sem migração"):
+            st.dataframe(pd.DataFrame(conflitos),hide_index=True)
+            st.download_button("Baixar registros locais",json.dumps(conflitos,ensure_ascii=False,indent=2),
+                               file_name="pontos_locais.json",mime="application/json")
     por_bairro = {}
     for r in registros:
         if r["Bairro"] in estados and r["Status"] == "Concluído":
@@ -598,9 +637,13 @@ def painel():
             por_bairro.setdefault(r["Bairro"], []).append(r)
     for n, itens in por_bairro.items():
         estados[n] = "A direcionar" if any(i["Status"]==PENDENTE for i in itens) else "Direcionado"
-    recorrentes = st.session_state.get("pd_alertas", {}).get("recorrentes", set())
+    ultimos = {}
+    for r in registros:
+        if r["Status"]=="Concluído":
+            ultimos[r["Bairro"]] = max(r,ultimos.get(r["Bairro"],r),
+                key=lambda x: datetime.strptime(x["Atualização"],"%d/%m/%Y %H:%M:%S"))
     for nome in sinalizados:
-        if estados[nome] == "Resolvido" and (municipio, nome) in recorrentes:
+        if estados[nome] == "Resolvido" and nova_apos_resolucao(ultimos[nome],hoje,resumo[nome]["os"],resumo[nome]["baixas"]):
             estados[nome] = "A direcionar"
     pintados = sinalizados | set(por_bairro)
     colunas = st.columns(4)
@@ -611,8 +654,8 @@ def painel():
     ]):
         col.metric(titulo, valor, border=True)
 
-    if st.button("Pontos de Atenção Operacionais", key="pd_comunicado", use_container_width=True):
-        st.session_state["pd_abrir"] = (usuario, municipio, nomes)
+    if st.button("Pontos de Atenção Operacionais", disabled=not pode_executar_acao("9","editar"), key="pd_comunicado", use_container_width=True):
+        st.session_state["pd_abrir"] = (usuario, municipio, nomes, registros)
         st.rerun()
     if aviso := st.session_state.pop("pd_aviso", None):
         st.success(aviso)
@@ -718,7 +761,7 @@ def painel():
                 for aviso in dict.fromkeys(avisos):
                     st.caption(aviso)
             indices = [i for i, r in enumerate(registros) if r["Bairro"] == bairro]
-            if estados[bairro] == "A direcionar" and not por_bairro.get(bairro):
+            if estados[bairro] == "A direcionar" and not por_bairro.get(bairro) and pode_executar_acao("9","editar"):
                 botao_direcionar(registros, bairro, usuario, municipio)
             elif not indices:
                 st.caption("Nenhum apontamento do comunicado neste bairro.")
@@ -726,7 +769,7 @@ def painel():
                 cartao(registros, indice, usuario, municipio)
             if estados[bairro] == "Resolvido" and bairro in sinalizados:
                 st.caption("Os apontamentos foram resolvidos. A cor indica os dados de hoje dos módulos 1 e 3.")
-        st.caption("Registros mantidos apenas nesta sessão.")
+        st.caption("Registros compartilhados no Supabase · Atualização a cada minuto.")
     if resumo is not None:
         listar_pontos(resumo, sinalizados, estados, campo)
 
@@ -744,19 +787,27 @@ def limpar_painel(usuario):
 
 
 @st.dialog("Excluir todas as informações do módulo?")
-def confirmar_limpeza():
-    st.warning("Os apontamentos, direcionamentos, resoluções e alertas de todos os municípios desta sessão serão apagados. Esta ação não pode ser desfeita.")
+def confirmar_limpeza(estado):
+    st.warning("Os apontamentos, direcionamentos, resoluções e históricos de todos os municípios serão apagados para TODOS os usuários do painel. Esta ação não pode ser desfeita.")
     st.caption("As reclamações, medições e observações dos módulos 1 e 3 continuarão disponíveis e poderão manter bairros sinalizados.")
+    quantidade = sum(len(itens) for itens in estado["municipios"].values())
+    st.caption(f"{quantidade} registros no painel compartilhado.")
+    autorizado = st.text_input("Digite EXCLUIR para confirmar a limpeza compartilhada") == "EXCLUIR"
     cancelar, confirmar = st.columns(2)
     if cancelar.button("Cancelar", width="stretch"):
         st.rerun()
-    if confirmar.button("Confirmar exclusão", type="primary", width="stretch"):
+    if confirmar.button("Confirmar exclusão", type="primary", width="stretch", disabled=not autorizado):
         if not pode_executar_acao("9", "excluir"):
             st.error("Sem permissão para excluir registros.")
             return
         usuario = str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", ""))
+        try:
+            gravar(estado,{},limpar=True)
+        except (ValueError,ErroPRISMA) as erro:
+            st.error(str(erro) if isinstance(erro, ValueError) else "Não foi possível confirmar a exclusão. Atualize o painel.")
+            return
         limpar_painel(usuario)
-        st.session_state["pd_aviso"] = "Registros e alertas desta sessão excluídos em todos os municípios."
+        st.session_state["pd_aviso"] = "Registros compartilhados excluídos em todos os municípios."
         st.rerun()
 
 
@@ -772,6 +823,9 @@ painel()
 
 abrir = st.session_state.pop("pd_abrir", None)
 if limpar:
-    confirmar_limpeza()
+    try:
+        confirmar_limpeza(ler())
+    except (ValueError,ErroPRISMA):
+        st.error("Limpeza indisponível. Atualize o painel.")
 elif abrir and abrir[0] == str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", "")):
     janela_pontos(*abrir)

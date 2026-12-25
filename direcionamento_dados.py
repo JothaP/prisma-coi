@@ -195,11 +195,23 @@ def preparar_mapa(feicoes, municipio):
 PENDENTE = "Pendente de direcionamento"
 
 
-def grupo_pontos(usuario, municipio):
-    return st.session_state.setdefault("pd_comunicados", {}).setdefault((usuario, municipio), [])
-
 
 def bases():
     pedidos, leitura = pedidos_farol()
     medidas, hora = medidas_pressao()
     return pedidos, medidas, hora, (leitura.isoformat(), hora.isoformat())
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def sinais_compartilhados():
+    from prisma_backend import _tabela
+    return _tabela("prisma_m9_sinais", params={"select":"geracao,sinais"})[0]
+
+
+def nova_apos_resolucao(item, hoje, total, baixas):
+    base = item.get("_base") or {}
+    if not base:
+        return False
+    if base["dia"] != hoje.strftime("%d/%m/%Y"):
+        return bool(total and baixas)
+    return total > base.get("os",total) or baixas > base.get("baixas",baixas)

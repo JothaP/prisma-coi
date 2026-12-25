@@ -1,4 +1,4 @@
-"""Notificações da sessão. Apenas os sinais territoriais são compartilhados."""
+"""Notificações da sessão. A central usa apenas o resumo dos pontos compartilhados."""
 from datetime import datetime
 from functools import lru_cache
 from io import BytesIO
@@ -11,6 +11,7 @@ import streamlit as st
 import alertas_farol
 from direcionamento_dados import (
     PENDENTE, bases, cruzar, dia_base, normalizar_municipio, preparar_mapa,
+    sinais_compartilhados, nova_apos_resolucao,
 )
 from farol_eventos_relatorio_integrado import bairros_do_farol
 
@@ -44,12 +45,15 @@ def atualizar(estado, atuais, registros, hoje, agora):
     pendentes = estado["pendentes"]
     recorrentes = estado["recorrentes"]
     fechados = estado["fechados"]
-    ativos, resolvidos = set(), {}
+    ativos, resolvidos, ultimos = set(), {}, {}
     for cidade, itens in registros.items():
         for item in itens:
             chave = cidade, item["Bairro"]
             if item["Status"] == "Concluído":
                 resolvidos.setdefault(chave, []).append(item.get("Atualização"))
+                if item.get("_base"):
+                    ultimos[chave] = max(item,ultimos.get(chave,item),
+                        key=lambda x:datetime.strptime(x["Atualização"],"%d/%m/%Y %H:%M:%S"))
             elif item["Status"] != PENDENTE:
                 ativos.add(chave)
 
@@ -59,7 +63,15 @@ def atualizar(estado, atuais, registros, hoje, agora):
             del pendentes[chave]
     for chave in sorted(atuais.keys() - ativos):
         nova = chave not in anteriores
-        if chave in resolvidos:
+        if chave in ultimos:
+            _, total, baixas = atuais[chave]
+            if not nova_apos_resolucao(ultimos[chave],hoje,total,baixas):
+                recorrentes.discard(chave)
+                pendentes.pop(chave,None)
+                continue
+            nova = chave not in recorrentes
+            recorrentes.add(chave)
+        elif chave in resolvidos:
             if fechados.get(chave) != resolvidos[chave] and chave in anteriores:
                 pendentes.pop(chave, None)
                 recorrentes.discard(chave)
@@ -189,12 +201,24 @@ def central():
     if not verificar_autenticacao():
         return
     pode_abrir = tem_acesso_modulo("9")
-    usuario = str(st.session_state.get("prisma_usuario_id") or st.session_state.get("usuario_logado", ""))
     estado = st.session_state.setdefault("pd_alertas", {})
     agora = time()
-    registros = {m: itens for (u, m), itens in st.session_state.get("pd_comunicados", {}).items()
-                 if u == usuario}
-    if agora >= estado.get("proxima_consulta", 0):
+    try:
+        compartilhado = sinais_compartilhados()
+    except Exception:
+        logging.exception("Resumo de direcionamentos indisponível")
+        registros = None
+    else:
+        geracao = compartilhado["geracao"]
+        if st.session_state.get("pd_geracao",geracao) != geracao:
+            estado.clear()
+        st.session_state["pd_geracao"] = geracao
+        registros = compartilhado["sinais"]
+    if registros is None:
+        estado["falha_sinais"] = True
+    else:
+        estado.pop("falha_sinais",None)
+    if registros is not None and agora >= estado.get("proxima_consulta", 0):
         try:
             pedidos, medidas, _, versao = bases()
             hoje = datetime.now(ZoneInfo("America/Fortaleza")).date()
@@ -206,10 +230,10 @@ def central():
         else:
             atualizar(estado, atuais, registros, hoje, time())
         estado["proxima_consulta"] = agora + INTERVALO_ALERTAS
-    elif "anteriores" in estado:
+    elif registros is not None and "anteriores" in estado:
         # Baixar pendências locais sem consultar novamente os módulos 1 e 3.
         atualizar(estado, estado["anteriores"], registros, estado["dia"], agora)
-    falha = estado.get("falha", False)
+    falha = estado.get("falha", False) or estado.get("falha_sinais",False)
 
     fila_farol, falha_farol = {}, False
     if tem_acesso_modulo("3"):
