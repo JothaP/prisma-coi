@@ -21,7 +21,7 @@ if st.session_state.get("perfil") != "admin":
 if st.sidebar.button("Retornar ao Ambiente de Teste", width='stretch'):
     st.switch_page("pages/Ambiente_de_Teste_Central.py")
 
-st.caption("PRISMA   /   Inteligência Operacional Regional   ·   V0.3")
+st.caption("PRISMA   /   Inteligência Operacional Regional   ·   V0.4.1")
 
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=12)
@@ -51,6 +51,7 @@ if inicio > fim:
 if st.sidebar.button("Atualizar consulta", width='stretch'):
     carregar_rec.clear()
     carregar_eventos.clear()
+    st.session_state.ior_atualizar=True
     st.rerun()
 
 try:
@@ -148,6 +149,148 @@ prev = recorte(ant)
 s = serie(rec,inicio,fim)
 p = serie(prev,anterior,inicio-timedelta(days=1))
 ev = janelas(e) if e is not None else None
+from ior_territorio import calcular, celulas, ponto
+import pydeck as pdk
+
+
+@st.cache_data(ttl=300,max_entries=5,show_spinner=False)
+def ler_m1(cidade,inicio,fim):
+    import json,gspread
+    from google.oauth2.service_account import Credentials
+    from historico_pressao_supabase import combinar_modulo1
+    cred=Credentials.from_service_account_info(json.loads(st.secrets['gcp_json']),scopes=['https://www.googleapis.com/auth/spreadsheets.readonly'])
+    ws=gspread.authorize(cred).open_by_key('15iN3YEGyxk3l1ZKaHJJp-BvTfVHqpd7gL1GX3RbAKUU').worksheet('baixa_pressao')
+
+    return medicoes(combinar_modulo1(ws.get_all_values())[0],cidade,None,inicio,fim,territorial=True)
+
+
+@st.cache_data(ttl=300,max_entries=6,show_spinner=False)
+def territorial(dados,medidas,arquivo,de,ate):
+    return calcular(dados,medidas,arquivo,de,ate)
+
+
+def selecionar(zona):
+    st.session_state.ior_zona=zona
+
+
+def clique_mapa(key):
+    objetos=st.session_state[key]['selection']['objects'].get('setores',[])
+    if objetos:
+        selecionar(objetos[0]['zona'])
+
+
+def painel():
+    medidas=pd.DataFrame(columns=['latitude','longitude','dia','mca','mat','bairro'])
+    medidas['dia']=pd.to_datetime(medidas.dia)
+    disponivel=False
+    if tem_acesso_modulo('1'):
+        try:
+            medidas=ler_m1(cidade,inicio,fim)
+            disponivel=True
+        except Exception:
+            st.warning('Módulo 1 indisponível. A prioridade usa os demais indicadores. Nenhuma pressão foi presumida.')
+    if not disponivel or medidas.empty:
+        st.caption('Sem aferições disponíveis para esta consulta.')
+    with st.spinner('Localizando áreas prioritárias…'):
+        z=territorial(base,medidas,eventos,inicio,fim)
+    if z.empty:
+        st.info('Nenhuma área atende aos critérios neste período. O resumo municipal continua disponível.')
+        return None
+    st.subheader('Prioridades territoriais · Teresina')
+    for col,(titulo,valor) in zip(st.columns(5),[('O.S. no município',fmt(len(rec))),('Emergentes',int(z.emerge.sum()) if z.media7.notna().any() else '—'),('Crônicas',int(z.cronica.sum()) if n>=28 else '—'),('Em recuperação',int(z.recupera.sum()) if comparar else '—'),('Baixa recorrente',int(z.recorrente.sum()) if len(medidas) else '—')]):
+        col.metric(titulo,valor,border=True)
+    modos={'Criticidade':'indice','Reclamações':'os','Baixa pressão':'baixas','Agravamento':'delta','Persistência':'dias','Emergentes':'recentes','Sem evento associado':'sem','Recuperação':'ant','Crônicas':'dias','Reincidência':'repetidas'}
+    modo=st.selectbox('Visualização do mapa',list(modos),key='ior_modo')
+    campo=modos[modo]
+    filtro={'Emergentes':z.emerge,'Recuperação':z.recupera,'Crônicas':z.cronica}.get(modo,z[campo]>0)
+    tab=z[filtro].sort_values([campo,'os'] if campo!='os' else ['os'],ascending=False)
+    if modo=='Criticidade':
+        tab=z.sort_values(['indice','os'],ascending=False)
+    contexto=(inicio,fim,modo)
+    if st.session_state.get('ior_contexto')!=contexto:
+        selecionar(None)
+        st.session_state.ior_contexto=contexto
+    selecionada=st.session_state.get('ior_zona')
+    if selecionada not in tab.index:
+        selecionada=None
+    if tab.empty:
+        st.info('Sem áreas elegíveis ou dados suficientes para esta visualização. Consulte os critérios abaixo.')
+    else:
+        pontos=[]
+        maximo=max(1,tab[campo].max())
+        for k,v in tab.iterrows():
+            x,y=ponto(k)
+            nivel=v[campo]/maximo
+            cor=[0,156,135] if modo=='Recuperação' else [210,47,65] if nivel>=.75 else [238,139,40] if nivel>=.45 else [237,194,66] if nivel>=.2 else [57,129,212]
+            pontos.append(dict(zona=k,x=x,y=y,cor=cor+[205],tamanho=105+95*nivel,
+                borda=[10,30,60] if k==selecionada else [255,255,255],
+                texto=f"{k} · {v['nome']}\n{v.perfil} · {v.os} O.S. · {v.dias} dias\n{modo} · {v[campo]:.0f}"))
+        a,b=st.columns([2,1])
+        with a:
+            x,y=ponto(selecionada) if selecionada else (-42.80,-5.09)
+            layer=pdk.Layer('ScatterplotLayer',pontos,id='setores',get_position='[x,y]',get_radius='tamanho',get_fill_color='cor',get_line_color='borda',stroked=True,line_width_min_pixels=1,radius_min_pixels=5,pickable=True,auto_highlight=True)
+            key=f'ior_mapa_{inicio}_{fim}_{modo}_{selecionada}'
+            st.pydeck_chart(pdk.Deck(layers=[layer],initial_view_state=pdk.ViewState(longitude=x,latitude=y,zoom=14 if selecionada else 10.6),tooltip={'text':'{texto}'}),key=key,on_select=lambda:clique_mapa(key),height=425)
+            st.caption('Clique em um ponto para abrir a ficha. Intensidade relativa ao maior valor da camada · azul, amarelo, laranja e vermelho em ordem crescente. Verde indica recuperação.')
+        with b:
+            st.markdown(f'**{len(tab)} áreas · {modo}**')
+            with st.container(height=425):
+                for k,v in tab.head(20).iterrows():
+                    st.button(f"{v['nome'][:38]} · {k}  ·  {v[campo]:.0f}",key='zona_'+k,on_click=selecionar,args=(k,),width='stretch',type='primary' if k==selecionada else 'secondary')
+                    st.caption(f'{v.perfil} · {v.os} O.S. em {v.dias} dias')
+                if len(tab)>20:
+                    st.caption('20 primeiras áreas. Todas estão disponíveis no mapa.')
+    with st.expander('Critérios experimentais e cobertura'):
+        st.write('Células fixas de 400 × 400 m, independentes de bairros. Cada ponto representa o centro de uma célula. Um foco pode atravessar sua borda. Entram células com 3 matrículas, baixa pressão ou volume anterior relevante.')
+        st.write('Emergente · 7 dias completos contra a média semanal dos 28 anteriores. Mínimo de 5 O.S., 3 matrículas, 2 dias, dobro da média e 3 O.S. adicionais. Crônica · O.S. em metade dos dias ou mais, com 3 matrículas e período de pelo menos 28 dias. Recuperação · queda de pelo menos 40% e 3 O.S. sobre 5 ou mais anteriores. As categorias podem se sobrepor.')
+        st.write('Prioridade de 0 a 100 · baixa pressão 25%, persistência 20%, crescimento e volume territorial 15% cada, O.S. sem evento identificado e dias de baixa 10% cada, reincidência 5%. Pesos disponíveis são recalculados. Baixa abaixo de 10 mca só pontua com 5 medições em 2 dias e 3 imóveis. Recorrência exige baixa em 2 dias e 3 imóveis. As aferições refletem os atendimentos realizados.')
+        st.caption(f'{len(rec)-len(celulas(rec))} O.S. fora da grade ou sem coordenadas válidas. Histórico até 25/12/2026 parcial. A detecção semanal termina no último dia completo selecionado.')
+    if ev is not None:
+        codigos=ev.ativo.map(normalizar)
+        frequentes=ev[~codigos.isin(['','ATIVO NAO INFORMADO','NAO INFORMADO','N A'])].ativo.value_counts()
+        with st.expander('Ativos com intervenções recorrentes no município'):
+            st.dataframe(frequentes[frequentes>=2].rename_axis('Ativo').reset_index(name='Eventos'),hide_index=True)
+    if not selecionada:
+        return None
+    st.button('Voltar ao panorama municipal',on_click=selecionar,args=(None,))
+    v=z.loc[selecionada]
+    st.markdown(f"### {v['nome']} · setor {selecionada}")
+    st.write(f'**{v.perfil}** · Prioridade {v.indice}/100')
+    if pd.notna(v.media7):
+        st.caption(f'{v.recentes} O.S. nos 7 dias completos · referência de {v.media7:.1f} por semana nos 28 dias anteriores')
+    if v.leituras:
+        st.info(f'{v.baixas} de {v.leituras} aferições abaixo de 10 mca ({v.freq:.0%}) · {v.zeros} zeros · mediana {v.mediana:.1f} mca · baixa em {v.dbaixa} de {v.dmed} dias aferidos e {v.imbaixo} imóveis identificados.')
+        if not v.recorrente:
+            st.caption('Recorrência hidráulica não demonstrada com a amostra disponível.')
+        with st.expander('Evolução das aferições de campo'):
+            local=medidas[celulas(medidas).reindex(medidas.index).eq(selecionada)&(medidas.mca>=0)]
+            st.dataframe(local.groupby(local.dia.dt.strftime('%Y-%m')).mca.agg(['count','mean','median','min','max']).rename(columns={'count':'Aferições','mean':'Média','median':'Mediana','min':'Mínima','max':'Máxima'}).round(2))
+    else:
+        st.caption('Sem aferições válidas nesta célula. Condição hidráulica desconhecida.')
+    return selecionada
+
+
+if st.session_state.pop('ior_atualizar',False):
+    ler_m1.clear()
+    territorial.clear()
+zona=None
+if not bairro:
+    zona=painel()
+else:
+    selecionar(None)
+if zona:
+    grade=celulas(base).reindex(base.index)
+    rec=rec[grade.loc[rec.index].eq(zona)]
+    prev=ant[grade.loc[ant.index].eq(zona)]
+    s=serie(rec,inicio,fim)
+    p=serie(prev,anterior,inicio-timedelta(days=1))
+    locais=set(base.loc[grade.eq(zona),'bairro'].map(normalizar))
+    bairro='Setor '+zona
+    if e_geral is not None:
+        e=e_geral[e_geral.bairros_reconhecidos.map(lambda bs:bool(bs & locais)).astype(bool)].copy()
+        ev=janelas(e)
+    st.caption('O.S. e aferições são da célula. Eventos abrangem bairros associados e podem atingir apenas parte deles.')
+
 st.subheader(f'{(bairro or cidade).title()} · {inicio:%d/%m/%Y} a {fim:%d/%m/%Y}')
 if comparar:
     st.caption(f'Comparação com {anterior:%d/%m/%Y} a {inicio-timedelta(days=1):%d/%m/%Y} · Todas as O.S. abertas, inclusive canceladas')
@@ -156,6 +299,9 @@ else:
 
 def foco_principal():
     """Busca a maior vizinhança de 300 m entre pontos de O.S. georreferenciadas."""
+    if zona:
+        x,y=ponto(zona)
+        return pd.DataFrame({'latitude':[y],'longitude':[x]}),rec
     pts = coordenadas_validas(rec,cidade)
     if not bairro or len(pts)<3:
         return None, None
@@ -191,7 +337,7 @@ sensores=[v for v in proximidade('loggers') if v['Distância mínima (m)']<=1000
 alvo=nucleo if nucleo is not None else rec
 picos=serie(alvo,inicio,fim)
 picos=picos[picos>0].nlargest(3)
-datas=', '.join(x.strftime('%d/%m') for x in picos.index)
+datas=', '.join(x.strftime('%d/%m') for x in picos.index) or 'Consultar o período das aferições'
 tipos=ev.servico.replace('','Sem tipo').value_counts() if ev is not None else None
 identificados=ev[~ev.ativo.map(normalizar).isin(['','ATIVO NAO INFORMADO','NAO INFORMADO','N A'])] if ev is not None else None
 ranking=identificados.ativo.value_counts() if identificados is not None else None
@@ -216,7 +362,10 @@ def resumo():
     a,b,c=st.columns(3)
     with a.container(border=True):
         st.caption('MAIOR CONCENTRAÇÃO' if bairro else 'MAIOR VOLUME')
-        if nucleo is not None:
+        if zona:
+            st.subheader(f"{len(rec)} O.S.")
+            st.caption("Célula territorial de 400 m de lado")
+        elif nucleo is not None:
             st.subheader(f'{len(nucleo)} O.S. · {len(nucleo)/len(rec):.0%}')
             st.write(f'{nucleo.emitido_em.dt.date.nunique()} dias em um raio de 300 m')
             st.caption("Pelo menos três matrículas distintas · ver mapa")
@@ -258,7 +407,7 @@ def reincidentes(df):
 resumo()
 parecer=st.empty()
 series={}
-if bairro and len(rec) and tem_acesso_modulo('4'):
+if bairro and (len(rec) or zona) and tem_acesso_modulo('4'):
     with st.expander('Complementar o parecer com pressão dos loggers'):
         st.write('**Dias prioritários** · '+datas)
         for item in sensores:
@@ -309,14 +458,18 @@ elif not bairro and tem_acesso_modulo('4'):
                 st.warning('Confira o formato e as datas dos históricos de pressão.')
 
 with parecer.container():
-    if not bairro:
-        st.info('Selecione um bairro na barra lateral para localizar a concentração e os equipamentos próximos.')
+    if zona and rec.empty and not series:
+        st.info('Verifique a cobertura de pressão e os loggers próximos mesmo sem O.S. no setor.')
+    elif not bairro:
+        st.info('Clique no mapa ou no ranking para ver o diagnóstico territorial. A consulta por bairro permanece na lateral.')
     elif len(rec):
         if series:
             leituras=pd.concat(series.values())
-            lote=leituras[leituras.data.dt.normalize().isin(picos.index)]
+            lote=leituras[leituras.data.dt.normalize().isin(picos.index)] if len(picos) else leituras
             baixas=lote[lote.pressao<10]
-            if len(lote):
+            if not len(picos):
+                st.info(f'Pressão no período · {len(baixas)} de {len(lote)} leituras abaixo de 10 mca. Sem pico de O.S. para comparar.')
+            elif len(lote):
                 st.info(f'**Parecer com pressão** · {len(baixas)} de {len(lote)} leituras abaixo de 10 mca nos dias de pico avaliados. Cobertura de {lote.data.dt.normalize().nunique()} de {len(picos)} dias solicitados. Confira os horários na linha do tempo.')
             else:
                 st.warning('Os arquivos importados não cobrem os dias de pico. Verifique '+datas+'.')
@@ -495,12 +648,12 @@ def tempo():
 
 def mapa():
     st.subheader('Onde e quando medir?')
-    if not bairro or rec.empty:
+    if not bairro or (rec.empty and not zona):
         st.info('Selecione um bairro com reclamações no período.')
         return
     import pydeck as pdk
     coords=coordenadas_validas(rec,cidade)
-    if coords.empty:
+    if coords.empty and not zona:
         st.info('Sem coordenadas válidas no recorte.')
         return
     raio=st.select_slider('Raio em metros',[250,500,750,1000,1500,2000],value=1000)
@@ -520,12 +673,11 @@ def mapa():
         camada(pontos,[236,84,68],23)
     if 'Pressões M1' in camadas:
         try:
-            import json,gspread
-            from google.oauth2.service_account import Credentials
-            from historico_pressao_supabase import combinar_modulo1
-            cred=Credentials.from_service_account_info(json.loads(st.secrets['gcp_json']),scopes=['https://www.googleapis.com/auth/spreadsheets.readonly'])
-            ws=gspread.authorize(cred).open_by_key('15iN3YEGyxk3l1ZKaHJJp-BvTfVHqpd7gL1GX3RbAKUU').worksheet('baixa_pressao')
-            med=medicoes(combinar_modulo1(ws.get_all_values())[0],cidade,bairro,inicio,fim)
+            med=ler_m1(cidade,inicio,fim).copy()
+            if zona:
+                med=med[celulas(med).reindex(med.index).eq(zona)].copy()
+            else:
+                med=med[med.bairro.map(normalizar).eq(normalizar(bairro))].copy()
             med['rotulo']=med.dia.dt.strftime('%d/%m/%Y')+' · '+med.mca.astype(str)+' mca'
             camada(med,[249,175,30],27)
             st.caption(f'{len(med)} medições georreferenciadas do Módulo 1.')
@@ -538,7 +690,7 @@ def mapa():
         cad=cadastro(tipo)
         if cad is None:
             continue
-        cand=proximos(cad,rec,cidade,raio)
+        cand=proximos(cad,centro if zona and rec.empty else rec,cidade,raio)
         perto=cand[cand['Reclamações no raio']>0]
         if tipo=='loggers':
             lista=perto.sort_values('Reclamações no raio',ascending=False,kind='stable')
@@ -549,13 +701,17 @@ def mapa():
             for c in ['latitude','longitude']:
                 pts[c]=pd.to_numeric(pts[c].astype(str).str.replace(',','.',regex=False),errors='coerce')
             camada(pts.dropna(subset=['latitude','longitude']),cor,39)
-    if centro is not None:
+    if centro is not None and not zona:
         ponto=centro.assign(rotulo=f'Núcleo principal · {len(nucleo)} O.S. em 300 m')
         layers.append(pdk.Layer('ScatterplotLayer',ponto.to_dict('records'),get_position='[longitude, latitude]',get_fill_color=[0,155,192,45],get_line_color=[0,155,192],stroked=True,line_width_min_pixels=2,get_radius=300,pickable=True))
-    st.pydeck_chart(pdk.Deck(layers=layers,initial_view_state=pdk.ViewState(latitude=float(coords.latitude.median()),longitude=float(coords.longitude.median()),zoom=13),tooltip={'text':'{rotulo}'}))
-    st.caption('Círculo azul-claro · núcleo principal de 300 m | Azul · O.S. | Vermelho · reincidência | Verde · logger | Roxo · poço | Amarelo · pressão. Proximidade geográfica não comprova conexão hidráulica.')
+    st.pydeck_chart(pdk.Deck(layers=layers,initial_view_state=pdk.ViewState(latitude=float(centro.latitude.iloc[0] if zona else coords.latitude.median()),longitude=float(centro.longitude.iloc[0] if zona else coords.longitude.median()),zoom=13),tooltip={'text':'{rotulo}'}))
+    st.caption('Azul · O.S. | Vermelho · reincidência | Verde · logger | Roxo · poço | Amarelo · pressão. Proximidade geográfica não comprova conexão hidráulica.')
     if lista is not None:
-        st.write(f'**{len(lista)} loggers no raio**, ordenados por cobertura de O.S.')
+        if rec.empty:
+            lista=lista.drop(columns='Reclamações no raio')
+            st.caption('Distância ao centro da célula sem O.S.')
+        else:
+            st.write(f'**{len(lista)} loggers no raio**, ordenados por cobertura de O.S.')
         st.dataframe(lista,hide_index=True)
     st.subheader('Períodos sugeridos para exportação')
     st.caption('Referência da janela · núcleo principal quando identificado, ou todo o bairro.')
