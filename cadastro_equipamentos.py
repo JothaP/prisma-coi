@@ -1,5 +1,6 @@
 """Cadastro único para Farol, Relatórios Integrados e Consulta Operacional."""
 import hashlib
+import re
 from collections import Counter
 
 import pandas as pd
@@ -65,6 +66,47 @@ def _planilha(tipo, versao, _itens):
     return exportar(tipo, _itens)
 
 
+def _chave_matricula(item):
+    valor = (item.get("matricula") or "").strip().casefold()
+    # Preserva zeros à esquerda e o texto original armazenado.
+    return re.sub(r"[.\s/-]", "", valor) if re.fullmatch(r"[0-9.\s/-]+", valor) else valor
+
+
+def _duplicidades(base, itens):
+    """Verifica o estado final do lote, inclusive trocas entre dois ativos."""
+    anteriores = {r["id"]: r for r in base}
+    alterados = {r["id"] for r in itens if r.get("id")}
+    grupos = {}
+    for r in itens:
+        chave = _chave_matricula(r)
+        if chave and chave != _chave_matricula(anteriores.get(r.get("id"), {})):
+            grupos.setdefault(chave, [])
+    if not grupos:
+        return {}
+    for r in base:
+        if r["id"] not in alterados and (chave := _chave_matricula(r)) in grupos:
+            grupos[chave].append(r)
+    for r in itens:
+        chave = _chave_matricula(r)
+        if chave in grupos:
+            grupos[chave].append(r)
+    return {k: registros for k, registros in grupos.items() if len(registros) > 1}
+
+
+def _confirmar_matriculas(base, itens, chave):
+    duplicadas = _duplicidades(base, itens)
+    if not duplicadas:
+        return True
+    st.warning("Matrícula repetida. Confira os ativos abaixo. Se houver erro, corrija a matrícula antes de salvar.")
+    linhas = [{"Matrícula": r["matricula"], "Código": r["codigo"],
+               "Nome do ativo": r["detalhe"], "Município": r["municipio"]}
+              for grupo in duplicadas.values() for r in grupo]
+    st.dataframe(pd.DataFrame(linhas), hide_index=True, use_container_width=True)
+    assinatura = hashlib.sha256(repr(linhas).encode()).hexdigest()
+    return st.checkbox("Confirmo que os ativos indicados compartilham a matrícula de forma intencional",
+                       key=f"confirmar_matricula_{chave}_{assinatura}")
+
+
 def _importar(tipo, versao, base):
     arquivo = st.file_uploader("Enviar CSV ou Excel", type=["csv", "xlsx", "xls"],
                                key=f"arquivo_{tipo}_{versao}")
@@ -124,6 +166,8 @@ def _importar(tipo, versao, base):
         if not st.checkbox("Confirmo que os novos loggers estão instalados", key=f"instalados_{versao}_{digest}"):
             return
     if gravar:
+        if tipo == "pocos" and not _confirmar_matriculas(base, gravar, f"importar_{versao}_{digest}"):
+            return
         if st.button(f"Confirmar importação de {len(gravar)} registro(s)", type="primary",
                      key=f"aplicar_{tipo}_{versao}_{digest}"):
             _salvar(tipo, versao, "importar", gravar)
@@ -133,21 +177,28 @@ def _formulario(tipo, versao, base, atual=None):
     dados = atual or dict.fromkeys(CAMPOS, "")
     acao = "editar" if atual else "criar"
     chave = f"{tipo}_{versao}_{dados.get('id', 'novo')}"
-    with st.form("form_" + chave):
+    ativo = tipo == "pocos"
+    with st.container(border=True) if ativo else st.form("form_" + chave):
         a, b = st.columns(2)
-        item = {"codigo": a.text_input("Identificação do ativo", dados["codigo"]),
-                "municipio": b.text_input("Município", dados["municipio"]),
+        item = {"codigo": a.text_input("Identificação do ativo", dados["codigo"], key=f"codigo_{chave}"),
+                "municipio": b.text_input("Município", dados["municipio"], key=f"municipio_{chave}"),
                 "id_origem": dados["id_origem"]}
         if tipo == "pocos":
-            item["matricula"] = st.text_input("Matrícula", dados.get("matricula", ""))
+            item["matricula"] = st.text_input("Matrícula", dados.get("matricula", ""), key=f"matricula_{chave}")
         elif dados["id_origem"]:
             st.text(f"Galaxia ID · {dados['id_origem']}")
-        item["detalhe"] = st.text_input("Nome do poço", dados["detalhe"]) if tipo == "pocos" else st.text_area("Endereço", dados["detalhe"])
+        item["detalhe"] = st.text_input("Nome do poço", dados["detalhe"], key=f"nome_{chave}") if tipo == "pocos" else st.text_area("Endereço", dados["detalhe"])
         a, b = st.columns(2)
-        item["latitude"] = a.text_input("Latitude", dados["latitude"])
-        item["longitude"] = b.text_input("Longitude", dados["longitude"])
+        item["latitude"] = a.text_input("Latitude", dados["latitude"], key=f"lat_{chave}")
+        item["longitude"] = b.text_input("Longitude", dados["longitude"], key=f"lon_{chave}")
         instalado = tipo != "loggers" or atual is not None or st.checkbox("Confirmo que o logger está instalado")
-        if st.form_submit_button("Salvar cadastro", type="primary"):
+        confirmado = True
+        if ativo:
+            confirmado = _confirmar_matriculas(base, [dict(item, id=dados.get("id"))], chave)
+            salvar = st.button("Salvar cadastro", type="primary", key=f"salvar_{chave}", disabled=not confirmado)
+        else:
+            salvar = st.form_submit_button("Salvar cadastro", type="primary")
+        if salvar and confirmado:
             if not instalado:
                 st.warning("Confirme a instalação antes de cadastrar o logger.")
                 return
