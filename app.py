@@ -763,7 +763,7 @@ MODULOS = [
         "numero": "teste", "titulo": "Ambiente de Teste", "icone": "🧪",
         "descricao": "Validação de funcionalidades antes da publicação.",
         "botao": "Acessar Ambiente de Teste", "chave": "acessar_ambiente_teste",
-        "pagina": "pages/Ambiente_de_Teste.py", "autorizado": acesso_teste,
+        "pagina": "pages/Ambiente_de_Teste_Central.py", "autorizado": acesso_teste,
         "visivel": True,
     },
 ]
