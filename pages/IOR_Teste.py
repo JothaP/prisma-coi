@@ -1,12 +1,13 @@
 """IOR V0.1. Acesso experimental somente a administradores autorizados."""
 from datetime import timedelta
+from pathlib import Path
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
 from auth import exigir_acesso_modulo, tem_acesso_modulo
 from ior_core import (
-    INICIO_BASE, FIM_BASE, FUSO, filtrar_eventos, ler_eventos, normalizar,
+    INICIO_BASE, FIM_BASE, FUSO, filtrar_eventos, ler_eventos_csv, eventos_abastecimento, normalizar,
     proximos, resumo_rec, coordenadas_validas, contar_rec_eventos,
 )
 from ior_dados import consultar_reclamacoes
@@ -21,11 +22,20 @@ if st.sidebar.button("Retornar ao Ambiente de Teste", use_container_width=True):
     st.switch_page("pages/Ambiente_de_Teste_Central.py")
 
 st.title("Inteligência Operacional Regional")
-st.caption("IOR V0.1 · Histórico de abastecimento e subsídios à investigação operacional")
+st.caption("IOR V0.1.1 · Histórico de abastecimento e subsídios à investigação operacional")
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=12)
 def carregar_rec(inicio, fim, cidade):
     return consultar_reclamacoes(inicio, fim, cidade)
+
+
+ARQUIVO_EVENTOS = Path(__file__).resolve().parents[1] / "dados" / "ior_eventos_historicos.csv"
+
+
+@st.cache_data(ttl=300, show_spinner=False, max_entries=4)
+def carregar_eventos(caminho, versao):
+    # A data de modificação invalida o cache quando a base versionada muda.
+    return ler_eventos_csv(Path(caminho).read_bytes())
 
 # A base inicial cobre exclusivamente Teresina; outras cidades entram mediante carga validada.
 cidade = st.sidebar.selectbox("Município", ["TERESINA"], format_func=lambda s: s.title())
@@ -40,6 +50,7 @@ if inicio > fim:
     st.stop()
 if st.sidebar.button("Atualizar consulta", use_container_width=True):
     carregar_rec.clear()
+    carregar_eventos.clear()
     st.rerun()
 
 try:
@@ -62,18 +73,17 @@ st.sidebar.divider()
 st.sidebar.caption("Bases históricas")
 st.sidebar.success("Reclamações · Supabase restrito")
 st.sidebar.caption("01/08–25/12/2026 · Último dia parcial")
-arquivo = st.sidebar.file_uploader("Eventos históricos (XLSX)", type=["xlsx"],
-                                  key="ior_eventos_xlsx",
-                                  help="Carregamento temporário nesta sessão. Não publica nem grava o arquivo.")
 eventos = None
-if arquivo:
-    try:
-        eventos = ler_eventos(arquivo.getvalue())
-        st.sidebar.success(f"Eventos carregados: {len(eventos):,}".replace(",", "."))
-    except Exception:
-        st.sidebar.error("Arquivo de eventos inválido ou fora do padrão de exportação.")
-else:
-    st.sidebar.info("Importe o histórico de eventos para habilitar os cruzamentos.")
+try:
+    historico_eventos = carregar_eventos(str(ARQUIVO_EVENTOS), ARQUIVO_EVENTOS.stat().st_mtime_ns)
+    eventos = eventos_abastecimento(historico_eventos)
+    st.sidebar.success("Eventos · GitHub (carregamento automático)")
+    st.sidebar.caption(
+        (f"{len(historico_eventos):,} registros históricos · "
+         f"{len(eventos):,} de abastecimento").replace(",", ".")
+    )
+except Exception:
+    st.sidebar.error("Base histórica de eventos indisponível. Atualize a consulta ou verifique o arquivo versionado.")
 st.sidebar.caption("Nenhuma série de pressão é armazenada. Cadastro de equipamentos compartilhado com o PRISMA.")
 
 e = None
@@ -97,11 +107,11 @@ def indicadores(rec, e):
     if e is not None:
         st.caption("Eventos são registros operacionais, não confirmação de desabastecimento. Cancelados ficam fora dos indicadores.")
     else:
-        st.caption("Sem arquivo de eventos: indicador indisponível, não zero.")
+        st.caption("Base de eventos indisponível: indicador indisponível, não zero.")
 
 def tabela_eventos(d):
     if d.empty:
-        st.info("Nenhum evento do arquivo corresponde ao recorte.")
+        st.info("Nenhum evento da base histórica corresponde ao recorte.")
         return
     view = d[["id", "inicio", "fim", "previsto", "ativo", "servico", "status", "areas"]].copy()
     view["O.S. coincidentes*"] = contar_rec_eventos(d, rec)
@@ -193,7 +203,7 @@ if secao == "Panorama regional":
 elif secao == "Histórico de ativos":
     st.subheader("Recorrência de eventos por ativo")
     if e is None:
-        st.info("Importe o histórico de eventos na barra lateral para consultar o histórico de ativos.")
+        st.info("Base histórica de eventos indisponível. Atualize a consulta.")
     else:
         ativo = e[~e.cancelado & e.ativo.str.strip().ne("")].copy()
         ativo["codigo"] = ativo.ativo.map(normalizar)
@@ -237,7 +247,7 @@ elif secao == "Linha do tempo":
         tabela_eventos(e.sort_values("inicio", ascending=False) if incluir else e[~e.cancelado].sort_values("inicio", ascending=False))
     else:
         st.plotly_chart(px.line(g, x="Dia", y="Reclamações", color_discrete_sequence=["#0027BD"]), use_container_width=True)
-        st.info("Importe os eventos para habilitar a linha do tempo integrada.")
+        st.info("Base histórica de eventos indisponível para a linha do tempo integrada.")
 
 else:
     st.subheader("Loggers para investigação")
