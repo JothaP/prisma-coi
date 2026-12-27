@@ -1,5 +1,6 @@
 """Triagem experimental da IOR. Pressões em mca, horários locais."""
 from itertools import combinations
+from ior_parecer import quantidade
 import numpy as np
 import pandas as pd
 from ior_core import normalizar, numero
@@ -126,13 +127,13 @@ def diagnosticar(campo,os,prev,coincidentes,info,hora,delta,individual,emerge,pi
     if recorrente or conjunta:
         add(3 if recorrente and comuns>=2 and not divergencias and not contraste else 2 if not divergencias else 1,
             'Possível deficiência de carga recorrente',
-            f'{baixa.mat.nunique()} imóveis com baixa · {info.get("dias",0)} dias com baixa conjunta nos loggers.',
+            f'{quantidade(baixa.mat.nunique(),"imóvel","imóveis")} com baixa · {quantidade(info.get("dias",0))} com baixa conjunta nos loggers.',
             'Compare os pontos de campo com sensores do mesmo setor hidráulico nos horários de baixa.')
     if recorrente and os<=4:
         add(1 if divergencias else 2,'Baixa recorrente com poucas reclamações',f'{os} O.S. no recorte e baixa em {baixa.mat.nunique()} imóveis.',
             'Amplie a amostra de campo antes de descartar deficiência na área.')
     if contraste:
-        add(2,'Possível transição de pressão',f'{info["contraste"]} intervalos com diferença ≥ 5 mca e leituras em lados distintos de 10 mca.',
+        add(2,'Possível transição de pressão',f'{info["contraste"]} janelas de cinco minutos com diferença de pelo menos 5 mca. Um ponto ficou abaixo de 10 mca e outro atingiu ou superou esse valor.',
             'Confira cotas, conexão hidráulica e medições simultâneas antes de investigar restrições.')
     if delta is not None and alta and delta<=-2:
         add(2,'Indícios de deterioração',f'{delta:+.1f} mca nos pontos comparáveis e aumento de O.S.','Repita as aferições nos mesmos imóveis e horários.')
