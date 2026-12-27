@@ -1,4 +1,4 @@
-"""IOR V0.6.5. Acesso experimental somente a administradores autorizados."""
+"""IOR V0.6.6. Acesso experimental somente a administradores autorizados."""
 from datetime import timedelta
 from pathlib import Path
 import pandas as pd
@@ -11,6 +11,7 @@ from ior_core import (
     proximos, resumo_rec, coordenadas_validas, contar_rec_eventos,
 )
 from ior_diagnostico import distribuir, evolucao, analisar, diagnosticar
+from ior_parecer import participacao, quantidade, sintetizar, tratativa, ACOES, TITULOS
 from ior_dados import consultar_reclamacoes
 
 st.set_page_config(page_title="IOR | PRISMA", layout="wide")
@@ -22,7 +23,7 @@ if st.session_state.get("perfil") != "admin":
 if st.sidebar.button("Retornar ao Ambiente de Teste", width='stretch'):
     st.switch_page("pages/Ambiente_de_Teste_Central.py")
 
-st.caption("PRISMA   /   Inteligência Operacional Regional   ·   V0.6.5")
+st.caption("PRISMA   /   Inteligência Operacional Regional   ·   V0.6.6")
 
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=12)
@@ -226,7 +227,7 @@ def painel():
         col.metric(rotulo,q,border=True)
     st.caption(f'{fmt(len(rec))} O.S. · Setores de 400 × 400 m, com categorias sobrepostas. Alta a partir de 70/100 (experimental). Selecione um ponto ou uma linha.')
     if ocultos.any():
-        st.warning(f'{int(ocultos.sum())} setor(es) com baixa recorrente e até 4 O.S. no período. Consulte a camada “Baixa com poucas O.S.”.')
+        st.warning(f'{quantidade(int(ocultos.sum()),"setor","setores")} com baixa recorrente e até 4 O.S. no período. Consulte a camada “Baixa com poucas O.S.”.')
     if tab.empty:
         st.info('Sem áreas elegíveis ou dados suficientes para esta visualização. Consulte os critérios abaixo.')
     else:
@@ -242,7 +243,7 @@ def painel():
                 cor=[210,47,65] if v.indice>=70 else [238,139,40] if v.indice>=45 else [57,129,212]
             pontos.append(dict(zona=k,x=x,y=y,cor=cor+[175],tamanho=105+95*nivel,
                 borda=[10,30,60] if k==selecionada else [255,255,255],
-                texto=f"{k} · {v['nome']}\n{v.perfil} · {v.os} O.S. · {v.dias} dias\n{modo} · {v[campo]:.0f}"))
+                texto=f"{k} · {v['nome']}\n{v.perfil} · {v.os} O.S. · {quantidade(v.dias)}\n{modo} · {v[campo]:.0f}"))
         a,b=st.columns([2,1])
         with a:
             x,y=ponto(selecionada) if selecionada else (-42.80,-5.09)
@@ -305,7 +306,7 @@ medidas_mapa=campo_periodo.loc[coordenadas_validas(campo_periodo,cidade).index].
 if not disponivel:
     st.warning(estado_m1)
 elif not bairro:
-    st.caption(f'{estado_m1} · {len(campo_periodo)} aferições no período · {len(medidas_mapa)} georreferenciadas')
+    st.caption(f'{estado_m1} · Aferições no período · {len(campo_periodo)} · Com coordenadas · {len(medidas_mapa)}')
 zona=None
 if not bairro:
 
@@ -322,7 +323,8 @@ if zona:
     prev=ant[grade.loc[ant.index].eq(zona)]
     s=serie(rec,inicio,fim)
     p=serie(prev,anterior,inicio-timedelta(days=1))
-    locais=set(base.loc[grade.eq(zona),'bairro'].map(normalizar))
+    divisao=participacao(rec,medidas_setor)
+    locais=set(divisao.index)-{'SEM BAIRRO'}
     bairro='Setor '+zona
     if e_geral is not None:
         e=e_geral[e_geral.bairros_reconhecidos.map(lambda bs:bool(bs & locais)).astype(bool)].copy()
@@ -344,7 +346,21 @@ st.button('← Panorama territorial',on_click=panorama)
 titulo=dados_setor['nome'] if zona else (bairro or cidade).title()
 st.subheader(f'{titulo} · {inicio:%d/%m} a {fim:%d/%m/%Y}')
 if zona:
-    st.caption(f'{dados_setor.perfil} · Prioridade {dados_setor.indice}/100 · Eventos abrangem os bairros associados ao setor.')
+    st.caption(f'Setor {zona} · 400 × 400 m · Prioridade {dados_setor.indice}/100 · {dados_setor.perfil}')
+    if not divisao.empty:
+        if len(rec):
+            st.write(' · '.join(f'**{k.title()}** {v} O.S. ({v/len(rec):.0%})' for k,v in divisao['O.S.'].items() if v))
+        else:
+            st.caption('Sem O.S. no setor. Referência territorial pelas aferições disponíveis.')
+        with st.expander('Participação por bairro e consulta do bairro completo'):
+            st.dataframe(divisao)
+            st.caption('O título usa o maior volume de O.S. no período. Os eventos são dos bairros representados e podem ocorrer fora do setor.')
+            def abrir_bairro(valor):
+                panorama()
+                st.session_state.ior_bairro=valor
+            for valor in bairros:
+                if normalizar(valor) in locais:
+                    st.button('Consultar '+valor.title()+' por inteiro',on_click=abrir_bairro,args=(valor,),key='abrir_'+valor)
 if comparar:
     st.caption(f'Comparação com {anterior:%d/%m/%Y} a {inicio-timedelta(days=1):%d/%m/%Y} · Todas as O.S. abertas, inclusive canceladas')
 else:
@@ -435,6 +451,7 @@ def importar():
         st.caption(f'{len(cat)} históricos disponíveis na sessão. Novo lote substitui o anterior.')
         if st.button('Limpar lote da sessão'):
             st.session_state.pop(lote_key,None)
+            st.session_state.pop('ior_aplicado',None)
             st.session_state.ior_lote_id=st.session_state.get('ior_lote_id',0)+1
             st.rerun()
     except Exception:
@@ -444,6 +461,8 @@ def importar():
         st.warning('Parte dos arquivos não pôde ser lida.')
     ids={normalizar(v) for i in sensores for v in (nome(i),i['ID de origem']) if v}
     sugeridos=[k for k in cat if normalizar(k) in ids][:5]
+    if series:
+        sugeridos=[k for k in series if k in cat]
     for k in st.multiselect('Confirmar equipamentos para o parecer',list(cat),default=sugeridos,max_selections=5,key='ior_ids_'+str(contexto_ficha)):
         try:
             d=extrair_historico(cat[k],None if k.startswith('Arquivo: ') else k)[0].copy()
@@ -455,15 +474,66 @@ def importar():
                 continue
             dados_validos[k]=d
             cobertura=d.data.dt.normalize().isin(picos.index)
-            st.caption(f'{k} · {len(d)} leituras · {d.data.dt.date.nunique()} dias · {d.loc[cobertura,"data"].dt.date.nunique()}/{len(picos)} dias de pico · média {d.pressao.mean():.1f} mca')
+            st.caption(f'{k} · {len(d)} leituras · {quantidade(d.data.dt.date.nunique())} · {d.loc[cobertura,"data"].dt.date.nunique()}/{len(picos)} dias de pico · média {d.pressao.mean():.1f} mca')
         except Exception:
             st.warning(f'Não foi possível validar {k}.')
     return dados_validos
 
 
 contexto_ficha=(st.session_state.get('prisma_usuario_id'),bairro,inicio,fim)
-# O parecer usa apenas os históricos selecionados para o recorte atual.
-series={}
+pode_logger=bool(bairro and tem_acesso_modulo('4'))
+if not pode_logger or st.session_state.get('ior_aplicado',{}).get('contexto')!=contexto_ficha:
+    st.session_state.pop('ior_aplicado',None)
+series=st.session_state.get('ior_aplicado',{}).get('series',{})
+
+
+def fechar_logger():
+    st.session_state.pop('ior_janela_logger',None)
+
+
+@st.dialog('Analisar loggers',width='large',on_dismiss=fechar_logger)
+def janela_loggers():
+    investigar()
+    novos=importar()
+    if st.button('Aplicar ao diagnóstico',type='primary',disabled=not novos):
+        fechar_logger()
+        st.session_state.ior_aplicado={'contexto':contexto_ficha,'series':novos}
+        st.rerun()
+    if series and st.button('Retirar leituras do parecer'):
+        fechar_logger()
+        st.session_state.pop('ior_aplicado',None)
+        st.rerun()
+
+
+def texto_copiavel(texto):
+    st.caption('Use o ícone de copiar no canto superior direito do texto. Nenhuma solicitação será enviada.')
+    st.code(texto,language=None,wrap_lines=True)
+
+
+@st.dialog('Copiar diagnóstico')
+def janela_copia(texto):
+    texto_copiavel(texto)
+
+
+def fechar_acao():
+    st.session_state.pop('ior_janela_acao',None)
+
+
+@st.dialog('Ação sugerida',width='large',on_dismiss=fechar_acao)
+def janela_acao(texto,achados,hora,nivel):
+    op,pedido=tratativa(achados,hora)
+    st.caption(f'{nivel} · Recomendação para avaliação do COI')
+    st.subheader(op)
+    st.write(pedido[0].upper()+pedido[1:]+'.')
+    st.caption('Motivo · '+TITULOS.get(achados[0][1],achados[0][1]))
+    escolha=st.selectbox('Tratativa para a solicitação',[op]+[k for k in ACOES if k!=op],format_func=lambda k:k+' · recomendada' if k==op else k)
+    if escolha!=op:
+        st.warning('Alternativa manual. A análise não confirma a necessidade desta intervenção.')
+        pedido=ACOES[escolha]
+    st.markdown('**Copiar solicitação**')
+    texto_copiavel(texto+'\n\nSolicito à equipe responsável '+pedido+'.')
+
+
 horas=(rec.emitido_em.dt.hour//2).value_counts().sort_index().sort_values(ascending=False,kind='stable')
 faixas=[f'{2*h:02d}h–{2*h+2:02d}h' for h in horas.index]
 def executivo():
@@ -490,31 +560,68 @@ def executivo():
     confianca='Moderada' if recorrente and len(comuns)>=2 else ('Parcial' if ampla or (series and lote.data.dt.date.nunique()>=2 and (lote.pressao<10).any()) else 'Preliminar')
     prioridade='Alta' if zona and dados_setor.indice>=70 else 'Atenção' if recorrente or alta or len(baixa) or (series and (lote.pressao<10).any()) or (zona and (dados_setor.indice>=45 or dados_setor.emerge)) else 'Observação'
     alerta={'Alta':st.error,'Atenção':st.warning,'Observação':st.info}[prioridade]
-    evidencia=f'{len(baixa)} de {len(val)} aferições abaixo de 10 mca em {dias_baixa} dia(s).' if len(val) else 'Sem aferições de campo válidas disponíveis.'
+    evidencia=f'Aferições abaixo de 10 mca em campo · {len(baixa)} de {len(val)}.' if len(val) else 'Sem aferições de campo válidas disponíveis.'
     resumo_log,info,hora=analisar(series)
     pico=faixas[0] if len(rec)>=10 and horas.iloc[0]/len(rec)>=.4 and rec.loc[(rec.emitido_em.dt.hour//2).eq(horas.index[0]),'emitido_em'].dt.date.nunique()>=3 else None
     achados,ressalvas=diagnosticar(campo_local,len(rec),len(prev) if comparar else None,coincidentes,info,hora,variacao,individual,bool(zona and dados_setor.emerge),pico)
     if ressalvas and confianca=='Moderada':
         confianca='Parcial'
     forca=['Inconclusiva','Fraca','Moderada','Forte']
-    _,hipotese,motivo,acao=achados[0]
+    hipotese,sintese=sintetizar(achados,hora,info,len(baixa),dias_baixa,baixa.mat.nunique())
     if not bairro:
         hipotese='Panorama municipal'
-        acao='Localize no radar os setores que concentram as ocorrências.'
+        sintese='Selecione um setor no radar para investigar a situação local.'
     if info and info['baixas'] and prioridade=='Observação':
         prioridade='Atenção'
         alerta=st.warning
-    volume=f'{len(prev)} → {len(rec)} O.S.' if comparar else f'{len(rec)} O.S.'
-    alerta(f'**{prioridade.upper()} · {hipotese}**  \n{volume} · {evidencia} {apoio}  \n**Próxima ação** · {acao}')
-    st.caption(f'Confiança hidráulica · {confianca} · '+(f'{len(comuns)} dia(s) de baixa em comum, sem comprovar simultaneidade.' if series else 'Sem históricos de logger selecionados.')+' A amostra de campo representa os atendimentos.')
+    volume=f'As reclamações passaram de {len(prev)} para {len(rec)}.' if comparar else f'{len(rec)} O.S. no período.'
+    nivel='Prioridade alta' if prioridade=='Alta' else prioridade
+    alerta(f'**{nivel.upper()} · {hipotese}**  \n{sintese}')
+    cobertura='Sem loggers aplicados.'
+    if series:
+        cobertura=f'Campo e loggers registraram baixa em {quantidade(len(comuns))} em comum. Os horários podem diferir.' if comuns else 'Sem baixa em comum identificada nos dias avaliados.'
+        if not len(lote):
+            cobertura='Sem leituras nos dias de pico.'
+    st.caption(f'Confiança hidráulica · {confianca} · {cobertura}')
     for aviso in ressalvas:
         st.warning(aviso)
+    cards=st.columns(4)
+    cards[0].metric('Reclamações',fmt(len(rec)),delta,delta_color='inverse',border=True)
+    cards[1].metric('Média de campo',f'{val.mean():.1f} mca'.replace('.',',') if len(val) else '—',border=True)
+    cards[2].metric('Abaixo de 10 mca',f'{len(baixa)/len(val):.0%}' if len(val) else '—',border=True)
+    cards[3].metric('Dias com O.S.',f'{(s>0).sum()} de {n}',border=True)
+    local=f'Setor {zona} ({dados_setor["nome"]})' if zona else (bairro or cidade).title()
+    if zona and len(divisao)>1:
+        local+=' · '+', '.join(f'{k.title()} ({v} O.S.)' for k,v in divisao['O.S.'].items())
+    texto=f'{local} · {inicio:%d/%m/%Y} a {fim:%d/%m/%Y} · {nivel}. {hipotese}. {volume} {sintese} {evidencia} {apoio} Confiança hidráulica {confianca.lower()}. {cobertura}'
+    if ressalvas:
+        texto+=' '+' '.join(ressalvas)
+    if zona:
+        texto+=' Eventos dos bairros podem ocorrer fora do setor.'
+    botoes=st.columns(3 if pode_logger else 2)
+    if pode_logger:
+        rotulo='Analisar loggers'
+        if series:
+            rotulo='Revisar loggers' if len(picos) and not set(picos.index).issubset(set(leituras.data.dt.normalize())) else quantidade(len(series),'logger analisado','loggers analisados')
+        if botoes[0].button(rotulo,type='primary',width='stretch'):
+            fechar_acao()
+            st.session_state.ior_janela_logger=contexto_ficha
+        if st.session_state.get('ior_janela_logger')==contexto_ficha:
+            janela_loggers()
+    if botoes[-2].button('Ação sugerida',width='stretch',disabled=not bairro,help='Selecione um bairro ou setor para direcionar a tratativa.'):
+        st.session_state.ior_janela_acao=contexto_ficha
+    if botoes[-1].button('Copiar diagnóstico',width='stretch'):
+        fechar_acao()
+        janela_copia(texto)
+    elif st.session_state.get('ior_janela_acao')==contexto_ficha and bairro:
+        janela_acao(texto,achados,hora,nivel)
     if bairro:
-        st.caption(f'Sustentação da hipótese · {forca[achados[0][0]]} · {motivo}')
-        with st.expander('Ver hipóteses, evolução de campo e comparação dos loggers'):
-            for peso,titulo,base_hip,proxima in achados:
-                st.markdown(f'**{titulo} · {forca[peso]}**')
-                st.write(base_hip+' '+proxima)
+        with st.expander('Consultar evidências, pressões e hipóteses'):
+            st.write(evidencia+' '+apoio)
+            st.caption('Amostra de atendimentos. Baixa no mesmo dia não comprova simultaneidade.')
+            for peso,titulo_hip,base_hip,_ in achados:
+                st.markdown(f'**{TITULOS.get(titulo_hip,titulo_hip)} · {forca[peso]}**')
+                st.write(base_hip)
             st.caption('Triagem experimental. A força das evidências não é uma probabilidade. Proximidade e coincidência temporal não estabelecem causa.')
             st.markdown('**Evolução da pressão de campo**')
             if comparar and disponivel:
@@ -533,11 +640,6 @@ def executivo():
                     st.caption('Mediana por sensor em janelas fixas de 5 minutos. A composição pode variar. Não comprova simultaneidade exata nem ligação hidráulica.')
                 else:
                     st.info('Sem dois sensores com leituras na mesma janela de 5 minutos.')
-    cards=st.columns(4)
-    cards[0].metric('Reclamações',fmt(len(rec)),delta,delta_color='inverse',border=True)
-    cards[1].metric('Média de campo',f'{val.mean():.1f} mca'.replace('.',',') if len(val) else '—',border=True)
-    cards[2].metric('Abaixo de 10 mca',f'{len(baixa)/len(val):.0%}' if len(val) else '—',border=True)
-    cards[3].metric('Dias com O.S.',f'{(s>0).sum()} de {n}',border=True)
     if bairro:
         mapa()
     st.divider()
@@ -556,6 +658,8 @@ def executivo():
             st.caption('Sem aberturas no período.')
         st.write(f"{resumo_rec(rec)['matriculas']} matrículas · {reincidentes(rec)} com O.S. em dias distintos")
         st.markdown('#### Ativos e intervenções')
+        if zona:
+            st.caption('Eventos dos bairros representados. A localização no setor não está confirmada.')
         if ev is not None:
             st.write(f'{len(ev)} eventos · {identificados.ativo.map(normalizar).nunique()} ativos identificados')
             if len(tipos):
@@ -565,7 +669,7 @@ def executivo():
         if ranking is not None and len(ranking) and ranking.iloc[0]>1:
             st.write(f'Ativo recorrente · **{ranking.index[0]}** em {ranking.iloc[0]} eventos')
         if series:
-            st.write(f'{len(series)} históricos · {leituras.data.dt.date.nunique()} dias com leituras')
+            st.write(f'{len(series)} históricos · {quantidade(leituras.data.dt.date.nunique())} com leituras')
         st.caption('Proximidade e coincidência temporal não comprovam causa. Confiança experimental conforme amostra de campo e evidências dos loggers.')
     if ev is None:
         st.warning('Histórico de eventos indisponível.')
@@ -615,7 +719,7 @@ def mapa():
                 camada(med[med.mca<10],[249,155,20],27)
             if 'Pressões ≥ 10' in camadas:
                 camada(med[med.mca>=10],[0,145,105],24)
-            st.caption(f'{int((med.mca<10).sum())} aferições georreferenciadas abaixo de 10 mca · {len(val)-len(med)} aferições sem localização.')
+            st.caption(f'Abaixo de 10 mca no mapa · {int((med.mca<10).sum())} · Sem localização · {len(val)-len(med)}')
         except Exception:
             st.warning('Medições do Módulo 1 indisponíveis nesta consulta.')
     lista=None
@@ -737,7 +841,7 @@ def hidraulica():
             if len(criticas):
                 horas_baixas=criticas.groupby(criticas.data.dt.hour).data.agg(lambda t:t.dt.date.nunique())
                 hora=int(horas_baixas.idxmax())
-                st.caption(f'{k} · baixa em {horas_baixas.max()} dia(s) entre {hora:02d}h e {hora+1:02d}h. Avalie a cobertura das leituras antes de programar o campo.')
+                st.caption(f'{k} · baixa em {quantidade(horas_baixas.max())} entre {hora:02d}h e {hora+1:02d}h. Avalie a cobertura das leituras antes de programar o campo.')
             st.markdown(f'**{k}**')
             kpis([('Leituras',len(d)),('Média',f'{d.pressao.mean():.1f} mca'),('Mínima',f'{d.pressao.min():.1f} mca'),('Abaixo de 10',f'{(d.pressao<10).mean():.0%}'),('Zeros',int((d.pressao==0).sum()))])
         fig=go.Figure()
@@ -816,15 +920,7 @@ def intervencoes():
         tabela_eventos((e if st.checkbox('Incluir cancelados') else ev).sort_values('inicio',ascending=False))
 
 
-resumo=st.container()
-if bairro and tem_acesso_modulo('4'):
-    with st.expander('Validar com loggers · equipamentos, dias de pico e importação'):
-        investigar()
-        series=importar()
-        if series:
-            st.success('Parecer atualizado com os históricos selecionados. Consulte as curvas em Condição hidráulica.')
-with resumo:
-    executivo()
+executivo()
 st.markdown('#### Consultar evidências e histórico detalhado')
 for chave,rotulo,render in [('hist','Comportamento da demanda',demanda),('hidro','Condição hidráulica',hidraulica),('plantas','Ativos e intervenções',intervencoes)]:
     bloco=st.expander(rotulo,key='ior_bloco_'+chave,on_change='rerun')
