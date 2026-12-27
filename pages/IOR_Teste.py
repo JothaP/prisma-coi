@@ -1,4 +1,4 @@
-"""IOR V0.6.2. Acesso experimental somente a administradores autorizados."""
+"""IOR V0.6.5. Acesso experimental somente a administradores autorizados."""
 from datetime import timedelta
 from pathlib import Path
 import pandas as pd
@@ -10,6 +10,7 @@ from ior_core import (
     INICIO_BASE, FIM_BASE, FUSO, filtrar_eventos, ler_eventos_csv, eventos_abastecimento, normalizar,
     proximos, resumo_rec, coordenadas_validas, contar_rec_eventos,
 )
+from ior_diagnostico import distribuir, evolucao, analisar, diagnosticar
 from ior_dados import consultar_reclamacoes
 
 st.set_page_config(page_title="IOR | PRISMA", layout="wide")
@@ -21,7 +22,7 @@ if st.session_state.get("perfil") != "admin":
 if st.sidebar.button("Retornar ao Ambiente de Teste", width='stretch'):
     st.switch_page("pages/Ambiente_de_Teste_Central.py")
 
-st.caption("PRISMA   /   Inteligência Operacional Regional   ·   V0.6.2")
+st.caption("PRISMA   /   Inteligência Operacional Regional   ·   V0.6.5")
 
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=12)
@@ -193,12 +194,14 @@ def painel():
 
     modos={'Criticidade':'indice','Reclamações':'os','Baixa pressão':'baixas','Agravamento':'delta','Persistência':'dias','Emergentes':'recentes','Sem evento associado':'sem','Recuperação':'ant','Crônicas':'dias','Reincidência':'repetidas'}
 
-    principais=['Criticidade','Reclamações','Baixa pressão','Emergentes']
+    ocultos=z.recorrente & z.os.le(4)
+    modos['Baixa com poucas O.S.']='baixas'
+    principais=['Criticidade','Reclamações','Baixa pressão','Emergentes','Baixa com poucas O.S.']
     avancado=st.sidebar.toggle('Filtros avançados')
     modo=st.sidebar.selectbox('Camada do radar',list(modos) if avancado else principais,key='ior_modo')
     todas=st.sidebar.toggle('Exibir todas as áreas no mapa')
     campo=modos[modo]
-    filtro={'Emergentes':z.emerge,'Recuperação':z.recupera,'Crônicas':z.cronica}.get(modo,z[campo]>0)
+    filtro={'Baixa com poucas O.S.':ocultos,'Emergentes':z.emerge,'Recuperação':z.recupera,'Crônicas':z.cronica}.get(modo,z[campo]>0)
     tab=z[filtro].sort_values([campo,'os'] if campo!='os' else ['os'],ascending=False)
     if modo=='Criticidade':
         tab=z.sort_values(['indice','os'],ascending=False)
@@ -222,6 +225,8 @@ def painel():
         ('🟢 Em recuperação',int(z.recupera.sum()) if comparar else '—')]):
         col.metric(rotulo,q,border=True)
     st.caption(f'{fmt(len(rec))} O.S. · Setores de 400 × 400 m, com categorias sobrepostas. Alta a partir de 70/100 (experimental). Selecione um ponto ou uma linha.')
+    if ocultos.any():
+        st.warning(f'{int(ocultos.sum())} setor(es) com baixa recorrente e até 4 O.S. no período. Consulte a camada “Baixa com poucas O.S.”.')
     if tab.empty:
         st.info('Sem áreas elegíveis ou dados suficientes para esta visualização. Consulte os critérios abaixo.')
     else:
@@ -381,7 +386,15 @@ def nome(item):
 
 centro,nucleo=foco_principal()
 pocos=proximidade('pocos')
-sensores=[v for v in proximidade('loggers') if v['Distância mínima (m)']<=1000][:3]
+sensores=distribuir(proximidade('loggers'),cadastro('loggers'),centro,cidade) if centro is not None else []
+passado=campo_periodo.iloc[:0]
+if disponivel and comparar:
+    passado=tudo[tudo.dia.dt.date.between(anterior,inicio-timedelta(days=1))]
+    if zona:
+        passado=passado.loc[celulas(passado).reindex(passado.index).eq(zona)]
+    elif bairro:
+        passado=passado[passado.bairro.eq(normalizar(bairro))]
+comparativo,pareados,variacao=evolucao(passado,campo_local)
 alvo=nucleo if nucleo is not None else rec
 picos=serie(alvo,inicio,fim)
 picos=picos[picos>0].nlargest(3)
@@ -436,7 +449,7 @@ def importar():
             d=extrair_historico(cat[k],None if k.startswith('Arquivo: ') else k)[0].copy()
             if d.data.dt.tz is not None:
                 d['data']=d.data.dt.tz_convert(FUSO).dt.tz_localize(None)
-            d=d[d.data.dt.date.between(inicio,fim)].dropna(subset=['pressao'])
+            d=d[d.data.dt.date.between(inicio,fim) & d.pressao.ge(0) & np.isfinite(d.pressao)]
             if d.empty:
                 st.warning(f'{k} sem leituras no período.')
                 continue
@@ -478,46 +491,48 @@ def executivo():
     prioridade='Alta' if zona and dados_setor.indice>=70 else 'Atenção' if recorrente or alta or len(baixa) or (series and (lote.pressao<10).any()) or (zona and (dados_setor.indice>=45 or dados_setor.emerge)) else 'Observação'
     alerta={'Alta':st.error,'Atenção':st.warning,'Observação':st.info}[prioridade]
     evidencia=f'{len(baixa)} de {len(val)} aferições abaixo de 10 mca em {dias_baixa} dia(s).' if len(val) else 'Sem aferições de campo válidas disponíveis.'
+    resumo_log,info,hora=analisar(series)
+    pico=faixas[0] if len(rec)>=10 and horas.iloc[0]/len(rec)>=.4 and rec.loc[(rec.emitido_em.dt.hour//2).eq(horas.index[0]),'emitido_em'].dt.date.nunique()>=3 else None
+    achados,ressalvas=diagnosticar(campo_local,len(rec),len(prev) if comparar else None,coincidentes,info,hora,variacao,individual,bool(zona and dados_setor.emerge),pico)
+    if ressalvas and confianca=='Moderada':
+        confianca='Parcial'
+    forca=['Inconclusiva','Fraca','Moderada','Forte']
+    _,hipotese,motivo,acao=achados[0]
     if not bairro:
         hipotese='Panorama municipal'
         acao='Localize no radar os setores que concentram as ocorrências.'
-    elif recorrente:
-        hipotese='Baixa pressão recorrente em campo'
-        acao='Mapeie os imóveis com baixa e compare os horários com os loggers do mesmo setor hidráulico.'
-    elif individual:
-        hipotese='Reclamações concentradas em uma matrícula'
-        acao='Compare a pressão no imóvel e nos vizinhos antes de investigar a rede.'
-    elif series and len(lote) and (lote.pressao<10).any():
-        hipotese='Baixa pressão nas leituras selecionadas'
-        acao='Confirme a área atendida pelos sensores e compare com aferições nos mesmos horários.'
-    elif len(baixa):
-        hipotese='Baixa pressão observada, sem recorrência coletiva comprovada'
-        acao='Repita as medições em imóveis próximos em dias e horários distintos.'
-    elif zona and dados_setor.emerge:
-        hipotese='Concentração emergente de reclamações'
-        acao='Compare a pressão dos dias de maior demanda com dias de referência.'
-    elif len(rec)>=5 and coincidentes*2>=len(rec):
-        hipotese='Aberturas concentradas em janelas de intervenção'
-        acao=f'Confira os ativos e os prazos de normalização. {coincidentes} de {len(rec)} O.S. coincidem com essas janelas, sem confirmar a causa.'
-    elif alta:
-        hipotese='Aumento das reclamações'
-        acao='Confira as intervenções e meça a pressão no foco das reclamações.'
-    elif len(rec)>=10 and horas.iloc[0]/len(rec)>=.4 and rec.loc[(rec.emitido_em.dt.hour//2).eq(horas.index[0]),'emitido_em'].dt.date.nunique()>=3:
-        hipotese='Faixa recorrente de abertura de O.S.'
-        acao=f'Compare a pressão entre {faixas[0]} com outros horários. Aberturas não indicam a hora exata da falha.'
-    elif comparar and len(prev)>len(rec):
-        hipotese='Redução das reclamações'
-        acao='Confirme a recuperação com medições comparáveis antes de encerrar o acompanhamento.'
-    else:
-        hipotese='Evidências insuficientes para indicar uma causa'
-        acao='Verifique a cobertura de campo e compare medições em horários equivalentes.'
+    if info and info['baixas'] and prioridade=='Observação':
+        prioridade='Atenção'
+        alerta=st.warning
     volume=f'{len(prev)} → {len(rec)} O.S.' if comparar else f'{len(rec)} O.S.'
     alerta(f'**{prioridade.upper()} · {hipotese}**  \n{volume} · {evidencia} {apoio}  \n**Próxima ação** · {acao}')
     st.caption(f'Confiança hidráulica · {confianca} · '+(f'{len(comuns)} dia(s) de baixa em comum, sem comprovar simultaneidade.' if series else 'Sem históricos de logger selecionados.')+' A amostra de campo representa os atendimentos.')
-    if recorrente and series and len(lote) and not (lote.pressao<10).any():
-        st.warning('Os loggers não registraram baixa nas leituras avaliadas. Confira horários, cobertura e conexão hidráulica.')
-    elif alta and ampla and not len(baixa):
-        st.info('A demanda cresceu, mas a amostra de campo não registrou pressão abaixo de 10 mca.')
+    for aviso in ressalvas:
+        st.warning(aviso)
+    if bairro:
+        st.caption(f'Sustentação da hipótese · {forca[achados[0][0]]} · {motivo}')
+        with st.expander('Ver hipóteses, evolução de campo e comparação dos loggers'):
+            for peso,titulo,base_hip,proxima in achados:
+                st.markdown(f'**{titulo} · {forca[peso]}**')
+                st.write(base_hip+' '+proxima)
+            st.caption('Triagem experimental. A força das evidências não é uma probabilidade. Proximidade e coincidência temporal não estabelecem causa.')
+            st.markdown('**Evolução da pressão de campo**')
+            if comparar and disponivel:
+                st.dataframe(comparativo)
+                st.write(f'{pareados} imóveis com medições em faixas de duas horas comuns aos dois períodos. '+(f'Variação média pareada de {variacao:+.1f} mca.' if variacao is not None else 'Sem cobertura suficiente para concluir tendência.'))
+                st.caption('Exige 5 aferições em 2 dias por período e 3 imóveis pareados. Horários 00:00 são tratados como incertos. Variação a partir de 2 mca com mudança compatível nas O.S. gera indício.')
+            else:
+                st.caption('Comparação indisponível para a cobertura atual.')
+            if resumo_log:
+                st.markdown('**Comportamento conjunto dos loggers**')
+                st.dataframe(pd.DataFrame(resumo_log),hide_index=True)
+                st.caption('Duração estimada pela última leitura até a próxima, com intervalo máximo de 30 minutos. Retorno contado da primeira baixa observada até 10 mca ou mais.')
+                if info['comparaveis']:
+                    st.write(f"{info['juntas']} de {info['comparaveis']} janelas comparáveis com baixa em dois ou mais sensores. Diferença mediana entre extremos de {info['amplitude']:.1f} mca.")
+                    st.dataframe(pd.DataFrame(info['pares']),hide_index=True)
+                    st.caption('Mediana por sensor em janelas fixas de 5 minutos. A composição pode variar. Não comprova simultaneidade exata nem ligação hidráulica.')
+                else:
+                    st.info('Sem dois sensores com leituras na mesma janela de 5 minutos.')
     cards=st.columns(4)
     cards[0].metric('Reclamações',fmt(len(rec)),delta,delta_color='inverse',border=True)
     cards[1].metric('Média de campo',f'{val.mean():.1f} mca'.replace('.',',') if len(val) else '—',border=True)
@@ -615,7 +630,10 @@ def mapa():
         if tipo=='loggers':
             lista=perto.sort_values('Reclamações no raio',ascending=False,kind='stable')
         if nome in camadas:
-            perto=perto.sort_values('Distância mínima (m)').head(3 if tipo=='loggers' else 1)
+            if tipo=='loggers' and centro is not None:
+                perto=perto[perto['Identificação'].isin([i['Identificação'] for i in sensores])]
+            else:
+                perto=perto.sort_values('Distância mínima (m)').head(3 if tipo=='loggers' else 1)
             pts=cad[cad.IDENTIFICACAO_ATIVO.isin(perto['Identificação']) & cad.MUNICIPIO.map(normalizar).eq(cidade)].copy()
             pts['rotulo']=nome+' · '+pts.IDENTIFICACAO_ATIVO.astype(str)
             pts=pts.rename(columns={'LATITUDE':'latitude','LONGITUDE':'longitude'})
@@ -628,7 +646,7 @@ def mapa():
     ref=centro if centro is not None else (coords if len(coords) else mapeadas)
     view=pdk.ViewState(latitude=float(ref.latitude.median()),longitude=float(ref.longitude.median()),zoom=14 if centro is not None else 13)
     st.pydeck_chart(pdk.Deck(layers=layers,initial_view_state=view,tooltip={'text':'{rotulo}'}),height=320)
-    st.caption('Até 3 loggers e 1 poço mais próximos · Azul · O.S.  /  Laranja · abaixo de 10 mca  /  Turquesa · logger  /  Roxo · poço  /  Verde · 10 mca ou mais (opcional)  /  Vermelho · reincidência (opcional)')
+    st.caption('Até 3 loggers de referência e o poço mais próximo · Azul · O.S.  /  Laranja · abaixo de 10 mca  /  Turquesa · logger  /  Roxo · poço  /  Verde · 10 mca ou mais (opcional)  /  Vermelho · reincidência (opcional)')
     if lista is not None and len(lista):
         with st.expander('Consultar loggers no raio escolhido'):
             st.dataframe(lista.drop(columns='Reclamações no raio') if centro is not None else lista,hide_index=True)
@@ -636,7 +654,7 @@ def mapa():
 def investigar():
     st.write('**A pressão cai nos dias de maior demanda?** Compare as leituras com as aferições de campo e com dias de referência.')
     if sensores:
-        st.caption('Até três loggers a 1 km do centro do foco. Confirme o vínculo hidráulico antes de usar as leituras.')
+        st.caption('Até três loggers em 1 km, priorizando o mais próximo e direções distintas quando disponíveis. Confirme o vínculo hidráulico antes de usar as leituras.')
         st.code('\n'.join(nome(i) for i in sensores),language=None)
         st.caption(' · '.join(f"{nome(i)} a {i['Distância mínima (m)']} m" for i in sensores))
     else:
