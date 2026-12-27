@@ -95,6 +95,6 @@ def calcular(base,med,eventos,inicio,fim):
     z['indice']=(100*sum(w*v.fillna(0) for w,v in fatores)/sum(w*v.notna().astype(float) for w,v in fatores).replace(0,np.nan)).round().fillna(0).astype(int)
     z['perfil']=np.select([z.emerge&z.recorrente,z.emerge,z.recorrente,z.recupera,z.cronica,z.delta>0],
         ['Emergente + baixa pressão','Emergente','Baixa pressão recorrente','Em recuperação','Crônica','Em alta'],default='Observação')
-    nomes=pd.concat([r,m,b[b.dia<=fim]],ignore_index=True).groupby('zona').bairro.agg(lambda a:' + '.join(dict.fromkeys(normalizar(v) for v in a if normalizar(v))))
-    z['nome']=nomes.reindex(ids).fillna('').str.title()
+    from ior_parecer import nomes_setores
+    z['nome']=nomes_setores(r,m,ids)
     return z
