@@ -3,6 +3,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from logger_janela import selecionar_janela
 from logger_monitor_core import ErroBaseLogger
 from logger_lote_core import catalogar_historicos
 from logger_comportamento_core import extrair_historico
@@ -182,7 +183,6 @@ def _parecer(r, dados, limite, cliente, vizinho):
 
 
 def _painel(dados, logger, limite, modo):
-    import datetime as dt
     negativos = int(dados.pressao.lt(0).sum())
     if negativos:
         st.warning(f"{negativos} leituras negativas descartadas como inválidas, sem conversão para zero.")
@@ -201,24 +201,16 @@ def _painel(dados, logger, limite, modo):
         rotulo = f"Última leitura · {ultimo:%d/%m/%Y %H:%M}"
     else:
         visita = st.checkbox("Usar horário da vistoria", key="m8_comportamento_vistoria",
-                             help="Inclui os 30 minutos anteriores até o instante da vistoria, sem usar leituras posteriores.")
+                             help="A faixa termina no instante da vistoria, sem usar leituras posteriores.")
         prefixo = f"m8_comportamento_{logger}_{visita}"
-        padrao = ultimo.floor("min") if visita else (ultimo - pd.Timedelta(minutes=29)).floor("5min")
-        a, b = st.columns(2)
-        dia = a.date_input("Data da vistoria" if visita else "Data da análise", value=padrao.date(),
-                           format="DD/MM/YYYY", key=prefixo+"_dia")
-        hora = b.time_input("Hora da vistoria" if visita else "Início da faixa", value=padrao.time(),
-                            step=60 if visita else 300, key=prefixo+"_hora")
-        if dia is None or hora is None:
+        janela = selecionar_janela(ultimo, prefixo, visita)
+        if janela is None:
             return
-        marco = pd.Timestamp(dt.datetime.combine(dia, hora), tz=dados.data.dt.tz)
-        inicio = marco - pd.Timedelta(minutes=30) if visita else marco
-        fim = inicio + pd.Timedelta(minutes=30)
-        rotulo = f"{inicio:%d/%m/%Y %H:%M} até {fim:%d/%m/%Y %H:%M}"
+        inicio, fim, rotulo = janela
         if visita:
             rotulo = "Vistoria · " + rotulo + " (início exclusivo, fim incluído)"
             a, b = st.columns(2)
-            chave = prefixo + str(marco)
+            chave = prefixo + str(fim)
             cliente = a.number_input("Cliente (mca) · opcional", min_value=0., value=None, step=.1, key=chave+"_c")
             vizinho = b.number_input("Vizinho (mca) · opcional", min_value=0., value=None, step=.1, key=chave+"_v")
             inicio += pd.Timedelta(nanoseconds=1)
@@ -358,6 +350,6 @@ def exibir_comportamento():
         "Confirme que os valores originais estão em mca. "
         "A ferramenta não converte automaticamente valores de bar."
     )
-    modo = st.radio("Período de análise", ["Última leitura", "Faixa de 30 minutos"],
+    modo = st.radio("Período de análise", ["Última leitura", "Faixa de horário"],
                     horizontal=True, key="m8_comportamento_periodo_comportamento")
     _painel(dados, escolhido, limite, modo)

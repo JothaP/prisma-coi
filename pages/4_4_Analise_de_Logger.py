@@ -29,6 +29,7 @@ from logger_comportamento_core import (
     diagnosticar, extrair_historico, ids_disponiveis,
 )
 from logger_lote_core import catalogar_historicos, analisar_selecionado
+from logger_janela import selecionar_janela
 from logger_faixa_operacional_core import analisar_faixa_operacional
 
 exigir_acesso_modulo("4")
@@ -533,19 +534,18 @@ def _mostrar_diagnostico(dados, diagnostico, logger_id=None):
     )
 
 
-def _resumo_30min(dados, inicio, limite):
+def _resumo_faixa(dados, inicio, fim, limite):
     """Intervalos semiabertos, identificados pela data de início inclusive na virada do dia."""
     from logger_diagnostico_operacional import LIMIAR_ZERO_MCA, DURACAO_MIN
 
-    fim = inicio + pd.Timedelta(minutes=30)
     base = dados.loc[dados.data < fim, ["data", "pressao"]].dropna().sort_values("data")
     base = base.drop_duplicates("data", keep="last").reset_index(drop=True)
     trecho = base.loc[base.data >= inicio].copy()
     if len(trecho) < 2:
-        raise ValueError(f"Faixa com {len(trecho)} leitura(s). Selecione 30 minutos com pelo menos duas medições distintas.")
+        raise ValueError(f"Faixa com {len(trecho)} leitura(s). Escolha uma faixa com pelo menos duas medições distintas.")
     anteriores = base.loc[base.data < inicio].copy()
     deslocado = anteriores.data - (inicio - inicio.normalize())
-    historico = anteriores.loc[deslocado.dt.hour.eq(0) & deslocado.dt.minute.lt(30)]
+    historico = anteriores.loc[(deslocado - deslocado.dt.normalize()) < (fim - inicio)]
     diarios = historico.groupby(deslocado.loc[historico.index].dt.date).pressao.agg(["mean", "size"])
     diarios = diarios.loc[diarios["size"] >= 2]
     medias = diarios["mean"]
@@ -569,7 +569,8 @@ def _resumo_30min(dados, inicio, limite):
             situacao = "Dentro do padrão"
 
     perto_zero = trecho.pressao <= LIMIAR_ZERO_MCA
-    blocos = trecho.loc[perto_zero].groupby((~perto_zero).cumsum()).data.agg(["min", "max", "size"])
+    quebra = ~perto_zero | trecho.data.diff().gt(pd.Timedelta(minutes=30))
+    blocos = trecho.loc[perto_zero].groupby(quebra.cumsum()).data.agg(["min", "max", "size"])
     persistente = ((blocos["size"] >= 3) & ((blocos["max"] - blocos["min"]) >= pd.Timedelta(minutes=DURACAO_MIN))).any()
     from logger_diagnostico_operacional import (
         _ultima_janela, _janela_contigua, _houve_recuperacao, JANELA_RECUPERACAO_H,
@@ -578,7 +579,7 @@ def _resumo_30min(dados, inicio, limite):
     final = float(ultima.pressao)
     hora_min = trecho.loc[trecho.pressao.idxmin(), "data"]
     resumo = (
-        f"Na faixa de {inicio:%d/%m às %H:%M} até {fim:%H:%M}, a pressão média foi de "
+        f"Na faixa de {inicio:%d/%m às %H:%M} até {fim:%d/%m às %H:%M}, a pressão média foi de "
         f"{fnumero(media)}. A mínima foi de {fnumero(minima)} às {hora_min:%H:%M}. "
         f"A última medição da faixa registrou {fnumero(final)} às {ultima.data:%H:%M}."
     )
@@ -654,22 +655,14 @@ def _resumo_30min(dados, inicio, limite):
     return trecho, media, minima, mediana, desvio, prioridade, motivo, len(medias), total
 
 
-def _mostrar_30min(dados, logger, limite):
-    import datetime as dt
-    dias = sorted(dados.data.dt.date.unique(), reverse=True)
-    a, b = st.columns(2)
-    dia = a.selectbox("Data da análise", dias, format_func=lambda d: d.strftime("%d/%m/%Y"),
-                      key=f"m44_dia_{logger}")
-    padrao = (dados.data.max() - pd.Timedelta(minutes=29)).floor("5min")
-    hora = b.time_input("Início da faixa", value=padrao.time() if padrao.date() == dias[0] else dt.time(0, 0), step=300, key=f"m44_hora_{logger}")
-    if hora is None:
+def _mostrar_faixa(dados, logger, limite):
+    janela = selecionar_janela(dados.data.max(), f"m44_faixa_{logger}")
+    if janela is None:
         return
-    inicio = pd.Timestamp(dt.datetime.combine(dia, hora), tz=dados.data.dt.tz)
-    fim = inicio + pd.Timedelta(minutes=30)
-    rotulo = f"{inicio:%d/%m/%Y %H:%M} até {fim:%d/%m/%Y %H:%M}"
+    inicio, fim, rotulo = janela
     st.caption(f"{rotulo} · A leitura no horário final pertence à próxima faixa.")
     try:
-        trecho, media, minima, mediana, desvio, prioridade, motivo, dias_ref, total = _resumo_30min(dados, inicio, limite)
+        trecho, media, minima, mediana, desvio, prioridade, motivo, dias_ref, total = _resumo_faixa(dados, inicio, fim, limite)
     except ValueError as erro:
         st.warning(str(erro))
         return
@@ -684,7 +677,7 @@ def _mostrar_30min(dados, logger, limite):
     st.write(motivo)
     referencia = (f"{len(trecho)} leituras de {trecho.data.min():%H:%M} a {trecho.data.max():%H:%M}. "
                   f"Referência histórica de {dias_ref} dias anteriores e {total} medições. "
-                  "Cada dia contribui com a média da mesma faixa de 30 minutos.")
+                  "Cada dia contribui com a média da mesma faixa selecionada.")
     st.caption(referencia)
     avisos = []
     if mediana is None:
@@ -707,7 +700,7 @@ def _mostrar_30min(dados, logger, limite):
     texto = "\n".join([f"Análise de comportamento — {logger}", rotulo + " (fim exclusivo)",
                       *[f"{nome}: {valor}" for nome, valor in metricas], motivo, referencia, *avisos])
     st.download_button("⬇️ Exportar diagnóstico individual (TXT)", data=texto.encode("utf-8"),
-                       file_name=f"analise_faixa_{inicio:%Y%m%d_%H%M}.txt", mime="text/plain", key="m44_txt_faixa")
+                       file_name=f"analise_faixa_{inicio:%Y%m%d_%H%M}_{fim:%H%M}.txt", mime="text/plain", key="m44_txt_faixa")
 
 
 def _comportamento():
@@ -797,10 +790,10 @@ def _comportamento():
         "Confirme que os valores originais estão em mca. "
         "A ferramenta não converte automaticamente valores de bar."
     )
-    modo = st.radio("Período de análise", ["Última leitura", "Faixa de 30 minutos"],
+    modo = st.radio("Período de análise", ["Última leitura", "Faixa de horário"],
                     horizontal=True, key="m44_periodo_comportamento")
-    if modo == "Faixa de 30 minutos":
-        _mostrar_30min(dados, escolhido, limite)
+    if modo == "Faixa de horário":
+        _mostrar_faixa(dados, escolhido, limite)
     else:
         _mostrar_diagnostico(dados, diagnostico, escolhido)
 
