@@ -21,6 +21,8 @@ def participacao(os, campo):
 
 def nomes_setores(r,m,indice):
     def lider(df):
+        if df.empty:
+            return pd.Series(dtype=object)
         d=df[['zona','bairro']].copy()
         d['bairro']=d.bairro.map(normalizar).replace('','SEM BAIRRO')
         cont=d.groupby(['zona','bairro']).size().rename('q').reset_index()
