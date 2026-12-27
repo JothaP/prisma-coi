@@ -16,7 +16,7 @@ class Territorio(unittest.TestCase):
         self.assertTrue(zona.emerge)
         self.assertEqual(zona.os,6)
         self.assertTrue(pd.isna(zona.freq))
-        self.assertEqual(zona.nome,'A + B')
+        self.assertEqual(zona.nome,'Setor com empate')
         agua=z.loc[celulas(m).iloc[0]]
         self.assertTrue(agua.recorrente)
         self.assertEqual(agua.baixas,4)
