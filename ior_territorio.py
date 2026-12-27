@@ -25,9 +25,11 @@ def contar(df):
     return df.groupby('zona').size()
 
 
-def calcular(base,med,eventos,inicio,fim):
+def calcular(base,med,eventos,inicio,fim,focos=None):
+    from ior_focos import atribuir,classificar
+    localizar=celulas if focos is None else lambda df:atribuir(df,focos)
     b=base.copy()
-    b['zona']=celulas(b)
+    b['zona']=localizar(b)
     b['dia']=b.emitido_em.dt.date
     b=b.dropna(subset=['zona'])
     b['matricula']=b.matricula.replace('',None)
@@ -40,7 +42,7 @@ def calcular(base,med,eventos,inicio,fim):
     atual=b[b.dia.between(fim7-timedelta(days=6),fim7)]
     hist=b[b.dia.between(fim7-timedelta(days=34),fim7-timedelta(days=7))]
     m=med.copy()
-    m['zona']=celulas(m)
+    m['zona']=localizar(m)
     m=m.dropna(subset=['zona'])
     m['data']=m.dia.dt.date
     m['mat']=m.mat.fillna('').astype(str).str.strip().replace('',None)
@@ -83,18 +85,27 @@ def calcular(base,med,eventos,inicio,fim):
     z['delta']=z.os-z.ant if ok else np.nan
     z['media7']=z.referencia/4 if janela else np.nan
     z['emerge']=janela & (z.recentes>=5)&(z.m7>=3)&(z.d7>=2)&(z.recentes>=2*z.media7)&(z.recentes>=z.media7+3)
+    # Comparar uma semana inteira com a expectativa pelo dia da semana.
+    desvios=[]
+    for janela_ref in (28,60,90):
+        primeiro=fim7-timedelta(days=6+janela_ref)
+        if not janela or primeiro<INICIO_BASE:
+            continue
+        ref=b[b.dia.between(primeiro,fim7-timedelta(days=7))]
+        dias=pd.date_range(primeiro,periods=janela_ref).weekday.value_counts()
+        previsto=ref.assign(peso=1/pd.to_datetime(ref.dia).dt.weekday.map(dias)).groupby('zona').peso.sum().reindex(ids,fill_value=0)
+        desvios.append((z.recentes>=previsto*2)&(z.recentes>=previsto+3))
+    z['atipica']=z.emerge & (sum(desvios)>=2)
     z['cronica']=(n>=28)&(z.dias>=n*.5)&(z.imoveis>=3)
     z['recupera']=ok & (z.ant>=5)&(z.os<=z.ant*.6)&(z.delta<=-3)
     z['freq']=z.baixas/z.leituras.replace(0,np.nan)
     confiavel=(z.leituras>=5)&(z.dmed>=2)&(m.groupby('zona').mat.nunique().reindex(ids,fill_value=0)>=3)
     z['recorrente']=confiavel & (z.dbaixa>=2)&(z.imbaixo>=3)
-    fatores=[(25,z.freq.where(confiavel)),(20,z.dias/n),
-        (15,(z.delta/z.ant.clip(lower=5)).clip(0,1)),(15,z.os/z.os.max().clip(min=1)),
-        (10,z['sem']/z.os.replace(0,np.nan)),(10,(z.dbaixa/z.dmed.replace(0,np.nan)).where(confiavel)),
-        (5,z.repetidas/z.imoveis.replace(0,np.nan))]
-    z['indice']=(100*sum(w*v.fillna(0) for w,v in fatores)/sum(w*v.notna().astype(float) for w,v in fatores).replace(0,np.nan)).round().fillna(0).astype(int)
-    z['perfil']=np.select([z.emerge&z.recorrente,z.emerge,z.recorrente,z.recupera,z.cronica,z.delta>0],
-        ['Emergente + baixa pressão','Emergente','Baixa pressão recorrente','Em recuperação','Crônica','Em alta'],default='Observação')
+    dias_os=r[['zona','dia']].drop_duplicates().sort_values('dia')
+    gaps=pd.to_datetime(dias_os.dia).groupby(dias_os.zona).diff().dt.days
+    add('pausas',contar(dias_os[gaps>=3]))
+    classificar(z,confiavel,n)
+    z.loc[z.atipica & ~z.recorrente & ~z.cronica,'perfil']='Alta fora do padrão histórico'
     from ior_parecer import nomes_setores
     z['nome']=nomes_setores(r,m,ids)
     return z
