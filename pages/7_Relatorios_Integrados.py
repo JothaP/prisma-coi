@@ -277,6 +277,13 @@ def concentracoes_farol(df, raio_m, minimo):
     O.S. de municípios distintos podem compor o mesmo grupo na API, mas
     THE, API e TIM jamais formam uma concentração única.
     """
+    # Regra do M3 (filtrar_servicos_farol), restrita ao agrupamento.
+    # A base completa segue disponível para totais e medições de pressão.
+    if "Serviço Executado" not in df:
+        return pd.DataFrame(), df.iloc[:0].copy()
+    servicos = df["Serviço Executado"].astype("string[python]")
+    codigos = servicos.str.extract(r"(?<!\w)(\d{6})(?!\w|[.,]\d*[1-9])", expand=False)
+    df = df.loc[codigos.isin(("146003", "146008"))]
     df = df.dropna(subset=["_lat", "_lon"]).reset_index(drop=True).copy()
     if df.empty:
         return pd.DataFrame(), df
@@ -3234,7 +3241,7 @@ def consultar_diagnostico_atualizado(inicio, fim, unidade, municipio_filtro, reg
         pressao_sem_conc = bp.iloc[:0].copy()
 
     return {
-        "versao_esquema": 16,
+        "versao_esquema": 17,
         "consultado_em": datetime.now(FUSO_LOGGERS).strftime("%d/%m/%Y %H:%M:%S"),
         "municipio_filtro": municipio_filtro, "regional": regional,
         "aviso_regionais": aviso_regionais,
@@ -3272,19 +3279,17 @@ if executar:
         st.stop()
 
 r=st.session_state.get("ri7_relatorio_coi_integrado")
-# Streamlit mantém session_state entre atualizações de código. Um resultado salvo
-# pela versão anterior não tem as chaves "achados"/"associados" e não pode ser
-# apresentado como se tivesse passado pela análise nova.
+# Descartar diagnósticos anteriores ao filtro de serviços do Farol.
 _chaves_necessarias = {
     "resumo", "associados", "territoriais", "concentracoes", "achados", "grupos", "raio_cluster",
     "pressao_sem_conc", "inicio", "fim", "raio", "n_os", "n_bp", "contexto", "pressao_mapa", "unidade", "os_base", "resumo_bp", "contagem_origem"
 }
 if r is not None and (
     not isinstance(r, dict)
-    or r.get("versao_esquema") != 16
+    or r.get("versao_esquema") != 17
     or not _chaves_necessarias.issubset(r)
 ):
-    st.session_state.pop("ri7_relatorio_coi_integrado", None)
+    limpar_resultado_ri7()
     r = None
     st.info("O diagnóstico anterior é de uma versão antiga. Clique em **Gerar diagnóstico integrado** para atualizar a análise.")
 if r and (r["unidade"] != unidade_sel.split()[0] or r.get("regional", "") != regional_sel):
