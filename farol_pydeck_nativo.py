@@ -18,7 +18,7 @@ import pydeck as pdk
 from farol_pydeck_compat import estilo_mapa_territorial
 from farol_pydeck_nucleo_teste import coordenada_valida
 from farol_v3_nucleo_teste import distancia_m
-from farol_pydeck_estilos import CORES, icone_svg
+from farol_pydeck_estilos import icone_svg
 
 
 RAIO_PADRAO = 750
@@ -332,9 +332,8 @@ def _lista_ativos(df, tipo):
             "rotulo": rotulo,
             "identificacao": rotulo,
             "icone": icone_svg("poco" if tipo == "Poço / Ativo" else "logger"),
-            "cor_rotulo": _cor_rgba(
-                CORES["poco" if tipo == "Poço / Ativo" else "logger"], 255
-            ),
+            "cor_rotulo": [8, 87, 132, 255] if tipo == "Poço / Ativo"
+                          else [155, 68, 5, 255],
             "cor": [35, 144, 194, 230] if tipo == "Poço / Ativo"
                    else [234, 148, 30, 230],
             "camada": tipo,
@@ -647,10 +646,13 @@ class MapaDeckFarol:
                     # Tamanho geográfico: os rótulos diminuem ao afastar
                     # o zoom, evitando caixas gigantes sobre o mapa regional.
                     # Perto do nível urbano (zoom ~15), mantêm 12 px e o
-                    # fundo na cor do marcador com letras brancas.
+                    # fundo mais escuro que o marcador com letras brancas.
                     get_size=62, size_units=pdk.types.String("meters"),
                     size_min_pixels=0, size_max_pixels=12,
+                    font_family=pdk.types.String("Arial, sans-serif"),
                     font_weight=700, get_color=[255, 255, 255, 255],
+                    font_settings={"sdf": True},
+                    outline_color=[255, 255, 255, 255], outline_width=0.035,
                     background=True, get_background_color="cor_rotulo",
                     background_padding=[2, 1],
                     get_border_color=[255, 255, 255, 220],
