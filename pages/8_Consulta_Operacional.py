@@ -1323,6 +1323,48 @@ def _m8_unir_ativos(ativos_proximos, ativos_area):
     return list(saida.values())
 
 
+class _M8Marcador(folium.Marker):
+    """Cria o ícone no próprio construtor Leaflet, sem depender de setIcon."""
+    from jinja2 import Template as _Template
+
+    _template = _Template("""
+        {% macro script(this, kwargs) %}
+        var {{ this.get_name() }} = L.marker(
+            {{ this.location | tojson }},
+            Object.assign({}, {{ this.options | tojson }}, {
+                icon: L.divIcon({{ this.opcoes_icone | tojson }})
+            })
+        ).addTo({{ this._parent.get_name() }});
+        {% endmacro %}
+    """)
+
+    def __init__(self, location, *, opcoes_icone, **kwargs):
+        super().__init__(location, **kwargs)
+        self.opcoes_icone = opcoes_icone
+
+
+def _m8_pino(tipo):
+    casa = '<path fill="white" d="M9 22 22 11 35 22H32V33H25V25H19V33H12V22Z"/>'
+    cor, simbolo = {
+        "ativo": ("#0979bb", '<path fill="white" d="M22 9C19 15 13 20 13 25a9 9 0 0 0 18 0C31 20 25 15 22 9Z"/>'),
+        "logger": ("#e57408", '<path stroke="white" stroke-width="5" stroke-linecap="round" d="M14 30V25M22 30V19M30 30V13"/>'),
+        "matricula": ("#098246", casa),
+        "area": ("#459fcf", casa),
+        "ponto": ("#cd2837", '<g fill="none" stroke="white" stroke-width="3"><circle cx="22" cy="22" r="9"/><path d="M22 8V17M22 27V36M8 22H17M27 22H36"/></g>'),
+    }[tipo]
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="38" '
+        'viewBox="0 0 44 56" style="display:block;filter:drop-shadow(0 1px 2px #17233866)">'
+        f'<path fill="{cor}" stroke="white" stroke-width="2.5" '
+        'd="M22 54C17 47 2 34 2 22a20 20 0 1 1 40 0C42 34 27 47 22 54Z"/>'
+        '<path fill="white" opacity=".18" d="M5 22A17 17 0 0 1 39 22Q22 14 5 25Z"/>'
+        '<path opacity=".12" d="M9 35Q22 45 35 35L22 52Z"/>'
+        + simbolo + '</svg>'
+    )
+    return {"html": svg, "className": "m8-pino-" + tipo, "iconSize": [30, 38],
+            "iconAnchor": [15, 37], "popupAnchor": [0, -35], "tooltipAnchor": [14, -22]}
+
+
 def _m8_rótulo_html(texto, tipo="matricula"):
     classe = ("m8-label-ponto" if tipo == "ponto" else
               "m8-label-equip" if tipo == "ativo" else "m8-label-mat")
@@ -1331,14 +1373,13 @@ def _m8_rótulo_html(texto, tipo="matricula"):
 
 def _m8_adicionar_rotulo(mapa_grupo, lat, lon, texto, tipo="matricula", deslocamento=15):
     """Rótulo Leaflet não interativo: clique continua no marcador original."""
-    folium.Marker(
+    _M8Marcador(
         [lat, lon],
-        icon=folium.DivIcon(
-            html=_m8_rótulo_html(texto, tipo),
-            icon_size=(0, 0),
-            icon_anchor=(-deslocamento, 15),
-            class_name="m8-label-anchor",
-        ),
+        opcoes_icone={
+            "html": _m8_rótulo_html(texto, tipo),
+            "iconSize": [0, 0], "iconAnchor": [-deslocamento, 15],
+            "className": "m8-label-anchor",
+        },
         interactive=False,
     ).add_to(mapa_grupo)
 
@@ -1477,11 +1518,11 @@ def _m8_mapa_unificado(clientes, ativos, raio, bairros, influencias, area,
                if elevacao else "")
             + "</div>"
         )
-        folium.Marker(
+        _M8Marcador(
             [lat, lon],
             tooltip=f"{identificacao} — coordenada pesquisada",
             popup=folium.Popup(popup_ponto, max_width=300),
-            icon=folium.Icon(color="red", icon="crosshairs", prefix="fa"),
+            opcoes_icone=_m8_pino("ponto"),
         ).add_to(mapa)
         folium.CircleMarker(
             location=[lat, lon], radius=5, color="#B91C1C",
@@ -1521,13 +1562,13 @@ def _m8_mapa_unificado(clientes, ativos, raio, bairros, influencias, area,
                 + html_escape(str(linha.get("BAIRRO", "")))
                 + "</div></div>"
             )
-            folium.Marker(
+            _M8Marcador(
                 [lat, lon],
                 tooltip=folium.Tooltip(
                     "Matrícula: " + html_escape(matricula), sticky=True,
                 ),
                 popup=folium.Popup(popup_area, max_width=280),
-                icon=folium.Icon(color="lightblue", icon="home", prefix="fa"),
+                opcoes_icone=_m8_pino("area"),
             ).add_to(grupo_area)
         grupo_area.add_to(mapa)
 
@@ -1556,10 +1597,10 @@ def _m8_mapa_unificado(clientes, ativos, raio, bairros, influencias, area,
             f"Elevação: {html_escape(elevacao) if elevacao else 'indisponível'}",
             sticky=True,
         )
-        folium.Marker(
+        _M8Marcador(
             [lat, lon], tooltip=tooltip_matricula,
             popup=folium.Popup(pop, max_width=380),
-            icon=folium.Icon(color="green", icon="home", prefix="fa"),
+            opcoes_icone=_m8_pino("matricula"),
         ).add_to(grupo_clientes)
         folium.Circle([lat, lon], radius=raio, color="#397cba", fill=False,
                       opacity=.32, weight=1, tooltip=f"Proximidade: {raio} m").add_to(grupo_clientes)
@@ -1571,7 +1612,7 @@ def _m8_mapa_unificado(clientes, ativos, raio, bairros, influencias, area,
     if rotulos_matriculas is not None:
         rotulos_matriculas.add_to(mapa)
 
-    for tipo, cor, icone in (("Poço / Ativo", "blue", "tint"), ("Logger", "orange", "signal")):
+    for tipo, icone in (("Poço / Ativo", "ativo"), ("Logger", "logger")):
         # Ícones e popups ficam nesta camada permanente (control=False).
         grupo = folium.FeatureGroup(
             name="Marcadores — " + tipo, show=True, control=False,
@@ -1591,9 +1632,9 @@ def _m8_mapa_unificado(clientes, ativos, raio, bairros, influencias, area,
             if elevacao:
                 popup += f"<div><b>Cota da superfície:</b> {elevacao}</div>"
             tooltip = f"{tipo}: {nome}" + (f" • {elevacao}" if elevacao else "")
-            folium.Marker([lat, lon], popup=folium.Popup(popup, max_width=360),
+            _M8Marcador([lat, lon], popup=folium.Popup(popup, max_width=360),
                           tooltip=tooltip,
-                          icon=folium.Icon(color=cor, icon=icone, prefix="fa")).add_to(grupo)
+                          opcoes_icone=_m8_pino(icone)).add_to(grupo)
             if rotulos_equipamento is not None and i < 110 and nome:
                 texto_rotulo = f"{nome[:36]} • {elevacao}" if elevacao else nome[:36]
                 _m8_adicionar_rotulo(rotulos_equipamento, lat, lon, texto_rotulo,
@@ -2220,7 +2261,7 @@ def exibir_consulta_operacional() -> None:
     ).hexdigest()[:12]
     chave_mapa = (
         f"m8_mapa_integrado_{st.session_state.get('m8_integrado_versao_mapa', 0)}"
-        f"_rotulos_{int(rotulos)}_bairros_{hash_bairros}"
+        f"_svg1_rotulos_{int(rotulos)}_bairros_{hash_bairros}"
     )
     retorno = st_folium(
         mapa, width=None, height=660, returned_objects=["all_drawings"],
